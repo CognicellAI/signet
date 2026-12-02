@@ -148,7 +148,10 @@ fn final_github_request_is_bound_to_exact_issue() -> Result<()> {
 
 #[test]
 fn public_wire_vectors() -> Result<()> {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("fixtures/intents-v1.json"))?;
+    let mut cases: Vec<Value> = serde_json::from_str(include_str!("fixtures/intents-v1.json"))?;
+    cases.push(serde_json::from_str(include_str!(
+        "fixtures/ags-intent-v1.json"
+    ))?);
     for case in cases {
         let text = |key: &str| case[key].as_str().unwrap();
         let history = identity::validate_history(text("issuer"), text("history"))?;
