@@ -27,16 +27,22 @@ def request(opener, url, headers, payload=None):
     return data
 
 
-def texts(value):
-    if isinstance(value, list):
-        for entry in value:
-            yield from texts(entry)
-    elif isinstance(value, dict):
-        for key, entry in value.items():
-            if key == "text" and isinstance(entry, str):
-                yield entry
-            else:
-                yield from texts(entry)
+def response_texts(result):
+    task = result.get("task", result)
+    messages = [result.get("message", {}), task.get("status", {}).get("message", {})]
+    artifacts = task.get("artifacts", [])
+    for output in [*artifacts, *messages]:
+        if output.get("role") in ("ROLE_USER", "user"):
+            continue
+        chunks = []
+        for part in output.get("parts", []):
+            if isinstance(part.get("text"), str):
+                chunks.append(part["text"])
+            elif chunks:
+                yield "".join(chunks)
+                chunks = []
+        if chunks:
+            yield "".join(chunks)
 
 
 def check(args):
@@ -105,7 +111,7 @@ def check(args):
         time.sleep(1)
         result = rpc("GetTask", {"id": task["id"]})
         task = result.get("task", result)
-    for text in texts(result):
+    for text in response_texts(result):
         for candidate in re.findall(r'https?://[^\s"<>]+', text):
             candidate = candidate.rstrip(").,]\\")
             target = urllib.parse.urlsplit(candidate)
