@@ -11,7 +11,10 @@ The development milestone exercises one owner-operated software wallet, two sign
 | Mode A GitHub | Offline request validation checked the exact origin, method, issue, credential header and body. The owner deferred the live issue comment. |
 | AGS | The management lifecycle test signed a committed admission with the actual managed software key and verified the signature against the published DID document. Tampering, expired admissions, revision mismatch and duplicate issuance failed. The workspace suite reported 184 passed and two ignored. |
 | KennelAMS | The controller build and 17 targeted gateway and admission tests passed. In shared dev, Signet verified real AGS enrollment proofs from a previous fixture and a newly provisioned tool-enabled agent. The disposable connection and A2A client were created through the product APIs. |
-| Governed live MCP | The shared Cognition deployment returned 403 when the controller projected the new MCP route. Its deployment configuration requires explicit grants for the discovery and client scopes. Enrollment and AGS signing tests alone do not establish end-to-end tool execution. |
+| AGS through released Agentgateway | An isolated Agentgateway 1.4.0 called the production AGS outbound processor. Enforcement committed its allow, Management signed with the enrolled agent’s custody key, and the gateway forwarded the proof to Signet. MinIO returned the expected bytes. Changed arguments and revocation were denied after signing, direct replay failed at the wallet, and stopping the signer prevented dispatch. SQLite recorded exactly one issued capability. |
+| Governed live MCP | The shared Cognition deployment returned 403 when the controller projected the new MCP route. Its deployment configuration requires explicit grants for the discovery and client scopes. The shared-dev A2A-to-wallet call is pending approval for a temporary Cognition configuration rollout. |
+
+The isolated test used a configured gateway binding with a disposable organization, tenant, and agent. The shared-dev check additionally exercises Cognition’s workload token and KennelAMS’s live binding lookup on each invocation.
 
 The arm64 release executable measured 33,620,408 bytes in the local OCI image. The image measured 182,215,214 bytes uncompressed. The build uses the pinned Cargo lockfile and bundles the TLS CA file.
 
@@ -20,8 +23,21 @@ The arm64 release executable measured 33,620,408 bytes in the local OCI image. T
 | Repository | Local branch | Implementation |
 |---|---|---|
 | KennelAMS | `codex/signet-mvp` | `8789c629042b2e43246e3a0b6838115c23335b21` |
-| Agent Governance System | `codex/signet-mvp` | `bd011db9c8cac7e8fdd638cd5c625b9f1ebe6a7c` |
+| Agent Governance System | `codex/signet-mvp` | `a407ed1978bcd64b6bde9e857e1d6a49b04ffd2d` |
 | Cognition | Shared dev release `v0.17.3` | Image digest `sha256:6e79e153f6095432032688cff1a247a2a7f5741dd74b3c5c3696e55e4996b9b6`. The wallet uses the existing runtime MCP transport. |
+
+## Repeat the local gateway check
+
+Use the AGS checkout at the revision above, a Signet checkout, the AWS CLI, uv and Docker Desktop with host services reachable through `host.docker.internal`. Set `AGS_CHECKOUT` to the AGS checkout’s absolute path. The runner uses ephemeral keys, a new wallet and disposable MinIO storage. It binds published ports to loopback and removes its temporary containers and state.
+
+```sh
+cargo build --locked
+cargo build --locked --manifest-path "$AGS_CHECKOUT/Cargo.toml" -p ags-enforcement
+cargo build --locked --manifest-path "$AGS_CHECKOUT/Cargo.toml" -p ags-management --example wallet_interop_fixture
+uv run scripts/accept-ags.py --ags-checkout "$AGS_CHECKOUT"
+```
+
+The runner pins the tested Agentgateway and MinIO images by digest. If MinIO is available only from a local cache or an internal registry, supply its image reference via `--storage-image`. To verify the captured AGS signature without Docker, run `cargo test --locked public_wire_vectors` and `python3 scripts/verify-wire.py`. The public vector contains a disposable synthetic identity, its history, the captured Compact JWS and the verification time. [AGS signature fixture](../../tests/fixtures/ags-intent-v1.json)
 
 ## Dev cleanup
 

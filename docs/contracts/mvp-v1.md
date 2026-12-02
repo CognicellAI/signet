@@ -1,6 +1,6 @@
 # Signet MVP interoperability profile
 
-This is the v1 profile implemented by the development wallet. Use the [public vectors](../../tests/fixtures/intents-v1.json), the [Rust conformance tests](../../tests/wallet.rs), and the [independent signature verifier](../../scripts/verify-wire.py) to check another host. The [delegated-use proposal](../../delegated-use.md) describes the broader protocol.
+This is the v1 profile implemented by the development wallet. Use the [public vectors](../../tests/fixtures/intents-v1.json), the [Rust conformance tests](../../tests/wallet.rs), the [captured AGS signature](../../tests/fixtures/ags-intent-v1.json), and the [independent signature verifier](../../scripts/verify-wire.py) to check another host. The [delegated-use proposal](../../delegated-use.md) describes the broader protocol.
 
 ## Pair a signer
 

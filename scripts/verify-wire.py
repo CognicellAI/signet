@@ -50,7 +50,10 @@ def verify(case):
 
 
 if __name__ == "__main__":
-    path = Path(__file__).resolve().parents[1] / "tests/fixtures/intents-v1.json"
-    for case in json.loads(path.read_text()):
+    fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures"
+    for case in json.loads((fixtures / "intents-v1.json").read_text()):
         verify(case)
-    print("PASS: independent Ed25519 and ES256 signature verification")
+    verify(json.loads((fixtures / "ags-intent-v1.json").read_text()))
+    print(
+        "PASS: independent verification of standalone Ed25519, P-256 and AGS managed-key signatures"
+    )
