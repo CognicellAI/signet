@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "operation": "github.issue.comment.v1",
+  "origin": "https://api.github.com",
+  "method": "POST",
+  "path": "/repos/{owner}/{repo}/issues/{issue}/comments",
+  "redirects": false,
+  "authorization": "bearer"
+}

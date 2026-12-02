@@ -1,0 +1,60 @@
+[
+  {
+    "args": {
+      "bucket": "fixture",
+      "key": "approved.txt"
+    },
+    "audience": "did:webvh:fixture:wallet.example",
+    "history": "{\"versionId\":\"1-QmQX7BUKzPwBhN4Q1vfgxyKggjNjBT53bKs4K5TLyuw8wY\",\"versionTime\":\"2026-12-02T07:13:53Z\",\"parameters\":{\"method\":\"did:webvh:1.0\",\"scid\":\"QmRkLSmrRUQBSidxCCHdYEsJDmKKj8ab3VTXzhocZcHT2a\",\"updateKeys\":[\"z6MkikZhnMKSrYgsC4DY875CcEEHvhysUNvqeyRnxf4QCv5R\"],\"portable\":true},\"state\":{\"@context\":[\"https://www.w3.org/ns/did/v1\",\"https://w3id.org/security/multikey/v1\"],\"authentication\":[\"did:webvh:QmRkLSmrRUQBSidxCCHdYEsJDmKKj8ab3VTXzhocZcHT2a:agent.example:interoperability#authentication\"],\"id\":\"did:webvh:QmRkLSmrRUQBSidxCCHdYEsJDmKKj8ab3VTXzhocZcHT2a:agent.example:interoperability\",\"verificationMethod\":[{\"controller\":\"did:webvh:QmRkLSmrRUQBSidxCCHdYEsJDmKKj8ab3VTXzhocZcHT2a:agent.example:interoperability\",\"id\":\"did:webvh:QmRkLSmrRUQBSidxCCHdYEsJDmKKj8ab3VTXzhocZcHT2a:agent.example:interoperability#authentication\",\"publicKeyMultibase\":\"z6MknxzDPVViHf5XnAs8gtstA5LaHBqHZKLV9Avan1ZTfz9P\",\"type\":\"Multikey\"}]},\"proof\":[{\"type\":\"DataIntegrityProof\",\"cryptosuite\":\"eddsa-jcs-2022\",\"created\":\"2026-12-02T07:13:53Z\",\"verificationMethod\":\"did:key:z6MkikZhnMKSrYgsC4DY875CcEEHvhysUNvqeyRnxf4QCv5R#z6MkikZhnMKSrYgsC4DY875CcEEHvhysUNvqeyRnxf4QCv5R\",\"proofPurpose\":\"assertionMethod\",\"proofValue\":\"z4dY1GKmfZfGrMxPiTWqMkNXXFZrEwhd2TYAmMbHCGCHvC1pVW5bfB9u17xUg6Xmw8ioxc4guzdRhWXfcp6KZJR13\"}]}\n",
+    "issuer": "did:webvh:QmRkLSmrRUQBSidxCCHdYEsJDmKKj8ab3VTXzhocZcHT2a:agent.example:interoperability",
+    "op": "s3.object.get.v1",
+    "reject": [
+      {
+        "time": 2000000060
+      },
+      {
+        "audience": "did:webvh:other:wallet.example"
+      },
+      {
+        "args": {
+          "bucket": "fixture",
+          "key": "different.txt"
+        }
+      },
+      {
+        "op": "github.issue.comment.v1"
+      }
+    ],
+    "time": 2000000000,
+    "token": "eyJhbGciOiJFZERTQSIsInR5cCI6InNpZ25ldC1pbnRlbnQrand0Iiwia2lkIjoiZGlkOndlYnZoOlFtUmtMU21yUlVRQlNpZHhDQ0hkWUVzSkRtS0tqOGFiM1ZUWHpob2NaY0hUMmE6YWdlbnQuZXhhbXBsZTppbnRlcm9wZXJhYmlsaXR5I2F1dGhlbnRpY2F0aW9uIn0.eyJhcmdzIjp7ImJ1Y2tldCI6ImZpeHR1cmUiLCJrZXkiOiJhcHByb3ZlZC50eHQifSwiYXVkIjoiZGlkOndlYnZoOmZpeHR1cmU6d2FsbGV0LmV4YW1wbGUiLCJleHAiOjIwMDAwMDAwNjAsImlhdCI6MjAwMDAwMDAwMCwiaXNzIjoiZGlkOndlYnZoOlFtUmtMU21yUlVRQlNpZHhDQ0hkWUVzSkRtS0tqOGFiM1ZUWHpob2NaY0hUMmE6YWdlbnQuZXhhbXBsZTppbnRlcm9wZXJhYmlsaXR5IiwianRpIjoiQUJFaU0wUlZabmVJbWFxN3pOM3VfdyIsIm9wIjoiczMub2JqZWN0LmdldC52MSIsInN1YiI6ImZpeHR1cmUtZ3JhbnQiLCJ2ZXIiOjF9.XHyxqNfkLGobREkw6qpl_xsabixM0Ocwg2dkxHpFpQlwdKAnj1N8oiOdHKGKZcCJYgUmKr4vLVKBsBDdR5bWAA"
+  },
+  {
+    "args": {
+      "bucket": "fixture",
+      "key": "approved.txt"
+    },
+    "audience": "did:webvh:fixture:wallet.example",
+    "history": "{\"versionId\":\"1-QmTtCExtaZ4uqayfjyaaRzDuyLp3qtEPyiZoxqpz4bJe97\",\"versionTime\":\"2026-12-02T07:13:53Z\",\"parameters\":{\"method\":\"did:webvh:1.0\",\"scid\":\"QmNgRc5Y4aZL9yphDmc8RRK37T1Fzork7ZB9qKCtDmX4TD\",\"updateKeys\":[\"z6Mkgfdfbzehvi3avTfuCZLQUuLYGZPMgKKEzmn9PpkBek1w\"],\"portable\":true},\"state\":{\"@context\":[\"https://www.w3.org/ns/did/v1\",\"https://w3id.org/security/multikey/v1\"],\"authentication\":[\"did:webvh:QmNgRc5Y4aZL9yphDmc8RRK37T1Fzork7ZB9qKCtDmX4TD:agent.example:interoperability#authentication\"],\"id\":\"did:webvh:QmNgRc5Y4aZL9yphDmc8RRK37T1Fzork7ZB9qKCtDmX4TD:agent.example:interoperability\",\"verificationMethod\":[{\"controller\":\"did:webvh:QmNgRc5Y4aZL9yphDmc8RRK37T1Fzork7ZB9qKCtDmX4TD:agent.example:interoperability\",\"id\":\"did:webvh:QmNgRc5Y4aZL9yphDmc8RRK37T1Fzork7ZB9qKCtDmX4TD:agent.example:interoperability#authentication\",\"publicKeyMultibase\":\"zDnaewikD3qkYoiPe6oNUnLNb8tssukSrg2cqPea8pRXFGctL\",\"type\":\"Multikey\"}]},\"proof\":[{\"type\":\"DataIntegrityProof\",\"cryptosuite\":\"eddsa-jcs-2022\",\"created\":\"2026-12-02T07:13:53Z\",\"verificationMethod\":\"did:key:z6Mkgfdfbzehvi3avTfuCZLQUuLYGZPMgKKEzmn9PpkBek1w#z6Mkgfdfbzehvi3avTfuCZLQUuLYGZPMgKKEzmn9PpkBek1w\",\"proofPurpose\":\"assertionMethod\",\"proofValue\":\"z67RqdEhttvvjWHY4LqFSX8QB7E3WMeXQurYqKdukBeVHbv5oPL3kz7G7JxYwezuBXZXEkjFfnydnpub8VXBBEzom\"}]}\n",
+    "issuer": "did:webvh:QmNgRc5Y4aZL9yphDmc8RRK37T1Fzork7ZB9qKCtDmX4TD:agent.example:interoperability",
+    "op": "s3.object.get.v1",
+    "reject": [
+      {
+        "time": 2000000060
+      },
+      {
+        "audience": "did:webvh:other:wallet.example"
+      },
+      {
+        "args": {
+          "bucket": "fixture",
+          "key": "different.txt"
+        }
+      },
+      {
+        "op": "github.issue.comment.v1"
+      }
+    ],
+    "time": 2000000000,
+    "token": "eyJhbGciOiJFUzI1NiIsInR5cCI6InNpZ25ldC1pbnRlbnQrand0Iiwia2lkIjoiZGlkOndlYnZoOlFtTmdSYzVZNGFaTDl5cGhEbWM4UlJLMzdUMUZ6b3JrN1pCOXFLQ3REbVg0VEQ6YWdlbnQuZXhhbXBsZTppbnRlcm9wZXJhYmlsaXR5I2F1dGhlbnRpY2F0aW9uIn0.eyJhcmdzIjp7ImJ1Y2tldCI6ImZpeHR1cmUiLCJrZXkiOiJhcHByb3ZlZC50eHQifSwiYXVkIjoiZGlkOndlYnZoOmZpeHR1cmU6d2FsbGV0LmV4YW1wbGUiLCJleHAiOjIwMDAwMDAwNjAsImlhdCI6MjAwMDAwMDAwMCwiaXNzIjoiZGlkOndlYnZoOlFtTmdSYzVZNGFaTDl5cGhEbWM4UlJLMzdUMUZ6b3JrN1pCOXFLQ3REbVg0VEQ6YWdlbnQuZXhhbXBsZTppbnRlcm9wZXJhYmlsaXR5IiwianRpIjoiQUJFaU0wUlZabmVJbWFxN3pOM3VfdyIsIm9wIjoiczMub2JqZWN0LmdldC52MSIsInN1YiI6ImZpeHR1cmUtZ3JhbnQiLCJ2ZXIiOjF9.gX36oHff_8ZL3G5wO4CU97LnNVciLRTl65E5w1YLe4N8NVoE4jNS6CgNkYOz2hHnQzYy24Gt847q_l75lHh1NA"
+  }
+]
