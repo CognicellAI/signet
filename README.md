@@ -1,4 +1,4 @@
-# Counterseal
+# Signet
 
 A portable agent wallet and connector protocol for delegated credential use.
 
