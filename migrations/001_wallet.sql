@@ -1,0 +1,18 @@
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agents (did TEXT PRIMARY KEY, history TEXT NOT NULL, refreshed INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS challenges (nonce TEXT PRIMARY KEY, did TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS grants (
+ id TEXT PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(did), credential TEXT NOT NULL,
+ op TEXT NOT NULL, target TEXT NOT NULL, expires INTEGER NOT NULL, step INTEGER NOT NULL,
+ allowance INTEGER NOT NULL CHECK(allowance>=0), revoked INTEGER NOT NULL DEFAULT 0,
+ version INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS attempts (
+ id TEXT PRIMARY KEY, agent TEXT NOT NULL, jti TEXT NOT NULL, grant_id TEXT NOT NULL REFERENCES grants(id),
+ version INTEGER NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL, pending_args TEXT,
+ UNIQUE(agent,jti)
+);
+CREATE TABLE IF NOT EXISTS attempt_evidence (
+ attempt_id TEXT PRIMARY KEY REFERENCES attempts(id), identity_version TEXT NOT NULL,
+ decided_at INTEGER NOT NULL, approved_at INTEGER, provider_status INTEGER
+);

@@ -1,0 +1,180 @@
+//! Single-owner, same-DID offline transfer. The source and destination must not serve concurrently.
+use age::{scrypt, secrecy::SecretString};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use signet_core::{identity, policy::PolicyStore, vault::Vault};
+use sqlx::SqlitePool;
+use std::{fs, path::Path};
+use zeroize::Zeroizing;
+
+const LIMIT: u64 = 64 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bundle {
+    version: u8,
+    kind: String,
+    wallet: String,
+    policy_sqlite: String,
+    wallet_age: String,
+}
+
+pub fn lock(dir: &Path) -> Result<fs::File> {
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("instance.lock"))?;
+    lock.try_lock()
+        .context("stop the running wallet before opening a second instance")?;
+    Ok(lock)
+}
+
+pub fn active(dir: &Path) -> Result<()> {
+    ensure!(
+        !dir.join("handed-off").try_exists()?,
+        "this wallet was handed off"
+    );
+    Ok(())
+}
+
+async fn check(pool: &SqlitePool) -> Result<()> {
+    let result: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_all(pool)
+        .await?;
+    ensure!(result == ["ok"], "invalid policy database");
+    ensure!(
+        sqlx::query("PRAGMA foreign_key_check")
+            .fetch_optional(pool)
+            .await?
+            .is_none(),
+        "inconsistent policy database"
+    );
+    Ok(())
+}
+
+pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: bool) -> Result<()> {
+    let _lock = lock(dir)?;
+    active(dir)?;
+    ensure!(!output.try_exists()?, "output already exists");
+    let key = Vault::open(&dir.join("wallet.age"), pass)?
+        .identity
+        .context("missing identity")?;
+    let store = PolicyStore::open(&dir.join("policy.sqlite"), key.did.clone()).await?;
+    check(&store.pool).await?;
+    let temp = tempfile::tempdir_in(dir)?;
+    let db = temp.path().join("snapshot.sqlite");
+    sqlx::query("VACUUM INTO ?")
+        .bind(db.to_str().context("invalid snapshot path")?)
+        .execute(&store.pool)
+        .await?;
+    store.pool.close().await;
+    ensure!(
+        fs::metadata(&db)?.len() + fs::metadata(dir.join("wallet.age"))?.len() < LIMIT / 2,
+        "wallet exceeds v1 bundle size limit"
+    );
+    let bundle = Bundle {
+        version: 1,
+        kind: if handoff { "handoff" } else { "backup" }.into(),
+        wallet: key.did,
+        policy_sqlite: STANDARD.encode(fs::read(db)?),
+        wallet_age: STANDARD.encode(fs::read(dir.join("wallet.age"))?),
+    };
+    let encrypted = age::encrypt(
+        &scrypt::Recipient::new(pass.clone()),
+        &Zeroizing::new(serde_json::to_vec(&bundle)?),
+    )?;
+    // Publish a handoff only after the source is durably fenced. Keep the staged
+    // bundle beside the marker if publishing fails (e.g. destination disk full).
+    if handoff {
+        super::private_write(&dir.join("handed-off"), &encrypted, false)?;
+    }
+    super::private_write(output, &encrypted, false)?;
+    Ok(())
+}
+
+pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool) -> Result<()> {
+    ensure!(
+        !dir.try_exists()?,
+        "restore requires a new wallet directory"
+    );
+    ensure!(fs::metadata(input)?.len() <= LIMIT, "oversized transfer");
+    let plain = Zeroizing::new(age::decrypt(
+        &scrypt::Identity::new(pass.clone()),
+        &fs::read(input)?,
+    )?);
+    let b: Bundle = serde_json::from_slice(&plain)?;
+    ensure!(
+        b.version == 1 && matches!(b.kind.as_str(), "backup" | "handoff"),
+        "unsupported transfer format"
+    );
+    ensure!(
+        !resume || b.kind == "handoff",
+        "active grants require a planned handoff"
+    );
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let tmp = tempfile::tempdir_in(parent)?;
+    let path = tmp.path();
+    super::private_write(
+        &path.join("wallet.age"),
+        &STANDARD.decode(b.wallet_age)?,
+        false,
+    )?;
+    let key = Vault::open(&path.join("wallet.age"), pass)?
+        .identity
+        .context("missing identity")?;
+    ensure!(key.did == b.wallet, "bundle identity mismatch");
+    identity::validate_history(&key.did, &key.history)?;
+    super::private_write(&path.join("did.jsonl"), key.history.as_bytes(), false)?;
+    super::private_write(
+        &path.join("policy.sqlite"),
+        &STANDARD.decode(b.policy_sqlite)?,
+        false,
+    )?;
+    let store = PolicyStore::open(&path.join("policy.sqlite"), key.did).await?;
+    check(&store.pool).await?;
+    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query("DELETE FROM challenges")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE agents SET refreshed=0")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE attempts SET state=CASE WHEN state='dispatching' THEN 'uncertain' ELSE 'interrupted' END,pending_args=NULL WHERE state IN ('pending','ready','dispatching')").execute(&mut *tx).await?;
+    if !resume {
+        sqlx::query("UPDATE grants SET revoked=1,version=version+1 WHERE revoked=0")
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    // VACUUM INTO includes committed WAL frames even if a pooled SQLite handle
+    // still holds the original journal open while the pool shuts down.
+    let final_db = path.join("restored.sqlite");
+    sqlx::query("VACUUM INTO ?")
+        .bind(final_db.to_str().context("invalid restore path")?)
+        .execute(&store.pool)
+        .await?;
+    store.pool.close().await;
+    // Claim a new directory exclusively; publish the vault last so an interrupted
+    // restore cannot be opened as a functioning wallet.
+    let mut new_dir = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        new_dir.mode(0o700);
+    }
+    new_dir.create(dir)?;
+    let _lock = lock(dir)?;
+    fs::rename(final_db, dir.join("policy.sqlite"))?;
+    for name in ["did.jsonl", "wallet.age"] {
+        fs::rename(path.join(name), dir.join(name))?;
+    }
+    fs::File::open(dir)?.sync_all()?;
+    fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}

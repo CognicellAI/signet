@@ -1,0 +1,32 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Signet wallet</title>
+<style>body{font:16px system-ui;max-width:54rem;margin:2rem auto;padding:0 1rem;color:#203238}h1,h2{line-height:1.2}form{display:grid;gap:.5rem;margin:1rem 0}input,textarea,button{padding:.55rem;font:inherit}button{justify-self:start}pre,code{overflow-wrap:anywhere;white-space:pre-wrap}article{border-top:1px solid #ccc;padding:.5rem}</style></head><body>
+<h1>Signet wallet</h1><p><code>{{ did }}</code></p>
+<h2>Accounts</h2>
+{% for handle in handles %}<code>{{ handle }}</code> {% endfor %}
+<details><summary>Connect GitHub</summary><form method="post" action="/credential">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="provider" value="github">
+<label>Account name <input name="id" required></label><label>Fine-grained personal access token <input type="password" name="token" required autocomplete="off"></label>
+<button>Connect GitHub</button></form></details>
+<details><summary>Connect S3 storage</summary><form method="post" action="/credential">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="provider" value="s3">
+<label>Account name <input name="id" required></label><label>Region <input name="region" placeholder="us-east-1" required></label>
+<label>Service endpoint <input name="endpoint" type="url" placeholder="https://s3.us-east-1.amazonaws.com" required></label>
+<label>Access key ID <input name="access_key" required></label><label>Secret access key <input type="password" name="secret_key" required autocomplete="off"></label>
+<button>Connect storage</button></form></details>
+<h2>Agent enrollment</h2><form method="post" action="/challenge"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Agent DID <input name="value" required></label><button>Create enrollment challenge</button></form>
+<form method="post" action="/enroll"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Signed enrollment proof <textarea name="value" required></textarea></label><button>Enroll agent</button></form>
+<h2>Grants</h2>
+<details><summary>Allow an S3 object read</summary><form method="post" action="/grant"><input type="hidden" name="op" value="s3.object.get.v1"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Enrolled agent <select name="agent" required>{% for agent in agents %}<option>{{ agent }}</option>{% endfor %}</select></label>
+<label>Account <select name="credential" required>{% for handle in handles %}<option>{{ handle }}</option>{% endfor %}</select></label><label>Bucket <input name="bucket" required></label><label>Exact object key <input name="key" required></label><label>Valid for (minutes) <input name="minutes" type="number" min="1" max="525600" value="60" required></label>
+<label>Maximum calls <input name="allowance" type="number" min="1" value="1" required></label>
+<label>Approval <select name="approval"><option value="step_up">Ask me on each call</option><option value="auto">Allow matching calls automatically</option></select></label>
+<button>Approve grant</button></form></details>
+<details><summary>Allow a GitHub issue comment</summary><form method="post" action="/grant"><input type="hidden" name="op" value="github.issue.comment.v1"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Enrolled agent <select name="agent" required>{% for agent in agents %}<option>{{ agent }}</option>{% endfor %}</select></label>
+<label>Account <select name="credential" required>{% for handle in handles %}<option>{{ handle }}</option>{% endfor %}</select></label><label>Repository owner <input name="owner" required></label><label>Repository <input name="repo" required></label><label>Issue or pull request number <input name="issue" type="number" min="1" required></label><label>Valid for (minutes) <input name="minutes" type="number" min="1" max="525600" value="60" required></label>
+<label>Maximum calls <input name="allowance" type="number" min="1" value="1" required></label>
+<label>Approval <select name="approval"><option value="step_up">Ask me on each call</option><option value="auto">Allow matching calls automatically</option></select></label>
+<button>Approve grant</button></form></details>
+{% for g in grants %}<article><code>{{ g }}</code></article>{% endfor %}
+<form method="post" action="/revoke"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Grant ID <input name="id" required></label><button>Revoke grant</button></form>
+<h2>Approvals and receipts</h2>{% for (id,state,details) in attempts %}<article><strong>{{ state }}</strong><pre>{{ details }}</pre>{% if state == "pending" %}<form method="post" action="/approve"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ id }}"><button>Approve this action</button></form>{% endif %}</article>{% endfor %}
+</body></html>
