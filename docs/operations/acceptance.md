@@ -23,6 +23,10 @@ The arm64 release executable measured 33,620,408 bytes in the local OCI image. T
 | Agent Governance System | `codex/signet-mvp` | `bd011db9c8cac7e8fdd638cd5c625b9f1ebe6a7c` |
 | Cognition | Shared dev release `v0.17.3` | Image digest `sha256:6e79e153f6095432032688cff1a247a2a7f5741dd74b3c5c3696e55e4996b9b6`. The wallet uses the existing runtime MCP transport. |
 
+## Dev cleanup
+
+Both AGS Deployments returned to their original pod templates and each reported one ready replica. The scoped gateway resources and temporary AGS configuration were removed. The controller completed deletion of the disposable agent and revocation of its A2A client. The disposable dev owner and its workspace’s identity assignment were disabled. The fixture OAuth client was verified disabled after each login. The tunnel and local wallet stopped, and the MinIO test namespace was deleted. The Cognition deployment kept its original configuration. An empty product workspace and its lifecycle audit records remain in dev.
+
 ## Repeat the live Kennel check
 
 1. Use a disposable dev agent whose instructions permit tools. Resolve its DID from the Agent Card, authorize the wallet-specific enrollment challenge, enroll it, remove the temporary enrollment authority, then create an exact S3 grant in Signet.
