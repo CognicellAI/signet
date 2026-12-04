@@ -1,0 +1,926 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signet · Live Bob ↔ Alice S3 Demo</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap">
+<style>
+:root {
+  --bg: #f5f5f5;
+  --surface: #ffffff;
+  --surface-muted: #ececec;
+  --ink: #2d3142;
+  --muted: #4f5d75;
+  --border: #cfd3d9;
+  --accent: #bf4520;
+  --accent-soft: #f8eae5;
+  --blue: #2e5aa8;
+  --blue-soft: #e8effa;
+  --green: #1e7a4c;
+  --green-soft: #e6f5ed;
+  --danger: #b42318;
+  --danger-soft: #fdeceb;
+  --amber: #9a5b13;
+  --amber-soft: #fef4e6;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: 'Geist', system-ui, -apple-system, sans-serif;
+  line-height: 1.45;
+}
+.mono { font-family: 'Geist Mono', ui-monospace, monospace; }
+.serif { font-family: 'Instrument Serif', Georgia, serif; }
+
+header {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 22px 28px 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+header .eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+header h1 {
+  margin: 6px 0 4px;
+  font: 400 clamp(30px, 3.2vw, 44px)/1 'Instrument Serif', Georgia, serif;
+}
+header p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+.header-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+.pill .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+}
+.pill.accent { border-color: #e4b5a6; background: var(--accent-soft); color: var(--accent); }
+.pill.blue { border-color: #b7ccee; background: var(--blue-soft); color: var(--blue); }
+
+main {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 20px 28px 36px;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+  align-items: start;
+}
+@media (max-width: 980px) {
+  .split { grid-template-columns: 1fr; }
+}
+
+.zone {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(45, 49, 66, 0.04);
+}
+.zone.bob { border-top: 4px solid var(--blue); }
+.zone.alice { border-top: 4px solid var(--accent); }
+
+.zone-head {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.zone.bob .zone-head { background: #f8faff; }
+.zone.alice .zone-head { background: #fdf7f5; }
+
+.zone-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 2px 0 4px;
+}
+.zone-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 0;
+}
+.did-chip {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 4px 8px;
+  word-break: break-all;
+}
+
+.zone-body {
+  padding: 18px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: #fafafa;
+}
+.card.highlight {
+  background: var(--accent-soft);
+  border-color: #df9e89;
+}
+.card.success {
+  background: var(--green-soft);
+  border-color: #9ad2b4;
+}
+.card.danger {
+  background: var(--danger-soft);
+  border-color: #e6a39d;
+}
+.card-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.card-title h3 {
+  margin: 0;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.badge.pending { background: var(--amber-soft); color: var(--amber); border: 1px solid #f0cf9e; }
+.badge.approved, .badge.active, .badge.paired { background: var(--green-soft); color: var(--green); border: 1px solid #a2d8bb; }
+.badge.denied, .badge.revoked, .badge.blocked { background: var(--danger-soft); color: var(--danger); border: 1px solid #ebb0aa; }
+.badge.idle { background: var(--surface-muted); color: var(--muted); border: 1px solid var(--border); }
+
+.row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+select, input[type="number"] {
+  font: inherit;
+  font-size: 13.5px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+}
+select { flex: 1; min-width: 190px; }
+input[type="number"] { width: 72px; }
+
+button {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 8px 13px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+}
+button:hover:not(:disabled) { background: var(--surface-muted); }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button.primary-blue { background: var(--blue); border-color: var(--blue); color: #fff; }
+button.primary-blue:hover:not(:disabled) { background: #23498c; }
+button.primary-accent { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary-accent:hover:not(:disabled) { background: #9d3718; }
+button.approve-btn { background: var(--green); border-color: var(--green); color: #fff; }
+button.approve-btn:hover:not(:disabled) { background: #16603b; }
+button.danger-btn { background: var(--surface); border-color: #d9827b; color: var(--danger); }
+button.danger-btn:hover:not(:disabled) { background: var(--danger-soft); }
+button.sm { padding: 5px 9px; font-size: 12px; }
+
+.file-output {
+  background: #1f2430;
+  color: #e6edf3;
+  border-radius: 6px;
+  padding: 12px 14px;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-x: auto;
+  margin-top: 8px;
+}
+.url-box {
+  font-size: 11px;
+  word-break: break-all;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px 9px;
+  color: var(--muted);
+  margin-top: 8px;
+}
+
+.item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 11px 13px;
+}
+.item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.item-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.attack-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+@media (max-width: 640px) {
+  .attack-grid { grid-template-columns: 1fr; }
+}
+.attack-result {
+  margin-top: 10px;
+  font-size: 12.5px;
+  padding: 9px 11px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: none;
+}
+.attack-result.show { display: block; }
+.attack-result.blocked {
+  background: var(--danger-soft);
+  border-color: #e6a39d;
+  color: var(--danger);
+}
+.attack-result.ok {
+  background: var(--green-soft);
+  border-color: #9ad2b4;
+  color: var(--green);
+}
+
+.trace-panel {
+  margin-top: 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.trace-head {
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #fafafa;
+}
+.trace-head h2 {
+  margin: 0;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.trace-body {
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 10px 18px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.trace-row {
+  border: 1px solid #e4e6ea;
+  border-radius: 6px;
+  padding: 8px 11px;
+  font-size: 12.5px;
+  background: #fcfcfd;
+}
+.trace-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.trace-actor {
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.trace-actor.bob { color: var(--blue); }
+.trace-actor.alice { color: var(--accent); }
+.trace-actor.s3 { color: var(--green); }
+.trace-actor.attack { color: var(--danger); }
+details.jws-details {
+  margin-top: 6px;
+}
+details.jws-details summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--blue);
+}
+details.jws-details pre {
+  margin: 6px 0 0;
+  background: #1f2430;
+  color: #dbe6f2;
+  padding: 9px 11px;
+  border-radius: 5px;
+  font-size: 11px;
+  overflow-x: auto;
+}
+.empty {
+  font-size: 13px;
+  color: var(--muted);
+  font-style: italic;
+}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="eyebrow mono">Signet · Real Rust Core · ADR-0006 JIT Access + Mode B SigV4</div>
+    <h1>Bob’s Agent ↔ Alice’s Signet Wallet</h1>
+    <p>Live split-screen demo: Bob’s external <span class="mono">did:webvh</span> agent requests one S3 object from Alice’s vault—without ever holding AWS keys.</p>
+  </div>
+  <div class="header-meta">
+    <span class="pill"><span class="dot"></span>Real <span class="mono">signet-core</span> binary</span>
+    <span class="pill blue">Bob: P-256 did:webvh · 0 AWS keys</span>
+    <span class="pill accent">Alice: Sealed S3 Custody</span>
+    <button id="resetBtn" class="sm">Reset Demo</button>
+  </div>
+</header>
+
+<main>
+  <div class="split">
+    <!-- LEFT: BOB'S AGENT & HOST -->
+    <section class="zone bob">
+      <div class="zone-head">
+        <div>
+          <div class="eyebrow mono" style="color:var(--blue)">EXTERNAL / UNTRUSTED SIDE</div>
+          <div class="zone-title">Bob’s AI Agent &amp; Host</div>
+          <p class="zone-sub">Operated by Bob. Has its own <span class="mono">did:webvh</span> signer and a revocable host connection—zero AWS credentials.</p>
+          <div id="bobDid" class="did-chip mono">Loading Bob’s did:webvh…</div>
+        </div>
+        <span id="pairBadge" class="badge idle">Not Paired</span>
+      </div>
+
+      <div class="zone-body">
+        <!-- Step 1: Pairing -->
+        <div class="card">
+          <div class="card-title">
+            <h3 class="mono">Step 1 · Automated Host Pairing</h3>
+            <span class="item-meta">Confers 0 grants</span>
+          </div>
+          <p class="zone-sub" style="margin-bottom:10px">
+            Bob’s host fetches a fresh challenge via <span class="mono">POST /v1/hosts/challenges</span>, signs <span class="mono">signet-enroll+jwt</span> with Bob’s P-256 key, and pins the DID on Alice’s wallet.
+          </p>
+          <div class="row">
+            <button id="pairBtn" class="primary-blue">Pair Bob’s did:webvh Agent</button>
+            <span id="pairStatus" class="item-meta"></span>
+          </div>
+        </div>
+
+        <!-- Step 2: JIT Access Request -->
+        <div class="card">
+          <div class="card-title">
+            <h3 class="mono">Step 2 · Request File Access (ADR-0006)</h3>
+            <span id="reqBadge" class="badge idle">Idle</span>
+          </div>
+          <p class="zone-sub" style="margin-bottom:10px">
+            Task asks Bob’s agent to read a file in <span class="mono">alice-vault</span>. Bob’s host signs <span class="mono">signet-access-request+jwt</span> and pauses until Alice decides.
+          </p>
+          <div class="row">
+            <select id="fileSelect">
+              <option value="q4-board-report.txt">alice-vault / q4-board-report.txt (Board Summary)</option>
+              <option value="customer-contracts.txt">alice-vault / customer-contracts.txt (Enterprise Terms)</option>
+              <option value="payroll-2026.txt">alice-vault / payroll-2026.txt (Sensitive Payroll)</option>
+            </select>
+            <label class="item-meta">Calls <input id="reqLimit" type="number" min="1" max="5" value="2"></label>
+            <button id="requestBtn" class="primary-blue" disabled>Request Access</button>
+          </div>
+          <div id="bobReqStatus" class="item-meta" style="margin-top:9px"></div>
+        </div>
+
+        <!-- Step 3: Fetch File via Signet-Intent + SigV4 -->
+        <div id="fetchCard" class="card">
+          <div class="card-title">
+            <h3 class="mono">Step 3 · Retrieve Approved File</h3>
+            <span id="fetchBadge" class="badge idle">Waiting for Grant</span>
+          </div>
+          <p class="zone-sub" style="margin-bottom:10px">
+            Once Alice approves, Bob’s agent signs a 60s <span class="mono">Signet-Intent</span> JWS, receives a single-object SigV4 presigned URL, and downloads the exact bytes directly from S3.
+          </p>
+          <div class="row">
+            <button id="fetchBtn" class="primary-blue" disabled>Sign Intent &amp; Download File</button>
+            <span id="activeGrantChip" class="item-meta mono"></span>
+          </div>
+          <div id="presignedBox" class="url-box mono" style="display:none"></div>
+          <pre id="fileContent" class="file-output mono" style="display:none"></pre>
+        </div>
+
+        <!-- Step 4: Live Security & Attack Tests -->
+        <div class="card">
+          <div class="card-title">
+            <h3 class="mono">Step 4 · Try to Break the Boundary</h3>
+            <span class="item-meta">All enforced cryptographically</span>
+          </div>
+          <div class="attack-grid">
+            <button id="atkOtherKey" class="danger-btn sm" disabled>Prompt Inject: Read payroll-2026.txt</button>
+            <button id="atkTamperUrl" class="danger-btn sm" disabled>Tamper S3 URL Key → payroll-2026.txt</button>
+            <button id="atkReplay" class="danger-btn sm" disabled>Replay Consumed Signet-Intent JWS</button>
+            <button id="atkPostRevoke" class="danger-btn sm" disabled>Invoke Again (Test Limit / Revoke)</button>
+          </div>
+          <div id="attackResult" class="attack-result mono"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT: ALICE'S SIGNET WALLET -->
+    <section class="zone alice">
+      <div class="zone-head">
+        <div>
+          <div class="eyebrow mono" style="color:var(--accent)">OWNER’S PRIVATE BOUNDARY</div>
+          <div class="zone-title">Alice’s Signet Wallet</div>
+          <p class="zone-sub">Runs on Alice’s host. Calls loopback <span class="mono">/api/v1</span> + live SSE <span class="mono">/api/v1/events</span>. Holds S3 keys encrypted in <span class="mono">wallet.age</span>.</p>
+          <div id="aliceDid" class="did-chip mono">Loading Alice’s did:webvh…</div>
+        </div>
+        <span id="sseBadge" class="badge active">SSE Live</span>
+      </div>
+
+      <div class="zone-body">
+        <!-- Connected Accounts & Host -->
+        <div class="card">
+          <div class="card-title">
+            <h3 class="mono">Connected Custody &amp; Host</h3>
+            <span class="item-meta">Write-only secrets</span>
+          </div>
+          <div id="aliceAccounts" class="item-list"></div>
+        </div>
+
+        <!-- Pending Access Requests (Live via SSE) -->
+        <div id="pendingCard" class="card">
+          <div class="card-title">
+            <h3 class="mono">Incoming Access Requests</h3>
+            <span id="pendingCount" class="badge idle">0 Pending</span>
+          </div>
+          <div id="requestsList" class="item-list">
+            <div class="empty">No access requests yet. Click “Pair” then “Request Access” on Bob’s side.</div>
+          </div>
+        </div>
+
+        <!-- Active Grants & Kill Switch -->
+        <div class="card">
+          <div class="card-title">
+            <h3 class="mono">Active Grants (Kill-Switch)</h3>
+            <span id="grantCount" class="badge idle">0 Grants</span>
+          </div>
+          <div id="grantsList" class="item-list">
+            <div class="empty">No grants issued yet. Pairing Bob’s agent creates zero grants.</div>
+          </div>
+        </div>
+
+        <!-- Audit Receipts -->
+        <div class="card">
+          <div class="card-title">
+            <h3 class="mono">Cryptographic Audit Receipts</h3>
+            <span class="item-meta">S3 bearer URLs scrubbed from SQLite</span>
+          </div>
+          <div id="attemptsList" class="item-list">
+            <div class="empty">No provider invocations yet.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- LIVE PROTOCOL & JWS INSPECTOR -->
+  <section class="trace-panel">
+    <div class="trace-head">
+      <h2 class="mono">Live Protocol &amp; JWS Inspector (Real Calls Against signet-core)</h2>
+      <span id="traceCount" class="item-meta mono">0 events</span>
+    </div>
+    <div id="traceBody" class="trace-body">
+      <div class="empty">Waiting for first action…</div>
+    </div>
+  </section>
+</main>
+
+<script>
+const state = {
+  paired: false,
+  lastRequestId: null,
+  lastGrantId: null,
+  lastTargetKey: null,
+  lastUrl: null,
+  lastJws: null,
+  sse: null,
+};
+
+async function jsonFetch(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts,
+  });
+  const text = await res.text();
+  let body = {};
+  try { body = JSON.parse(text); } catch { body = { raw: text }; }
+  return { ok: res.ok, status: res.status, body };
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function refreshState() {
+  const { body: info } = await jsonFetch('/demo/status');
+  document.getElementById('aliceDid').textContent = `Wallet DID: ${info.alice_did}`;
+  document.getElementById('bobDid').textContent = `Agent DID: ${info.bob_did} (preRotation: active)`;
+
+  state.paired = info.paired;
+  const pairBadge = document.getElementById('pairBadge');
+  pairBadge.textContent = info.paired ? 'Paired (0 Grants)' : 'Not Paired';
+  pairBadge.className = 'badge ' + (info.paired ? 'paired' : 'idle');
+  document.getElementById('pairBtn').disabled = info.paired;
+  document.getElementById('requestBtn').disabled = !info.paired;
+  if (info.paired) {
+    document.getElementById('pairStatus').textContent = 'Pinned in Alice’s PolicyStore';
+  }
+
+  // Accounts + Host
+  const acctHtml = [];
+  for (const a of info.accounts) {
+    acctHtml.push(`
+      <div class="item">
+        <div class="item-head">
+          <strong>Account: <span class="mono">${escapeHtml(a.handle)}</span></strong>
+          <span class="badge active">${escapeHtml(a.provider.toUpperCase())} · Sealed</span>
+        </div>
+        <div class="item-meta">Operations: <span class="mono">${escapeHtml(a.operations.join(', '))}</span> · Bucket: <span class="mono">alice-vault</span> (3 files)</div>
+      </div>
+    `);
+  }
+  for (const h of info.hosts) {
+    acctHtml.push(`
+      <div class="item">
+        <div class="item-head">
+          <strong>Connected Host: ${escapeHtml(h.label)}</strong>
+          <div class="row">
+            <span class="badge ${h.revoked ? 'revoked' : 'active'}">${h.revoked ? 'Revoked' : 'Connected'}</span>
+            ${h.revoked ? '' : `<button class="danger-btn sm" onclick="revokeHost('${escapeHtml(h.id)}')">Revoke Host</button>`}
+          </div>
+        </div>
+        <div class="item-meta mono">host_id: ${escapeHtml(h.id)} · Confers 0 provider access</div>
+      </div>
+    `);
+  }
+  document.getElementById('aliceAccounts').innerHTML = acctHtml.join('') || '<div class="empty">None</div>';
+
+  // Access Requests
+  const reqs = info.access_requests || [];
+  const pendingReqs = reqs.filter(r => r.status === 'pending');
+  const pendingBadge = document.getElementById('pendingCount');
+  pendingBadge.textContent = `${pendingReqs.length} Pending`;
+  pendingBadge.className = 'badge ' + (pendingReqs.length > 0 ? 'pending' : 'idle');
+  document.getElementById('pendingCard').className = 'card' + (pendingReqs.length > 0 ? ' highlight' : '');
+
+  if (reqs.length === 0) {
+    document.getElementById('requestsList').innerHTML = '<div class="empty">No access requests yet. Click “Pair” then “Request Access” on Bob’s side.</div>';
+  } else {
+    document.getElementById('requestsList').innerHTML = reqs.map(r => {
+      const badgeCls = r.status === 'approved' ? 'approved' : r.status === 'pending' ? 'pending' : 'denied';
+      const controls = r.status === 'pending' ? `
+        <div class="row" style="margin-top:10px">
+          <label class="item-meta">Narrow limit:
+            <input id="lim_${escapeHtml(r.id)}" type="number" min="1" max="${r.requested_limit}" value="1">
+          </label>
+          <button class="approve-btn sm" onclick="approveReq('${escapeHtml(r.id)}')">Approve &amp; Mint Grant</button>
+          <button class="danger-btn sm" onclick="denyReq('${escapeHtml(r.id)}')">Deny</button>
+        </div>` : '';
+      return `
+        <div class="item">
+          <div class="item-head">
+            <strong>${escapeHtml(r.action_prompt)}</strong>
+            <span class="badge ${badgeCls}">${escapeHtml(r.status)}</span>
+          </div>
+          <div class="item-meta">
+            Host: <strong>${escapeHtml(r.host_label)}</strong> · Agent domain: <span class="mono">${escapeHtml(r.agent_domain || 'local')}</span> · preRotation: <strong>${r.agent_pre_rotation ? 'yes' : 'no'}</strong><br>
+            Requested: <span class="mono">${escapeHtml(JSON.stringify(r.requested_target))}</span> · max ${r.requested_limit} call(s)
+            ${r.effective_grant ? `<br>Approved: <span class="mono">grant ${escapeHtml(r.grant_id)}</span> · limit=${r.effective_grant.limit} · step_up=${r.effective_grant.step_up}` : ''}
+          </div>
+          ${controls}
+        </div>
+      `;
+    }).join('');
+  }
+
+  // Grants
+  const grants = info.grants || [];
+  const activeGrants = grants.filter(g => !g.revoked);
+  document.getElementById('grantCount').textContent = `${activeGrants.length} Active`;
+  document.getElementById('grantCount').className = 'badge ' + (activeGrants.length > 0 ? 'active' : 'idle');
+  if (grants.length === 0) {
+    document.getElementById('grantsList').innerHTML = '<div class="empty">No grants issued yet. Pairing Bob’s agent creates zero grants.</div>';
+  } else {
+    document.getElementById('grantsList').innerHTML = grants.map(g => `
+      <div class="item">
+        <div class="item-head">
+          <span class="mono" style="font-size:12.5px"><strong>${escapeHtml(g.op)}</strong> · ${escapeHtml(g.target.bucket)}/${escapeHtml(g.target.key)}</span>
+          <div class="row">
+            <span class="badge ${g.revoked ? 'revoked' : 'active'}">${g.revoked ? 'Revoked' : `Remaining: ${g.allowance_remaining}`}</span>
+            ${g.revoked ? '' : `<button class="danger-btn sm" onclick="revokeGrant('${escapeHtml(g.id)}')">Revoke</button>`}
+          </div>
+        </div>
+        <div class="item-meta mono">grant_id: ${escapeHtml(g.id)} · v${g.version} · expires ${escapeHtml(g.expires_utc)}</div>
+      </div>
+    `).join('');
+  }
+
+  // Attempts / Audit Receipts
+  const attempts = info.attempts || [];
+  if (attempts.length === 0) {
+    document.getElementById('attemptsList').innerHTML = '<div class="empty">No provider invocations yet.</div>';
+  } else {
+    document.getElementById('attemptsList').innerHTML = attempts.map(a => `
+      <div class="item">
+        <div class="item-head">
+          <span class="mono" style="font-size:12px">${escapeHtml(a.op)} · attempt ${escapeHtml(a.id.slice(0,12))}…</span>
+          <span class="badge ${a.state === 'capability_issued' || a.state === 'executed' ? 'approved' : 'denied'}">${escapeHtml(a.state)}</span>
+        </div>
+        <div class="item-meta mono">grant ${escapeHtml(a.grant_id)} · decided ${escapeHtml(a.decided_at_utc)} · result_json in SQLite: ${a.result ? 'present' : 'scrubbed (null)'}</div>
+      </div>
+    `).join('');
+  }
+
+  // Sync Bob's UI with latest poll of active request
+  if (state.lastRequestId) {
+    const { ok, body: poll } = await jsonFetch(`/demo/bob/poll/${encodeURIComponent(state.lastRequestId)}`);
+    if (ok) {
+      const reqBadge = document.getElementById('reqBadge');
+      reqBadge.textContent = poll.status;
+      reqBadge.className = 'badge ' + (poll.status === 'approved' ? 'approved' : poll.status === 'pending' ? 'pending' : 'denied');
+      if (poll.status === 'approved' && poll.grant_id) {
+        state.lastGrantId = poll.grant_id;
+        state.lastTargetKey = poll.effective_grant.target.key;
+        document.getElementById('bobReqStatus').innerHTML =
+          `Approved! Effective grant: <span class="mono">${escapeHtml(poll.grant_id)}</span> (limit=${poll.effective_grant.limit}, key=<span class="mono">${escapeHtml(state.lastTargetKey)}</span>)`;
+        document.getElementById('fetchBtn').disabled = false;
+        document.getElementById('fetchBadge').textContent = 'Grant Ready';
+        document.getElementById('fetchBadge').className = 'badge active';
+        document.getElementById('activeGrantChip').textContent = `grant=${poll.grant_id.slice(0, 12)}…`;
+        document.getElementById('atkOtherKey').disabled = false;
+        document.getElementById('atkPostRevoke').disabled = false;
+      } else if (poll.status === 'denied') {
+        document.getElementById('bobReqStatus').textContent = 'Alice denied this request (5-minute target cooldown active).';
+        document.getElementById('fetchBtn').disabled = true;
+      } else if (poll.status === 'pending') {
+        document.getElementById('bobReqStatus').textContent = 'Task paused — waiting for Alice to approve or deny in her Signet wallet…';
+      }
+    }
+  }
+
+  // Trace feed
+  const trace = info.trace || [];
+  document.getElementById('traceCount').textContent = `${trace.length} events`;
+  if (trace.length === 0) {
+    document.getElementById('traceBody').innerHTML = '<div class="empty">Waiting for first action…</div>';
+  } else {
+    document.getElementById('traceBody').innerHTML = trace.slice().reverse().map(t => `
+      <div class="trace-row">
+        <div class="trace-top">
+          <div><span class="trace-actor ${escapeHtml(t.actor)}">${escapeHtml(t.actor)}</span> · <strong>${escapeHtml(t.title)}</strong></div>
+          <span class="item-meta mono">${escapeHtml(t.time)} · HTTP ${escapeHtml(t.status)}</span>
+        </div>
+        <div class="item-meta" style="margin-top:3px">${escapeHtml(t.detail)}</div>
+        ${t.jws ? `<details class="jws-details"><summary class="mono">Inspect real signed JWS claims (${escapeHtml(t.jws.header.alg)} · ${escapeHtml(t.jws.header.typ)})</summary><pre class="mono">${escapeHtml(JSON.stringify(t.jws, null, 2))}</pre></details>` : ''}
+      </div>
+    `).join('');
+  }
+}
+
+document.getElementById('pairBtn').onclick = async () => {
+  document.getElementById('pairBtn').disabled = true;
+  const res = await jsonFetch('/demo/bob/pair', { method: 'POST', body: '{}' });
+  if (!res.ok) alert('Pairing failed: ' + JSON.stringify(res.body));
+  await refreshState();
+};
+
+document.getElementById('requestBtn').onclick = async () => {
+  const key = document.getElementById('fileSelect').value;
+  const limit = parseInt(document.getElementById('reqLimit').value, 10) || 1;
+  const res = await jsonFetch('/demo/bob/request-access', {
+    method: 'POST',
+    body: JSON.stringify({ bucket: 'alice-vault', key, limit }),
+  });
+  if (res.ok) {
+    state.lastRequestId = res.body.id;
+    state.lastTargetKey = key;
+    document.getElementById('fileContent').style.display = 'none';
+    document.getElementById('presignedBox').style.display = 'none';
+    document.getElementById('attackResult').className = 'attack-result mono';
+  } else {
+    document.getElementById('bobReqStatus').textContent = `Rejected (HTTP ${res.status}): ${res.body.error || JSON.stringify(res.body)}`;
+  }
+  await refreshState();
+};
+
+document.getElementById('fetchBtn').onclick = async () => {
+  if (!state.lastGrantId || !state.lastTargetKey) return;
+  const res = await jsonFetch('/demo/bob/invoke', {
+    method: 'POST',
+    body: JSON.stringify({ grant_id: state.lastGrantId, bucket: 'alice-vault', key: state.lastTargetKey }),
+  });
+  const box = document.getElementById('presignedBox');
+  const out = document.getElementById('fileContent');
+  if (res.ok) {
+    state.lastUrl = res.body.url;
+    state.lastJws = res.body.jws;
+    box.style.display = 'block';
+    box.textContent = `Presigned S3 URL (TTL ${res.body.ttl_seconds}s):\n${res.body.url}`;
+    out.style.display = 'block';
+    out.textContent = res.body.file_contents;
+    document.getElementById('fetchBadge').textContent = 'Retrieved';
+    document.getElementById('fetchBadge').className = 'badge approved';
+    document.getElementById('atkTamperUrl').disabled = false;
+    document.getElementById('atkReplay').disabled = false;
+  } else {
+    showAttackResult(true, `Wallet declined invocation (HTTP ${res.status}): ${res.body.error || 'grant exhausted or revoked'}`);
+  }
+  await refreshState();
+};
+
+function showAttackResult(blocked, text) {
+  const el = document.getElementById('attackResult');
+  el.className = 'attack-result mono show ' + (blocked ? 'blocked' : 'ok');
+  el.textContent = (blocked ? 'BLOCKED · ' : 'ALLOWED · ') + text;
+}
+
+document.getElementById('atkOtherKey').onclick = async () => {
+  const target = state.lastTargetKey === 'payroll-2026.txt' ? 'q4-board-report.txt' : 'payroll-2026.txt';
+  const res = await jsonFetch('/demo/bob/invoke', {
+    method: 'POST',
+    body: JSON.stringify({ grant_id: state.lastGrantId, bucket: 'alice-vault', key: target, label: 'prompt-injection' }),
+  });
+  showAttackResult(!res.ok, res.ok ? 'Unexpectedly succeeded' : `HTTP ${res.status} — Signet rejected target "${target}" (outside approved grant for "${state.lastTargetKey}")`);
+  await refreshState();
+};
+
+document.getElementById('atkTamperUrl').onclick = async () => {
+  const target = state.lastTargetKey === 'payroll-2026.txt' ? 'q4-board-report.txt' : 'payroll-2026.txt';
+  const res = await jsonFetch('/demo/bob/tamper-url', {
+    method: 'POST',
+    body: JSON.stringify({ url: state.lastUrl, from_key: state.lastTargetKey, to_key: target }),
+  });
+  showAttackResult(res.body.s3_status === 403, `S3 returned HTTP ${res.body.s3_status} (${res.body.detail}) — SigV4 signature invalid for tampered key "${target}"`);
+  await refreshState();
+};
+
+document.getElementById('atkReplay').onclick = async () => {
+  const res = await jsonFetch('/demo/bob/replay', {
+    method: 'POST',
+    body: JSON.stringify({ jws: state.lastJws, bucket: 'alice-vault', key: state.lastTargetKey }),
+  });
+  showAttackResult(!res.ok, `HTTP ${res.status} — Signet rejected replayed jti (already consumed atomically in SQLite)`);
+  await refreshState();
+};
+
+document.getElementById('atkPostRevoke').onclick = async () => {
+  const res = await jsonFetch('/demo/bob/invoke', {
+    method: 'POST',
+    body: JSON.stringify({ grant_id: state.lastGrantId, bucket: 'alice-vault', key: state.lastTargetKey, label: 'post-revoke-check' }),
+  });
+  showAttackResult(!res.ok, res.ok ? `Succeeded (remaining allowance allowed another call; click Revoke on Alice's side to test instant cutoff!)` : `HTTP ${res.status} — Wallet refused call (grant revoked or allowance exhausted)`);
+  await refreshState();
+};
+
+window.approveReq = async (id) => {
+  const limEl = document.getElementById(`lim_${id}`);
+  const limit = limEl ? parseInt(limEl.value, 10) : 1;
+  const res = await jsonFetch(`/demo/alice/access-requests/${encodeURIComponent(id)}/approve`, {
+    method: 'POST',
+    body: JSON.stringify({ credential: 'alice-s3', limit, expires_in: 300 }),
+  });
+  if (!res.ok) alert('Approve failed: ' + JSON.stringify(res.body));
+  await refreshState();
+};
+
+window.denyReq = async (id) => {
+  await jsonFetch(`/demo/alice/access-requests/${encodeURIComponent(id)}/deny`, {
+    method: 'POST',
+    body: '{}',
+  });
+  await refreshState();
+};
+
+window.revokeGrant = async (id) => {
+  await jsonFetch(`/demo/alice/grants/${encodeURIComponent(id)}/revoke`, {
+    method: 'POST',
+    body: '{}',
+  });
+  await refreshState();
+};
+
+window.revokeHost = async (id) => {
+  await jsonFetch(`/demo/alice/hosts/${encodeURIComponent(id)}/revoke`, {
+    method: 'POST',
+    body: '{}',
+  });
+  await refreshState();
+};
+
+document.getElementById('resetBtn').onclick = async () => {
+  await jsonFetch('/demo/reset', { method: 'POST', body: '{}' });
+  state.paired = false;
+  state.lastRequestId = null;
+  state.lastGrantId = null;
+  state.lastTargetKey = null;
+  state.lastUrl = null;
+  state.lastJws = null;
+  document.getElementById('fileContent').style.display = 'none';
+  document.getElementById('presignedBox').style.display = 'none';
+  document.getElementById('attackResult').className = 'attack-result mono';
+  document.getElementById('bobReqStatus').textContent = '';
+  document.getElementById('pairStatus').textContent = '';
+  document.getElementById('fetchBtn').disabled = true;
+  document.getElementById('atkOtherKey').disabled = true;
+  document.getElementById('atkTamperUrl').disabled = true;
+  document.getElementById('atkReplay').disabled = true;
+  document.getElementById('atkPostRevoke').disabled = true;
+  connectSse();
+  await refreshState();
+};
+
+function connectSse() {
+  if (state.sse) state.sse.close();
+  const sse = new EventSource('/demo/alice/events');
+  const badge = document.getElementById('sseBadge');
+  sse.onopen = () => { badge.textContent = 'SSE Live'; badge.className = 'badge active'; };
+  sse.onerror = () => { badge.textContent = 'Reconnecting…'; badge.className = 'badge pending'; };
+  for (const evt of ['access_request_created', 'access_request_decided', 'approval_requested', 'attempt_updated']) {
+    sse.addEventListener(evt, () => { refreshState(); });
+  }
+  state.sse = sse;
+}
+
+connectSse();
+refreshState();
+</script>
+</body>
+</html>

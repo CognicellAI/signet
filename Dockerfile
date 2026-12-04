@@ -2,7 +2,6 @@ FROM rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a3
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src src
-COPY templates templates
 COPY migrations migrations
 RUN cargo build --locked --release
 
