@@ -328,7 +328,8 @@ class Web(BaseHTTPRequestHandler):
             jwt = self.data["packet"]
             if not attempt or attempt[2] < time.time():
                 raise ValueError("expired session challenge")
-            claims = discover(self.cfg, self.user, jwt)["claims"]
+            verified = discover(self.cfg, self.user, jwt)
+            claims = verified["claims"]
             expected = {
                 "aud": self.cfg["agent_did"],
                 "app_origin": self.cfg["origin"],
@@ -341,7 +342,7 @@ class Web(BaseHTTPRequestHandler):
             with self.server.lock:
                 if self.server.sessions.get(self.sid) is not self.session or self.session.pop("attempt", None) != attempt:
                     raise ValueError("session changed")
-                self.server.jobs.connect(self.user)
+                self.server.jobs.connect(self.user, verified["endpoint"], account["did"])
             return self.redirect()
         if self.path == "/enable":
             self.server.jobs.enable(self.user)
