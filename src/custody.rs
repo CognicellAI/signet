@@ -1,9 +1,9 @@
-//! Pure key and secret custody boundary.
+//! Pure key and secret custody boundary (`CustodyBackend`, ADR-0007).
 //!
-//! `CustodyBackend` owns non-extractable keys, sealed credentials, and pure cryptographic
-//! capability minting (such as S3 SigV4 presigning or VC presentations). It never executes
-//! arbitrary outbound provider HTTP calls—Mode A adapters build pinned requests and ask
-//! custody only to attach authorization headers or mint capabilities at dispatch.
+//! `CustodyBackend` owns non-extractable keys, sealed credentials, wallet DID signing,
+//! and pure cryptographic capability minting (such as S3 SigV4 presigning). It never
+//! executes arbitrary outbound provider HTTP calls—`WalletExecuted` adapters build pinned
+//! requests and ask custody only to attach authorization headers at dispatch.
 
 use crate::vault::{Credential, Vault};
 use age::secrecy::SecretString;
@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
@@ -31,6 +32,7 @@ pub struct PresignedCapability {
     pub method: &'static str,
     pub url: String,
     pub ttl_seconds: u64,
+    pub expires_at: i64,
 }
 
 #[async_trait]
@@ -44,8 +46,14 @@ pub trait CustodyBackend: Send + Sync {
     /// Remove a stored credential handle.
     async fn disconnect(&self, handle: &str) -> Result<()>;
 
-    /// Mode A secret injection: attach provider authorization to a pre-validated outbound request
-    /// without returning raw secret strings to external callers or adapters.
+    /// Sign a compact JWS using the wallet's active DID authentication key.
+    async fn sign_jws(&self, typ: &str, payload: &Value) -> Result<String>;
+
+    /// Sign an A2A 1.0 Agent Card using the wallet's active DID authentication key.
+    async fn sign_agent_card(&self, card: Value) -> Result<Value>;
+
+    /// `WalletExecuted` secret injection: attach provider authorization to a pre-validated
+    /// outbound request without returning raw secret strings to external callers or adapters.
     async fn inject_bearer(
         &self,
         handle: &str,
@@ -53,7 +61,8 @@ pub trait CustodyBackend: Send + Sync {
         request: &mut reqwest::Request,
     ) -> Result<()>;
 
-    /// Mode B pure cryptographic capability minting: presign an S3 GET request without network I/O.
+    /// `TargetEnforced` pure cryptographic capability minting: presign an S3 GET request
+    /// without network I/O.
     async fn presign_s3_get(
         &self,
         handle: &str,
@@ -125,6 +134,30 @@ impl CustodyBackend for LocalCustody {
         Ok(())
     }
 
+    async fn sign_jws(&self, typ: &str, payload: &Value) -> Result<String> {
+        let identity = {
+            let vault = self.vault.lock().await;
+            vault
+                .identity
+                .as_ref()
+                .context("wallet identity missing")?
+                .clone()
+        };
+        identity.sign(typ, payload).await
+    }
+
+    async fn sign_agent_card(&self, card: Value) -> Result<Value> {
+        let identity = {
+            let vault = self.vault.lock().await;
+            vault
+                .identity
+                .as_ref()
+                .context("wallet identity missing")?
+                .clone()
+        };
+        identity.sign_agent_card(card).await
+    }
+
     async fn inject_bearer(
         &self,
         handle: &str,
@@ -184,6 +217,7 @@ impl CustodyBackend for LocalCustody {
                 _ => anyhow::bail!("credential class mismatch"),
             }
         };
+        let now_dt = Utc::now();
         let url = sigv4_presign_get(
             &endpoint,
             &region,
@@ -192,28 +226,41 @@ impl CustodyBackend for LocalCustody {
             bucket,
             key,
             ttl_seconds,
-            Utc::now(),
+            now_dt,
         )?;
         Ok(PresignedCapability {
             method: "GET",
             url,
             ttl_seconds,
+            expires_at: now_dt.timestamp() + ttl_seconds as i64,
         })
     }
 }
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<[u8; 32]> {
-    let mut mac =
-        HmacSha256::new_from_slice(key).map_err(|_| anyhow::anyhow!("invalid HMAC key"))?;
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    let mut mac = HmacSha256::new_from_slice(key)?;
     mac.update(data);
-    Ok(mac.finalize().into_bytes().into())
+    Ok(mac.finalize().into_bytes().to_vec())
 }
 
-fn sigv4_encode(input: &str) -> String {
-    utf8_percent_encode(input, SIGV4_UNRESERVED).to_string()
+fn sigv4_encode(input: &str, encode_slash: bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        if *byte == b'/' && !encode_slash {
+            out.push('/');
+        } else {
+            let s = std::str::from_utf8(std::slice::from_ref(byte)).unwrap_or("");
+            if s.is_empty() {
+                out.push_str(&format!("%{:02X}", byte));
+            } else {
+                out.push_str(&utf8_percent_encode(s, SIGV4_UNRESERVED).to_string());
+            }
+        }
+    }
+    out
 }
 
-/// Pure AWS Signature Version 4 path-style S3 GET presigner (no `aws-sdk-s3` dependency).
+/// Pure-Rust AWS Signature Version 4 presigned GET URL generator (no `aws-sdk-s3` dependency).
 #[allow(clippy::too_many_arguments)]
 pub fn sigv4_presign_get(
     endpoint: &str,
@@ -223,80 +270,62 @@ pub fn sigv4_presign_get(
     bucket: &str,
     key: &str,
     ttl_seconds: u64,
-    timestamp: DateTime<Utc>,
+    now: DateTime<Utc>,
 ) -> Result<String> {
-    crate::vault::validate_s3_endpoint(endpoint)?;
-    ensure!((1..=604_800).contains(&ttl_seconds), "invalid presign TTL");
-
     let base = Url::parse(endpoint)?;
-    let host_only = base
+    let host = base
         .host_str()
-        .ok_or_else(|| anyhow::anyhow!("missing S3 endpoint host"))?;
+        .ok_or_else(|| anyhow::anyhow!("S3 endpoint missing host"))?;
     let host_header = match base.port() {
-        Some(port) => format!("{host_only}:{port}"),
-        None => host_only.to_owned(),
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
     };
+    let base_path = base.path().trim_end_matches('/');
+    let canonical_uri = format!(
+        "{}/{}/{}",
+        base_path,
+        sigv4_encode(bucket, true),
+        sigv4_encode(key.trim_start_matches('/'), false)
+    );
 
-    let base_prefix = base.path().trim_end_matches('/');
-    let encoded_bucket = sigv4_encode(bucket);
-    let encoded_key = key
-        .split('/')
-        .map(sigv4_encode)
-        .collect::<Vec<_>>()
-        .join("/");
-    let canonical_uri = if base_prefix.is_empty() {
-        format!("/{encoded_bucket}/{encoded_key}")
-    } else {
-        let encoded_prefix = base_prefix
-            .trim_start_matches('/')
-            .split('/')
-            .map(sigv4_encode)
-            .collect::<Vec<_>>()
-            .join("/");
-        format!("/{encoded_prefix}/{encoded_bucket}/{encoded_key}")
-    };
+    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let date_stamp = now.format("%Y%m%d").to_string();
+    let scope = format!("{date_stamp}/{region}/s3/aws4_request");
+    let credential = format!("{access_key}/{scope}");
 
-    let amz_date = timestamp.format("%Y%m%dT%H%M%SZ").to_string();
-    let date_stamp = timestamp.format("%Y%m%d").to_string();
-    let credential_scope = format!("{date_stamp}/{region}/s3/aws4_request");
-    let credential_param = format!("{access_key}/{credential_scope}");
-    let expires_str = ttl_seconds.to_string();
-
-    let mut query_pairs = [
-        ("X-Amz-Algorithm".to_owned(), "AWS4-HMAC-SHA256".to_owned()),
-        ("X-Amz-Credential".to_owned(), credential_param),
-        ("X-Amz-Date".to_owned(), amz_date.clone()),
-        ("X-Amz-Expires".to_owned(), expires_str),
-        ("X-Amz-SignedHeaders".to_owned(), "host".to_owned()),
+    let mut params = [
+        ("X-Amz-Algorithm", "AWS4-HMAC-SHA256".to_owned()),
+        ("X-Amz-Credential", credential),
+        ("X-Amz-Date", amz_date),
+        ("X-Amz-Expires", ttl_seconds.to_string()),
+        ("X-Amz-SignedHeaders", "host".to_owned()),
     ];
-    query_pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    params.sort_by(|a, b| a.0.cmp(b.0));
 
-    let canonical_query = query_pairs
+    let canonical_query = params
         .iter()
-        .map(|(k, v)| format!("{}={}", sigv4_encode(k), sigv4_encode(v)))
+        .map(|(k, v)| format!("{}={}", sigv4_encode(k, true), sigv4_encode(v, true)))
         .collect::<Vec<_>>()
         .join("&");
 
-    let canonical_headers = format!("host:{}\n", host_header.to_ascii_lowercase());
-    let canonical_request = format!(
-        "GET\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\nhost\nUNSIGNED-PAYLOAD"
+    let canonical_headers = format!("host:{host_header}\n");
+    let canonical_request =
+        format!("GET\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\nhost\nUNSIGNED-PAYLOAD");
+
+    let hashed_req = hex::encode(Sha256::digest(canonical_request.as_bytes()));
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{}\n{scope}\n{hashed_req}",
+        now.format("%Y%m%dT%H%M%SZ")
     );
 
-    let hashed_request = hex::encode(Sha256::digest(canonical_request.as_bytes()));
-    let string_to_sign =
-        format!("AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{hashed_request}");
-
-    let k_date = hmac_sha256(
-        format!("AWS4{secret_key}").as_bytes(),
-        date_stamp.as_bytes(),
-    )?;
+    let k_date = hmac_sha256(format!("AWS4{secret_key}").as_bytes(), date_stamp.as_bytes())?;
     let k_region = hmac_sha256(&k_date, region.as_bytes())?;
     let k_service = hmac_sha256(&k_region, b"s3")?;
     let k_signing = hmac_sha256(&k_service, b"aws4_request")?;
     let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes())?);
 
-    let scheme = base.scheme();
-    Ok(format!(
-        "{scheme}://{host_header}{canonical_uri}?{canonical_query}&X-Amz-Signature={signature}"
-    ))
+    let mut out = base;
+    out.set_path(&canonical_uri);
+    out.set_query(Some(&format!("{canonical_query}&X-Amz-Signature={signature}")));
+    Ok(out.to_string())
 }

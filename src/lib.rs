@@ -1,7 +1,7 @@
-//! Portable, headless, API-driven wallet core (`signet-core`, ADR-0005).
+//! Portable, headless, A2A 1.0 deterministic Wallet Agent (`signet-core`, ADR-0007).
+pub mod a2a;
 pub mod custody;
 pub mod identity;
-pub mod mcp;
 pub mod owner;
 pub mod policy;
 pub mod providers;

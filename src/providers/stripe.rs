@@ -1,5 +1,6 @@
 use super::{
-    DispatchResult, EgressClient, ExecutionKind, PolicyDecision, ProviderAdapter, ProviderStatus,
+    AdapterMeta, CapabilityAdapter, DispatchResult, EgressClient, EnforcementBoundary,
+    PolicyDecision, ProviderStatus,
 };
 use crate::custody::CustodyBackend;
 use anyhow::{Result, anyhow, bail, ensure};
@@ -25,16 +26,12 @@ pub struct StripeRefund {
     pub currency: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Optional caller-chosen logical operation key so retries after a lost network response
-    /// deduplicate to the same Signet attempt and Stripe `Idempotency-Key`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StripeRefundGrantTarget {
-    /// Cumulative cap per charge AND per call in the currency's smallest minor unit.
+    /// Per-call and per-charge cumulative cap in the currency's smallest minor unit.
     pub max_amount_cents: u64,
     pub currency: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,7 +64,7 @@ fn validate_currency(currency: &str) -> Result<()> {
 fn validate_idempotency_key(key: &str) -> Result<()> {
     ensure!(
         !key.is_empty()
-            && key.len() <= 80
+            && key.len() <= 128
             && key
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
@@ -103,14 +100,9 @@ impl StripeRefund {
                 "invalid Stripe refund reason"
             );
         }
-        if let Some(idem) = &parsed.idempotency_key {
-            validate_idempotency_key(idem)?;
-        }
         Ok(parsed)
     }
 
-    /// Read-only pre-flight lookup URL (`GET /v1/charges/{id}`) verifying the charge's actual
-    /// currency and cumulative `amount_refunded` at Stripe BEFORE mutating anything.
     pub fn charge_lookup_request(
         &self,
         client: &reqwest::Client,
@@ -136,7 +128,7 @@ impl StripeRefund {
         &self,
         client: &reqwest::Client,
         origin: &url::Url,
-        attempt_id: &str,
+        idempotency_key: &str,
     ) -> Result<reqwest::Request> {
         let path = "/v1/refunds";
         let destination = origin.join(path)?;
@@ -147,8 +139,7 @@ impl StripeRefund {
                 && destination.fragment().is_none(),
             "disallowed Stripe egress target"
         );
-        let effective_key = self.idempotency_key.as_deref().unwrap_or(attempt_id);
-        validate_idempotency_key(effective_key)?;
+        validate_idempotency_key(idempotency_key)?;
 
         let mut form = form_urlencoded::Serializer::new(String::new());
         form.append_pair("charge", &self.charge);
@@ -165,31 +156,16 @@ impl StripeRefund {
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
             )
-            .header("Idempotency-Key", format!("signet-{effective_key}"))
+            .header("Idempotency-Key", format!("signet-{idempotency_key}"))
             .body(body)
             .build()?)
-    }
-
-    pub fn authorized_request(
-        &self,
-        client: &reqwest::Client,
-        api_key: &str,
-        attempt_id: &str,
-    ) -> Result<reqwest::Request> {
-        let origin = url::Url::parse(STRIPE_ORIGIN)?;
-        let mut req = self.unauthenticated_request(client, &origin, attempt_id)?;
-        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {api_key}"))?;
-        value.set_sensitive(true);
-        req.headers_mut()
-            .insert(reqwest::header::AUTHORIZATION, value);
-        Ok(req)
     }
 }
 
 pub struct StripeRefundAdapter;
 
 #[async_trait]
-impl ProviderAdapter for StripeRefundAdapter {
+impl CapabilityAdapter for StripeRefundAdapter {
     fn operation(&self) -> &'static str {
         STRIPE_REFUND
     }
@@ -198,15 +174,19 @@ impl ProviderAdapter for StripeRefundAdapter {
         "stripe"
     }
 
-    fn mode(&self) -> ExecutionKind {
-        ExecutionKind::ModeAEgress
+    fn meta(&self) -> AdapterMeta {
+        AdapterMeta {
+            boundary: EnforcementBoundary::WalletExecuted,
+            supports_idempotency_key: true,
+            budget_field: Some("amount_cents"),
+        }
     }
 
     fn description(&self) -> &'static str {
         "Issue an owner-bounded Stripe refund after verifying charge currency and cumulative cap"
     }
 
-    fn args_schema(&self) -> Value {
+    fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "additionalProperties": false,
@@ -217,8 +197,7 @@ impl ProviderAdapter for StripeRefundAdapter {
                 "reason": {
                     "type": "string",
                     "enum": ["duplicate", "fraudulent", "requested_by_customer"]
-                },
-                "idempotency_key": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,80}$" }
+                }
             },
             "required": ["charge", "amount_cents", "currency"]
         })
@@ -235,6 +214,21 @@ impl ProviderAdapter for StripeRefundAdapter {
                 "step_up_above_cents": { "type": "integer", "minimum": 0, "maximum": 100000000 }
             },
             "required": ["max_amount_cents", "currency"]
+        })
+    }
+
+    fn output_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "refund_id": { "type": "string" },
+                "charge": { "type": "string" },
+                "amount_cents": { "type": "integer" },
+                "currency": { "type": "string" },
+                "status": { "type": "string" }
+            },
+            "required": ["refund_id", "charge", "amount_cents", "currency", "status"]
         })
     }
 
@@ -277,10 +271,7 @@ impl ProviderAdapter for StripeRefundAdapter {
             .is_some_and(|threshold| call.amount_cents > threshold);
         Ok(PolicyDecision {
             dynamic_step_up,
-            idempotency_key: call.idempotency_key,
-            resource_key: Some(call.charge),
-            amount_minor: Some(i64::try_from(call.amount_cents)?),
-            max_resource_minor: Some(i64::try_from(policy.max_amount_cents)?),
+            budget_amount: i64::try_from(call.amount_cents)?,
         })
     }
 
@@ -293,7 +284,6 @@ impl ProviderAdapter for StripeRefundAdapter {
             "amount_formatted": format_minor_amount(call.amount_cents, &call.currency),
             "currency": call.currency,
             "reason": call.reason,
-            "idempotency_key": call.idempotency_key,
         }))
     }
 
@@ -302,7 +292,7 @@ impl ProviderAdapter for StripeRefundAdapter {
         custody: &dyn CustodyBackend,
         egress: &EgressClient,
         handle: &str,
-        attempt_id: &str,
+        idempotency_key: Option<&str>,
         grant_target: &Value,
         args: &Value,
         _remaining_seconds: u64,
@@ -310,11 +300,10 @@ impl ProviderAdapter for StripeRefundAdapter {
         let policy: StripeRefundGrantTarget = serde_json::from_value(grant_target.clone())?;
         let call = StripeRefund::parse(args.clone())?;
         let origin = egress.resolve_origin(STRIPE_ORIGIN)?;
+        let idem = idempotency_key.ok_or_else(|| anyhow!("missing deterministic idempotency_key"))?;
 
-        // 1. Pre-flight verification BEFORE mutating Stripe: fetch the charge directly from
-        //    `/v1/charges/{charge}` to verify its actual currency and cumulative `amount_refunded`!
-        //    If currency mismatches or cumulative refunds on this charge exceed `max_amount_cents`,
-        //    we return `ProviderStatus(409)` so no refund is ever sent.
+        // 1. Pre-flight verification BEFORE mutating Stripe: fetch the charge from `/v1/charges/{charge}`
+        //    to verify actual currency and cumulative `amount_refunded`.
         let mut lookup_req = call.charge_lookup_request(egress.client(), &origin)?;
         custody
             .inject_bearer(handle, "stripe", &mut lookup_req)
@@ -342,8 +331,8 @@ impl ProviderAdapter for StripeRefundAdapter {
             return Err(ProviderStatus(409).into());
         }
 
-        // 2. Now that actual charge currency and cumulative cap are verified, dispatch the refund.
-        let mut req = call.unauthenticated_request(egress.client(), &origin, attempt_id)?;
+        // 2. Dispatch refund with deterministic Idempotency-Key (`SHA-256(wallet_scid || iss || request_id)`).
+        let mut req = call.unauthenticated_request(egress.client(), &origin, idem)?;
         custody.inject_bearer(handle, "stripe", &mut req).await?;
 
         let reply = egress
@@ -365,6 +354,7 @@ impl ProviderAdapter for StripeRefundAdapter {
         {
             bail!("provider currency mismatch");
         }
+        // Strict output allowlist projection (strips customer PII, card metadata, headers).
         Ok(DispatchResult {
             payload: json!({
                 "refund_id": refund_id,
@@ -374,6 +364,7 @@ impl ProviderAdapter for StripeRefundAdapter {
                 "status": refund_status,
             }),
             provider_status: Some(status),
+            artifact_expires_at: None,
         })
     }
 }

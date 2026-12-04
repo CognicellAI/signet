@@ -1,22 +1,27 @@
 use anyhow::{Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use didwebvh_rs::{DIDWebVHState, log_entry::LogEntry};
+use chrono::{DateTime, FixedOffset};
+use didwebvh_rs::{
+    DIDWebVHState,
+    log_entry::{LogEntry, LogEntryMethods},
+};
 use ed25519_dalek::VerifyingKey;
 use p256::ecdsa::{Signature as P256Signature, VerifyingKey as P256Key, signature::Verifier};
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::{
     collections::BTreeMap,
     sync::OnceLock,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub const ENROLL_TYP: &str = "signet-enroll+jwt";
-pub const LEGACY_AGS_ENROLL_TYP: &str = "ags-agent-authentication+jwt";
-pub const INTENT_TYP: &str = "signet-intent+jwt";
-pub const RESULT_TYP: &str = "signet-attempt-query+jwt";
-pub const ACCESS_REQUEST_TYP: &str = "signet-access-request+jwt";
+pub const REQUEST_PROOF_TYP: &str = "request-proof+jwt";
+pub const AGS_REQUEST_PROOF_TYP: &str = "ags-request-proof+jwt";
+pub const REQUEST_PROOF_TYPS: [&str; 2] = [REQUEST_PROOF_TYP, AGS_REQUEST_PROOF_TYP];
+pub const CONNECT_REQUEST_TYP: &str = "signet-connect-request+jwt";
+pub const CONNECT_PROOF_TYP: &str = "signet-connect-proof+jwt";
+pub const REQUEST_INTEGRITY_PURPOSE: &str = "request-integrity";
 
 pub fn sha256_hex(input: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -36,13 +41,46 @@ pub fn nonce() -> String {
     B64.encode(bytes)
 }
 
-/// Deterministic, caller-recoverable attempt identifier derived from `(iss, jti)`.
-/// If a network response is lost in transit, the caller already knows `attempt_id_for(&iss, &jti)`
-/// and can query `POST /v1/attempts/{attempt_id}/result` without creating a duplicate payout.
-pub fn attempt_id_for(iss: &str, jti: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(format!("{iss}:{jti}").as_bytes());
-    B64.encode(&digest[..16])
+pub fn valid_token_id(id: &str) -> bool {
+    (16..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn valid_request_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+pub fn valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Canonicalize JSON deterministically (sorted object keys recursively, compact serialization).
+pub fn canonical_json_bytes(value: &Value) -> Result<Vec<u8>> {
+    fn sort_value(v: &Value) -> Value {
+        match v {
+            Value::Object(map) => {
+                let mut entries: Vec<_> = map.iter().collect();
+                entries.sort_by_key(|(a, _)| *a);
+                let mut sorted = Map::new();
+                for (k, val) in entries {
+                    sorted.insert(k.clone(), sort_value(val));
+                }
+                Value::Object(sorted)
+            }
+            Value::Array(arr) => Value::Array(arr.iter().map(sort_value).collect()),
+            other => other.clone(),
+        }
+    }
+    Ok(serde_json::to_vec(&sort_value(value))?)
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -55,69 +93,134 @@ pub struct Header {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Intent {
-    pub ver: u8,
-    pub iss: String,
-    pub aud: String,
-    pub sub: String,
-    pub op: String,
-    pub args: Value,
-    pub iat: i64,
-    pub exp: i64,
-    pub jti: String,
+pub struct CardSignatureHeader {
+    pub alg: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typ: Option<String>,
+    pub kid: String,
 }
 
+/// Signet-agnostic, content-bound request proof carried in `Authorization: SignetProof <jws>`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Enrollment {
+pub struct RequestProofClaims {
     pub iss: String,
     pub aud: String,
-    pub nonce: String,
     pub purpose: String,
+    pub content_sha256: String,
+    pub jti: String,
     pub iat: i64,
     pub exp: i64,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AttemptQuery {
-    pub ver: u8,
-    pub iss: String,
-    pub aud: String,
-    pub attempt_id: String,
-    pub iat: i64,
-    pub exp: i64,
-    pub jti: String,
+impl RequestProofClaims {
+    pub fn check(&self, expected_wallet_did: &str, raw_body: &[u8], time: i64) -> Result<()> {
+        ensure!(
+            self.aud == expected_wallet_did,
+            "wrong wallet audience in request proof"
+        );
+        ensure!(
+            self.purpose == REQUEST_INTEGRITY_PURPOSE,
+            "invalid request proof purpose"
+        );
+        ensure!(
+            valid_sha256_hex(&self.content_sha256),
+            "malformed content_sha256"
+        );
+        let expected_hash = sha256_hex(raw_body);
+        ensure!(
+            bool::from(subtle::ConstantTimeEq::ct_eq(
+                self.content_sha256.as_bytes(),
+                expected_hash.as_bytes()
+            )),
+            "request body digest mismatch"
+        );
+        ensure!(valid_token_id(&self.jti), "invalid jti");
+        ensure!(
+            self.iat <= time + 30
+                && self.exp > time - 30
+                && (1..=120).contains(&self.exp.saturating_sub(self.iat)),
+            "invalid request proof lifetime"
+        );
+        Ok(())
+    }
 }
 
+/// Session-bound browser Connect request generated by the calling web application.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct AccessRequestClaims {
-    pub ver: u8,
+pub struct ConnectRequestClaims {
     pub iss: String,
     pub aud: String,
-    pub host_id: String,
-    pub request_id: String,
-    pub op: String,
-    pub target: Value,
-    pub limit: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub daily_limit: Option<i64>,
-    pub expires_in: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step_up: Option<bool>,
+    pub app_origin: String,
+    pub account_label: String,
+    pub account_id_hash: String,
+    pub challenge: String,
+    pub callback_url: String,
     pub iat: i64,
     pub exp: i64,
-    pub jti: String,
+}
+
+impl ConnectRequestClaims {
+    pub fn check(&self, expected_wallet_did: &str, time: i64) -> Result<()> {
+        ensure!(
+            self.aud == expected_wallet_did,
+            "connect request audience mismatch"
+        );
+        ensure!(
+            !self.app_origin.is_empty()
+                && self.app_origin.len() <= 256
+                && !self.account_label.is_empty()
+                && self.account_label.len() <= 256
+                && valid_sha256_hex(&self.account_id_hash)
+                && valid_token_id(&self.challenge)
+                && !self.callback_url.is_empty()
+                && self.callback_url.len() <= 512,
+            "invalid connect request parameters"
+        );
+        let origin_url = url::Url::parse(&self.app_origin)?;
+        let callback = url::Url::parse(&self.callback_url)?;
+        ensure!(
+            matches!(origin_url.scheme(), "https" | "http")
+                && matches!(callback.scheme(), "https" | "http")
+                && origin_url.origin() == callback.origin(),
+            "connect callback must share verified app origin"
+        );
+        ensure!(
+            self.iat <= time + 30
+                && self.exp > time - 30
+                && (1..=600).contains(&self.exp.saturating_sub(self.iat)),
+            "connect request expired"
+        );
+        Ok(())
+    }
+}
+
+/// Owner-confirmed Connect proof returned through the initiating browser session.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectProofClaims {
+    pub iss: String,
+    pub wallet_scid: String,
+    pub aud: String,
+    pub app_origin: String,
+    pub account_id_hash: String,
+    pub challenge: String,
+    pub card_sha256: String,
+    pub iat: i64,
+    pub exp: i64,
 }
 
 #[derive(Debug, Clone)]
 pub struct History {
     pub did: String,
     pub scid: String,
+    pub genesis_did: String,
     pub document: Value,
     pub versions: Vec<String>,
     pub auth_keys: BTreeMap<String, String>,
+    pub also_known_as: Vec<String>,
+    pub service_endpoints: Vec<String>,
     pub deactivated: bool,
     pub pre_rotation: bool,
     pub portable: bool,
@@ -128,6 +231,7 @@ pub struct History {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentProjection {
     pub did: String,
+    pub scid: String,
     pub version_id: String,
     pub auth_keys: BTreeMap<String, String>,
     pub deactivated: bool,
@@ -145,6 +249,7 @@ impl History {
             .clone();
         Ok(AgentProjection {
             did: self.did.clone(),
+            scid: self.scid.clone(),
             version_id,
             auth_keys: self.auth_keys.clone(),
             deactivated: self.deactivated,
@@ -157,13 +262,16 @@ impl History {
 
 pub fn extract_auth_keys(did: &str, doc: &Value) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let Some(auth) = doc["authentication"].as_array() else {
-        return out;
-    };
     let Some(methods) = doc["verificationMethod"].as_array() else {
         return out;
     };
-    for key_ref in auth.iter().filter_map(Value::as_str) {
+    let mut refs = Vec::new();
+    for rel in ["authentication", "assertionMethod"] {
+        if let Some(arr) = doc[rel].as_array() {
+            refs.extend(arr.iter().filter_map(Value::as_str));
+        }
+    }
+    for key_ref in refs {
         if !key_ref.starts_with(&format!("{did}#")) {
             continue;
         }
@@ -185,16 +293,24 @@ pub fn validate_history(did: &str, raw: &str) -> Result<History> {
     );
     let mut entries = Vec::new();
     let mut versions = Vec::new();
-    for line in raw.lines() {
+    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
         ensure!(entries.len() < 512, "history too long");
         let entry: LogEntry = serde_json::from_str(line)?;
-        use didwebvh_rs::prelude::LogEntryMethods;
         versions.push(entry.get_version_id().to_owned());
         entries.push(entry);
     }
     ensure!(!entries.is_empty(), "empty history");
     let mut state = DIDWebVHState::from_log_entries(entries);
     state.validate()?.assert_complete()?;
+    let first_doc = state
+        .log_entries()
+        .first()
+        .ok_or_else(|| anyhow!("empty history"))?
+        .get_did_document()?;
+    let genesis_did = first_doc["id"]
+        .as_str()
+        .ok_or_else(|| anyhow!("missing genesis DID id"))?
+        .to_owned();
     let last = state
         .log_entries()
         .last()
@@ -205,21 +321,61 @@ pub fn validate_history(did: &str, raw: &str) -> Result<History> {
         "identity mismatch"
     );
     let auth_keys = extract_auth_keys(did, &document);
+    let also_known_as = document["alsoKnownAs"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let service_endpoints = document["service"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| s["serviceEndpoint"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
     let params = &last.validated_parameters;
     Ok(History {
         did: did.to_owned(),
         scid: state.scid().to_owned(),
+        genesis_did,
         document,
         versions,
         auth_keys,
+        also_known_as,
+        service_endpoints,
         deactivated: state.deactivated(),
         pre_rotation: params.pre_rotation_active,
         portable: params.portable.unwrap_or(false),
     })
 }
 
+/// Verify Case 5B (`did:webvh` portable domain rename) from genesis, even if the old host is offline.
+pub fn validate_rename_continuity(
+    old_did: &str,
+    expected_scid: &str,
+    new_did: &str,
+    new_history: &str,
+) -> Result<History> {
+    let hist = validate_history(new_did, new_history)?;
+    ensure!(!hist.deactivated, "migrated DID is deactivated");
+    ensure!(
+        hist.scid == expected_scid,
+        "SCID changed across domain migration"
+    );
+    ensure!(
+        hist.also_known_as.iter().any(|a| a == old_did) || hist.genesis_did == old_did,
+        "migrated history lacks continuity link to prior DID"
+    );
+    Ok(hist)
+}
+
 pub fn inspect<T: DeserializeOwned>(token: &str) -> Result<(Header, T)> {
-    ensure!(token.len() <= 6144, "proof too large");
+    ensure!(token.len() <= 8192, "proof too large");
     let parts: Vec<_> = token.split('.').collect();
     ensure!(
         parts.len() == 3 && parts.iter().all(|part| !part.is_empty()),
@@ -229,6 +385,22 @@ pub fn inspect<T: DeserializeOwned>(token: &str) -> Result<(Header, T)> {
         serde_json::from_slice(&B64.decode(parts[0])?)?,
         serde_json::from_slice(&B64.decode(parts[1])?)?,
     ))
+}
+
+fn verify_sig_bytes(alg: &str, multibase_key: &str, input: &[u8], sig: &[u8]) -> Result<()> {
+    let multibase = multibase_key
+        .strip_prefix('z')
+        .ok_or_else(|| anyhow!("unsupported multibase prefix"))?;
+    let bytes = bs58::decode(multibase).into_vec()?;
+    match (alg, bytes.as_slice()) {
+        ("EdDSA", [0xed, 0x01, rest @ ..]) => VerifyingKey::from_bytes(rest.try_into()?)?
+            .verify_strict(input, &ed25519_dalek::Signature::from_slice(sig)?)?,
+        ("ES256", [0x80, 0x24, rest @ ..]) => {
+            P256Key::from_sec1_bytes(rest)?.verify(input, &P256Signature::from_slice(sig)?)?
+        }
+        _ => bail!("unsupported key and algorithm pairing"),
+    }
+    Ok(())
 }
 
 pub fn verify_with_keys(
@@ -249,24 +421,12 @@ pub fn verify_with_keys(
     );
     let multibase = auth_keys
         .get(&hdr.kid)
-        .and_then(|s| s.strip_prefix('z'))
         .ok_or_else(|| anyhow!("unauthorized or unknown key"))?;
-    let bytes = bs58::decode(multibase).into_vec()?;
     let (input, signature) = token
         .rsplit_once('.')
         .ok_or_else(|| anyhow!("invalid JWS"))?;
     let sig = B64.decode(signature)?;
-    match (&*hdr.alg, bytes.as_slice()) {
-        ("EdDSA", [0xed, 0x01, rest @ ..]) => VerifyingKey::from_bytes(rest.try_into()?)?
-            .verify_strict(
-                input.as_bytes(),
-                &ed25519_dalek::Signature::from_slice(&sig)?,
-            )?,
-        ("ES256", [0x80, 0x24, rest @ ..]) => P256Key::from_sec1_bytes(rest)?
-            .verify(input.as_bytes(), &P256Signature::from_slice(&sig)?)?,
-        _ => bail!("unsupported key and algorithm pairing"),
-    }
-    Ok(())
+    verify_sig_bytes(&hdr.alg, multibase, input.as_bytes(), &sig)
 }
 
 pub fn verify(token: &str, hdr: &Header, typ: &str, hist: &History) -> Result<()> {
@@ -280,100 +440,40 @@ pub fn verify(token: &str, hdr: &Header, typ: &str, hist: &History) -> Result<()
     )
 }
 
-pub fn verify_enrollment(token: &str, hdr: &Header, hist: &History) -> Result<()> {
-    verify_with_keys(
-        token,
-        hdr,
-        &[ENROLL_TYP, LEGACY_AGS_ENROLL_TYP],
-        &hist.did,
-        hist.deactivated,
-        &hist.auth_keys,
-    )
-}
-
-impl Intent {
-    pub fn check(&self, audience: &str, op: &str, args: &Value, time: i64) -> Result<()> {
-        ensure!(
-            self.ver == 1 && self.aud == audience && self.op == op && &self.args == args,
-            "wrong audience or tool call"
-        );
-        ensure!(
-            self.iat <= time + 5
-                && self.exp > time
-                && (1..=60).contains(&self.exp.saturating_sub(self.iat)),
-            "invalid intent lifetime"
-        );
-        ensure!(B64.decode(&self.jti)?.len() == 16, "invalid request id");
-        Ok(())
+/// Verify an A2A 1.0 Agent Card signed with JWS JSON Serialization (`signatures[0]`).
+pub fn verify_agent_card(card: &Value, hist: &History) -> Result<()> {
+    ensure!(!hist.deactivated, "wallet DID deactivated");
+    let sig_obj = card["signatures"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| anyhow!("agent card missing signature"))?;
+    let protected_b64 = sig_obj["protected"]
+        .as_str()
+        .ok_or_else(|| anyhow!("missing protected header"))?;
+    let sig_b64 = sig_obj["signature"]
+        .as_str()
+        .ok_or_else(|| anyhow!("missing signature"))?;
+    let hdr: CardSignatureHeader = serde_json::from_slice(&B64.decode(protected_b64)?)?;
+    ensure!(
+        hdr.typ.as_deref().is_none_or(|t| t == "JOSE"),
+        "unexpected card signature typ"
+    );
+    ensure!(
+        hdr.kid.starts_with(&format!("{}#", hist.did)),
+        "card signature key outside wallet DID"
+    );
+    let multibase = hist
+        .auth_keys
+        .get(&hdr.kid)
+        .ok_or_else(|| anyhow!("unknown card signing key"))?;
+    let mut unsigned = card.clone();
+    if let Some(obj) = unsigned.as_object_mut() {
+        obj.remove("signatures");
     }
-}
-
-impl AttemptQuery {
-    pub fn check(&self, audience: &str, attempt_id: &str, time: i64) -> Result<()> {
-        ensure!(
-            self.ver == 1 && self.aud == audience && self.attempt_id == attempt_id,
-            "wrong audience or attempt"
-        );
-        ensure!(
-            self.iat <= time + 5
-                && self.exp > time
-                && (1..=60).contains(&self.exp.saturating_sub(self.iat)),
-            "invalid query lifetime"
-        );
-        ensure!(B64.decode(&self.jti)?.len() == 16, "invalid request id");
-        Ok(())
-    }
-}
-
-impl AccessRequestClaims {
-    pub fn check(&self, audience: &str, host_id: &str, time: i64) -> Result<()> {
-        ensure!(
-            self.ver == 1 && self.aud == audience && self.host_id == host_id,
-            "wrong wallet audience or host binding"
-        );
-        ensure!(
-            !self.request_id.is_empty()
-                && self.request_id.len() <= 128
-                && self
-                    .request_id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
-            "invalid client request_id"
-        );
-        ensure!(
-            self.limit > 0
-                && self.daily_limit.is_none_or(|d| d > 0)
-                && (1..=31_536_000).contains(&self.expires_in),
-            "invalid requested grant bounds"
-        );
-        ensure!(
-            self.iat <= time + 5
-                && self.exp > time
-                && (1..=60).contains(&self.exp.saturating_sub(self.iat)),
-            "invalid access-request lifetime"
-        );
-        ensure!(B64.decode(&self.jti)?.len() == 16, "invalid jti");
-        Ok(())
-    }
-
-    pub fn canonical_content_hash(&self) -> Result<String> {
-        let canonical = serde_json::json!({
-            "iss": self.iss,
-            "aud": self.aud,
-            "host_id": self.host_id,
-            "op": self.op,
-            "target": self.target,
-            "limit": self.limit,
-            "daily_limit": self.daily_limit,
-            "expires_in": self.expires_in,
-            "step_up": self.step_up,
-        });
-        Ok(sha256_hex(&serde_json::to_vec(&canonical)?))
-    }
-
-    pub fn canonical_target_hash(&self) -> Result<String> {
-        Ok(sha256_hex(&serde_json::to_vec(&self.target)?))
-    }
+    let payload_b64 = B64.encode(canonical_json_bytes(&unsigned)?);
+    let signing_input = format!("{protected_b64}.{payload_b64}");
+    let sig = B64.decode(sig_b64)?;
+    verify_sig_bytes(&hdr.alg, multibase, signing_input.as_bytes(), &sig)
 }
 
 fn history_http_client() -> Result<&'static reqwest::Client> {
@@ -392,7 +492,7 @@ fn history_http_client() -> Result<&'static reqwest::Client> {
     Ok(CLIENT.get().expect("initialized history client"))
 }
 
-/// Resolver uses the method library's public-only DNS resolver for the actual connection.
+/// Fetch `did.jsonl` using `didwebvh-rs`'s public-only DNS resolver.
 pub async fn fetch_history(did: &str) -> Result<String> {
     use didwebvh_rs::{prelude::HostPolicy, url::WebVHURL};
     let url = WebVHURL::parse_did_url(did)?.get_fetch_url("did.jsonl", HostPolicy::PublicOnly)?;
@@ -416,7 +516,7 @@ pub fn domain_of_did(did: &str) -> Option<String> {
     did.split(':').nth(3).map(str::to_owned)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct LocalIdentity {
     pub history: String,
     pub did: String,
@@ -428,6 +528,15 @@ pub struct LocalIdentity {
 
 impl LocalIdentity {
     pub async fn create(address: &str, p256: bool) -> Result<Self> {
+        Self::create_with_service(address, p256, None, None).await
+    }
+
+    pub async fn create_with_service(
+        address: &str,
+        p256: bool,
+        service_url: Option<&str>,
+        version_time: Option<DateTime<FixedOffset>>,
+    ) -> Result<Self> {
         use didwebvh_rs::prelude::*;
         let (_, update) = generate_did_key(KeyType::Ed25519)?;
         let (_, next_update) = generate_did_key(KeyType::Ed25519)?;
@@ -438,7 +547,26 @@ impl LocalIdentity {
         } else {
             KeyType::Ed25519
         })?;
-        let config = CreateDIDConfig::<Secret, Secret>::builder_generic()
+        let mut doc = serde_json::json!({
+            "@context":["https://www.w3.org/ns/did/v1","https://w3id.org/security/multikey/v1"],
+            "id":"{DID}",
+            "verificationMethod":[{
+                "id":"{DID}#authentication",
+                "controller":"{DID}",
+                "type":"Multikey",
+                "publicKeyMultibase":authentication.get_public_keymultibase()?
+            }],
+            "authentication":["{DID}#authentication"],
+            "assertionMethod":["{DID}#authentication"]
+        });
+        if let Some(svc_url) = service_url {
+            doc["service"] = serde_json::json!([{
+                "id": "{DID}#a2a",
+                "type": "A2AAgent",
+                "serviceEndpoint": svc_url
+            }]);
+        }
+        let mut builder = CreateDIDConfig::<Secret, Secret>::builder_generic()
             .address(address)
             .authorization_key(update.clone())
             .parameters(Parameters {
@@ -449,23 +577,17 @@ impl LocalIdentity {
                 portable: Some(true),
                 ..Default::default()
             })
-            .did_document(serde_json::json!({
-                "@context":["https://www.w3.org/ns/did/v1","https://w3id.org/security/multikey/v1"],
-                "id":"{DID}",
-                "verificationMethod":[{
-                    "id":"{DID}#authentication",
-                    "controller":"{DID}",
-                    "type":"Multikey",
-                    "publicKeyMultibase":authentication.get_public_keymultibase()?
-                }],
-                "authentication":["{DID}#authentication"]
-            }))
-            .build()?;
+            .did_document(doc);
+        if let Some(vt) = version_time {
+            builder = builder.version_time(vt);
+        }
+        let config = builder.build()?;
         let created = create_did(config).await?;
         let did = created.did().to_string();
         let history = format!("{}\n", serde_json::to_string(created.log_entry())?);
         let validated = validate_history(&did, &history)?;
         ensure!(validated.pre_rotation, "pre-rotation failed to activate");
+        ensure!(validated.portable, "portability failed to activate");
         Ok(Self {
             history,
             did,
@@ -475,17 +597,29 @@ impl LocalIdentity {
         })
     }
 
-    pub async fn sign(&self, typ: &str, payload: &Value) -> Result<String> {
+    pub fn scid(&self) -> Result<String> {
+        Ok(validate_history(&self.did, &self.history)?.scid)
+    }
+
+    pub fn kid(&self) -> String {
+        format!("{}#authentication", self.did)
+    }
+
+    pub fn alg(&self) -> Result<&'static str> {
         use didwebvh_rs::prelude::{KeyType, Signer};
-        let alg = match self.authentication.key_type() {
-            KeyType::Ed25519 => "EdDSA",
-            KeyType::P256 => "ES256",
+        match self.authentication.key_type() {
+            KeyType::Ed25519 => Ok("EdDSA"),
+            KeyType::P256 => Ok("ES256"),
             _ => bail!("unsupported key"),
-        };
+        }
+    }
+
+    pub async fn sign(&self, typ: &str, payload: &Value) -> Result<String> {
+        use didwebvh_rs::prelude::Signer;
         let h = Header {
             typ: typ.into(),
-            alg: alg.into(),
-            kid: format!("{}#authentication", self.did),
+            alg: self.alg()?.into(),
+            kid: self.kid(),
         };
         let input = format!(
             "{}.{}",
@@ -494,5 +628,144 @@ impl LocalIdentity {
         );
         let sig = self.authentication.sign(input.as_bytes()).await?;
         Ok(format!("{input}.{}", B64.encode(sig)))
+    }
+
+    pub async fn sign_agent_card(&self, mut card: Value) -> Result<Value> {
+        use didwebvh_rs::prelude::Signer;
+        if let Some(obj) = card.as_object_mut() {
+            obj.remove("signatures");
+        }
+        let hdr = CardSignatureHeader {
+            alg: self.alg()?.into(),
+            typ: Some("JOSE".into()),
+            kid: self.kid(),
+        };
+        let protected_b64 = B64.encode(serde_json::to_vec(&hdr)?);
+        let payload_b64 = B64.encode(canonical_json_bytes(&card)?);
+        let signing_input = format!("{protected_b64}.{payload_b64}");
+        let sig = self.authentication.sign(signing_input.as_bytes()).await?;
+        card["signatures"] = serde_json::json!([{
+            "protected": protected_b64,
+            "signature": B64.encode(sig)
+        }]);
+        Ok(card)
+    }
+
+    /// Case 5A (Service Host Move, same DID) or Case 5B (Portable Domain Rename).
+    /// Note: `didwebvh-rs::update_did` ignores `config.document` when `migrate_to` is set,
+    /// so when migrating domains AND updating service/auth keys, we execute `migrate_to` first
+    /// (with pre-rotation key reveal) and then apply document/auth-key updates in the next entry.
+    pub async fn update_endpoint_or_domain(
+        &mut self,
+        new_address: Option<&str>,
+        new_service_url: Option<&str>,
+        rotate_auth_key: bool,
+        version_time: Option<DateTime<FixedOffset>>,
+    ) -> Result<()> {
+        if let Some(addr) = new_address {
+            self.apply_did_update(Some(addr), None, false, version_time)
+                .await?;
+            if new_service_url.is_some() || rotate_auth_key {
+                let next_vt = version_time.map(|vt| vt + chrono::Duration::seconds(1));
+                self.apply_did_update(None, new_service_url, rotate_auth_key, next_vt)
+                    .await?;
+            }
+            return Ok(());
+        }
+        self.apply_did_update(None, new_service_url, rotate_auth_key, version_time)
+            .await
+    }
+
+    async fn apply_did_update(
+        &mut self,
+        new_address: Option<&str>,
+        new_service_url: Option<&str>,
+        rotate_auth_key: bool,
+        version_time: Option<DateTime<FixedOffset>>,
+    ) -> Result<()> {
+        use didwebvh_rs::prelude::*;
+        let entries = self
+            .history
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(serde_json::from_str::<LogEntry>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut state = DIDWebVHState::from_log_entries(entries);
+        state.validate()?.assert_complete()?;
+
+        if version_time.is_none()
+            && let Some(last_line) = self.history.lines().rfind(|l| !l.trim().is_empty())
+            && let Ok(v) = serde_json::from_str::<Value>(last_line)
+            && let Some(vt) = v["versionTime"].as_str()
+            && let Ok(prev_dt) = chrono::DateTime::parse_from_rfc3339(vt)
+        {
+            while chrono::Utc::now().timestamp() <= prev_dt.timestamp() {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+        }
+
+        let last = state
+            .log_entries()
+            .last()
+            .ok_or_else(|| anyhow!("empty DID history"))?;
+        let mut doc = last.get_state().clone();
+
+        let new_auth = if rotate_auth_key {
+            let kt = self.authentication.key_type();
+            let (_, fresh) = generate_did_key(kt)?;
+            if let Some(methods) = doc["verificationMethod"].as_array_mut()
+                && let Some(first) = methods.first_mut()
+            {
+                first["publicKeyMultibase"] = Value::String(fresh.get_public_keymultibase()?);
+            }
+            Some(fresh)
+        } else {
+            None
+        };
+
+        if let Some(svc_url) = new_service_url {
+            doc["service"] = serde_json::json!([{
+                "id": format!("{}#a2a", self.did),
+                "type": "A2AAgent",
+                "serviceEndpoint": svc_url
+            }]);
+        }
+
+        // Reveal pre-rotated key if active, and commit a fresh next_update hash.
+        let signing_key = self
+            .next_update
+            .clone()
+            .unwrap_or_else(|| self.update.clone());
+        let signing_pub = signing_key.get_public_keymultibase()?;
+        let (_, future_update) = generate_did_key(KeyType::Ed25519)?;
+        let future_hash = Secret::base58_hash_string(&future_update.get_public_keymultibase()?)?;
+
+        let mut builder = UpdateDIDConfig::<Secret, Secret>::builder_generic()
+            .state(state)
+            .signing_key(signing_key.clone())
+            .update_keys(vec![Multibase::new(&signing_pub)])
+            .next_key_hashes(vec![Multibase::new(&future_hash)]);
+        if let Some(addr) = new_address {
+            builder = builder.migrate_to(addr);
+        } else {
+            builder = builder.document(doc);
+        }
+        if let Some(vt) = version_time {
+            builder = builder.version_time(vt);
+        }
+        let result = update_did(builder.build()?).await?;
+        let entry_line = serde_json::to_string(result.log_entry())?;
+        let new_did = result.did().to_string();
+        let new_history = format!("{}\n{entry_line}\n", self.history.trim_end_matches('\n'));
+        validate_history(&new_did, &new_history)?;
+
+        self.did = new_did;
+        self.history = new_history;
+        self.update = signing_key;
+        self.next_update = Some(future_update);
+        if let Some(fresh_auth) = new_auth {
+            self.authentication = fresh_auth;
+        }
+        Ok(())
     }
 }

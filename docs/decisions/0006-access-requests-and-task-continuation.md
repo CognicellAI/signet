@@ -1,6 +1,7 @@
 # ADR-0006 · Request wallet access during an agent task
 
-**Accepted · 3 December 2026** *(Revised to separate host HTTPS control calls from MCP tool execution, require dual host + agent authentication, enforce explicit wallet selection, and support per-invocation grant resolution.)*
+**Superseded by [ADR-0007](0007-a2a-wallet-agent-architecture.md) (`v3-a2a` branch).**  
+*Historical note: Accepted · 3 December 2026 (v2 host-authenticated access requests prior to A2A 1.0 unification).*
 
 ## Context
 

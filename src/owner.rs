@@ -1,25 +1,25 @@
-//! Layer-3 Headless Owner Control API (`/api/v1/...` + SSE `/api/v1/events`, ADR-0005).
+//! Layer-3 Headless Owner Control API (`/api/v1/...` + SSE `/api/v1/events`, ADR-0007).
 //!
-//! No HTML templates, no browser cookies (`127.0.0.1` cross-port cookie risk eliminated, H4).
+//! No HTML templates, no browser cookies (`127.0.0.1` cross-port cookie risk eliminated).
 //! Every request must pass strict `Host` validation, reject cross-site browser `Origin` /
 //! `Sec-Fetch-Site` headers, and present `Authorization: Bearer <owner_token>` verified in
 //! constant time.
 
 use crate::{
-    policy::{AccessRequestApproval, Grant},
+    policy::{CardVisibility, NewGrant, TaskApproval, TaskFilter},
     runtime::WalletService,
     vault::Credential,
 };
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, Request, StatusCode, header},
     middleware::{self, Next},
     response::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -43,20 +43,17 @@ struct ConnectAccountRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ChallengeRequest {
-    did: String,
+struct UpdateSettingsRequest {
+    #[serde(default)]
+    public_base_url: Option<String>,
+    #[serde(default)]
+    agent_card_visibility: Option<CardVisibility>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EnrollRequest {
-    proof: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateHostRequest {
-    label: String,
+struct ConnectJwtRequest {
+    connect_request: String,
 }
 
 fn ct_matches(a: &str, b: &str) -> bool {
@@ -125,7 +122,24 @@ async fn guard(
 }
 
 async fn get_wallet(State(st): State<OwnerState>) -> Response {
-    Json(st.service.wallet_info()).into_response()
+    match st.service.wallet_info().await {
+        Ok(info) => Json(info).into_response(),
+        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "wallet unavailable"),
+    }
+}
+
+async fn put_settings(
+    State(st): State<OwnerState>,
+    Json(req): Json<UpdateSettingsRequest>,
+) -> Response {
+    match st
+        .service
+        .update_settings(req.public_base_url.as_deref(), req.agent_card_visibility)
+        .await
+    {
+        Ok(settings) => Json(settings).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid wallet settings"),
+    }
 }
 
 async fn list_accounts(State(st): State<OwnerState>) -> Response {
@@ -152,25 +166,6 @@ async fn delete_account(State(st): State<OwnerState>, Path(handle): Path<String>
     }
 }
 
-async fn create_challenge(
-    State(st): State<OwnerState>,
-    Json(req): Json<ChallengeRequest>,
-) -> Response {
-    match st.service.create_challenge(&req.did).await {
-        Ok(challenge) => {
-            (StatusCode::CREATED, Json(json!({ "challenge": challenge }))).into_response()
-        }
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid agent DID"),
-    }
-}
-
-async fn enroll_agent(State(st): State<OwnerState>, Json(req): Json<EnrollRequest>) -> Response {
-    match st.service.enroll_agent(&req.proof).await {
-        Ok(agent) => (StatusCode::CREATED, Json(agent)).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "enrollment verification failed"),
-    }
-}
-
 async fn list_agents(State(st): State<OwnerState>) -> Response {
     match st.service.list_agents().await {
         Ok(agents) => Json(json!({ "agents": agents })).into_response(),
@@ -178,11 +173,36 @@ async fn list_agents(State(st): State<OwnerState>) -> Response {
     }
 }
 
-async fn create_grant(State(st): State<OwnerState>, Json(grant): Json<Grant>) -> Response {
+async fn disconnect_agent(State(st): State<OwnerState>, Path(did): Path<String>) -> Response {
+    match st.service.disconnect_agent(&did).await {
+        Ok(()) => Json(json!({ "disconnected": did })).into_response(),
+        Err(_) => api_error(StatusCode::NOT_FOUND, "agent is unknown or not connected"),
+    }
+}
+
+async fn inspect_connect(
+    State(st): State<OwnerState>,
+    Json(req): Json<ConnectJwtRequest>,
+) -> Response {
+    match st.service.inspect_connect_request(&req.connect_request).await {
+        Ok(inspected) => Json(inspected).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid connect request"),
+    }
+}
+
+async fn confirm_connect(
+    State(st): State<OwnerState>,
+    Json(req): Json<ConnectJwtRequest>,
+) -> Response {
+    match st.service.confirm_connect(&req.connect_request).await {
+        Ok(confirmed) => (StatusCode::CREATED, Json(confirmed)).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "connect confirmation failed"),
+    }
+}
+
+async fn create_grant(State(st): State<OwnerState>, Json(grant): Json<NewGrant>) -> Response {
     match st.service.create_grant(&grant).await {
-        Ok(grant_id) => {
-            (StatusCode::CREATED, Json(json!({ "grant_id": grant_id }))).into_response()
-        }
+        Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
         Err(_) => api_error(StatusCode::BAD_REQUEST, "wallet declined grant"),
     }
 }
@@ -204,76 +224,31 @@ async fn revoke_grant(State(st): State<OwnerState>, Path(id): Path<String>) -> R
     }
 }
 
-async fn list_attempts(State(st): State<OwnerState>) -> Response {
-    match st.service.list_attempts().await {
-        Ok(attempts) => Json(json!({ "attempts": attempts })).into_response(),
+async fn list_tasks(State(st): State<OwnerState>, Query(filter): Query<TaskFilter>) -> Response {
+    match st.service.list_tasks(filter).await {
+        Ok(tasks) => Json(json!({ "tasks": tasks })).into_response(),
         Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policy store unavailable"),
     }
 }
 
-async fn approve_attempt(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
-    match st.service.approve_attempt(&id).await {
-        Ok(summary) => Json(summary).into_response(),
-        Err(_) => api_error(
-            StatusCode::BAD_REQUEST,
-            "approval expired, revoked, or invalid",
-        ),
-    }
-}
-
-async fn deny_attempt(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
-    match st.service.deny_attempt(&id).await {
-        Ok(summary) => Json(summary).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "attempt is not pending"),
-    }
-}
-
-async fn create_host(State(st): State<OwnerState>, Json(req): Json<CreateHostRequest>) -> Response {
-    match st.service.create_host(&req.label).await {
-        Ok(created) => (StatusCode::CREATED, Json(created)).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid host label"),
-    }
-}
-
-async fn list_hosts(State(st): State<OwnerState>) -> Response {
-    match st.service.list_hosts().await {
-        Ok(hosts) => Json(json!({ "hosts": hosts })).into_response(),
-        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policy store unavailable"),
-    }
-}
-
-async fn revoke_host(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
-    match st.service.revoke_host(&id).await {
-        Ok(()) => Json(json!({ "revoked": id })).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "unknown or already revoked host"),
-    }
-}
-
-async fn list_access_requests(State(st): State<OwnerState>) -> Response {
-    match st.service.list_access_requests().await {
-        Ok(requests) => Json(json!({ "access_requests": requests })).into_response(),
-        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policy store unavailable"),
-    }
-}
-
-async fn approve_access_request(
+async fn approve_task(
     State(st): State<OwnerState>,
     Path(id): Path<String>,
-    Json(approval): Json<AccessRequestApproval>,
+    Json(approval): Json<TaskApproval>,
 ) -> Response {
-    match st.service.approve_access_request(&id, &approval).await {
-        Ok(summary) => Json(summary).into_response(),
+    match st.service.approve_task(&id, approval).await {
+        Ok(task) => Json(task).into_response(),
         Err(_) => api_error(
             StatusCode::BAD_REQUEST,
-            "access request approval invalid, expired, or credential mismatched",
+            "task approval expired, revoked, or credential mismatched",
         ),
     }
 }
 
-async fn deny_access_request(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
-    match st.service.deny_access_request(&id).await {
-        Ok(summary) => Json(summary).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "access request is not pending"),
+async fn deny_task(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
+    match st.service.deny_task(&id).await {
+        Ok(task) => Json(task).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "task is not awaiting approval"),
     }
 }
 
@@ -309,24 +284,18 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
     };
     let api: Router<OwnerState> = Router::new()
         .route("/wallet", get(get_wallet))
+        .route("/settings", put(put_settings))
         .route("/accounts", get(list_accounts).post(connect_account))
         .route("/accounts/{handle}", delete(delete_account))
         .route("/agents", get(list_agents))
-        .route("/agents/challenges", post(create_challenge))
-        .route("/agents/enroll", post(enroll_agent))
+        .route("/agents/{did}/disconnect", post(disconnect_agent))
+        .route("/connect/inspect", post(inspect_connect))
+        .route("/connect/confirm", post(confirm_connect))
         .route("/grants", get(list_grants).post(create_grant))
         .route("/grants/{id}/revoke", post(revoke_grant))
-        .route("/attempts", get(list_attempts))
-        .route("/attempts/{id}/approve", post(approve_attempt))
-        .route("/attempts/{id}/deny", post(deny_attempt))
-        .route("/hosts", get(list_hosts).post(create_host))
-        .route("/hosts/{id}/revoke", post(revoke_host))
-        .route("/access-requests", get(list_access_requests))
-        .route(
-            "/access-requests/{id}/approve",
-            post(approve_access_request),
-        )
-        .route("/access-requests/{id}/deny", post(deny_access_request))
+        .route("/tasks", get(list_tasks))
+        .route("/tasks/{id}/approve", post(approve_task))
+        .route("/tasks/{id}/deny", post(deny_task))
         .route("/events", get(events_sse));
 
     Router::new()

@@ -1,4 +1,4 @@
-"""Interactive split-screen GUI demo for Bob's external did:webvh agent <-> Alice's Signet wallet (S3 file retrieval).
+"""Interactive split-screen GUI demo for Bob's external did:webvh agent <-> Alice's Signet v3 A2A 1.0 Wallet Agent.
 
 Runs 100% locally against the real `signet-core` Rust binary and a real AWS SigV4-verifying
 local S3 HTTP server—zero Docker, zero npm, zero external Python packages.
@@ -15,7 +15,6 @@ import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import os
 from pathlib import Path
 import secrets
 import shutil
@@ -35,7 +34,7 @@ SAMPLE_OBJECTS = {
         "================================\n"
         "Revenue ARR: $14.2M (+38% YoY)\n"
         "Net Retention: 121%\n"
-        "Top Priority: Ship Signet cross-org delegation pilot.\n"
+        "Top Priority: Ship Signet v3 A2A 1.0 Wallet Agent.\n"
     ).encode(),
     "alice-vault/customer-contracts.txt": (
         "ENTERPRISE RENEWAL SUMMARY\n"
@@ -74,7 +73,7 @@ def verify_sigv4_get(
     secret_key: str,
     region: str = "us-east-1",
 ) -> tuple[bool, str]:
-    """Actually verify AWS Signature Version 4 HMAC-SHA256 + expiry on presigned S3 GET requests."""
+    """Verify AWS Signature Version 4 HMAC-SHA256 + expiry on presigned S3 GET requests."""
     parsed = urllib.parse.urlsplit(path_with_query)
     qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
     needed = [
@@ -109,7 +108,6 @@ def verify_sigv4_get(
     date_stamp = cred_parts[1]
     scope = "/".join(cred_parts[1:])
 
-    # Rebuild canonical query excluding X-Amz-Signature
     pairs = []
     for k, vals in qs.items():
         if k == "X-Amz-Signature":
@@ -196,19 +194,23 @@ class DemoEnvironment:
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read().decode() or "{}")
 
-    def pub_api(self, method: str, path: str, headers: dict, payload=None) -> tuple[int, dict]:
-        data = json.dumps(payload).encode() if payload is not None else None
+    def a2a_call(self, rpc_obj: dict, raw_body: str | None = None, proof: str | None = None) -> tuple[int, dict, str, str]:
+        raw = raw_body if raw_body is not None else json.dumps(rpc_obj, separators=(",", ":"))
+        jws = proof or self.cli("bob", "sign-request", "--wallet", self.alice_did, stdin=raw)
         req = urllib.request.Request(
-            f"http://127.0.0.1:{self.pub_port}/{path.lstrip('/')}",
-            data,
-            {"Content-Type": "application/json", **headers},
-            method=method,
+            f"http://127.0.0.1:{self.pub_port}/a2a",
+            raw.encode("utf-8"),
+            {
+                "Content-Type": "application/a2a+json",
+                "Authorization": f"SignetProof {jws}",
+            },
+            method="POST",
         )
         try:
             with urllib.request.urlopen(req, timeout=15) as r:
-                return r.status, json.loads(r.read().decode())
+                return r.status, json.loads(r.read().decode()), raw, jws
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read().decode() or "{}")
+            return e.code, json.loads(e.read().decode() or "{}"), raw, jws
 
     def start(self):
         self.stop()
@@ -255,8 +257,24 @@ class DemoEnvironment:
         self.s3_server = ThreadingHTTPServer(("127.0.0.1", self.s3_port), SigV4S3Handler)
         threading.Thread(target=self.s3_server.serve_forever, daemon=True).start()
 
-        self.alice_did = self.cli("alice", "init", "--address", "https://wallet.alice.example/main")
-        self.bob_did = self.cli("bob", "init", "--address", "https://bob.example/support-agent", "--p256")
+        self.pub_port = free_port()
+        self.owner_port = free_port()
+
+        self.alice_did = self.cli(
+            "alice",
+            "init",
+            "--address",
+            "https://wallet.alice.example/main",
+            "--service-url",
+            f"http://127.0.0.1:{self.pub_port}/a2a",
+        )
+        self.bob_did = self.cli(
+            "bob",
+            "init",
+            "--address",
+            "https://bob.example/identity/support-agent",
+            "--p256",
+        )
 
         mirror = self.root / "mirror"
         mirror.mkdir()
@@ -265,8 +283,6 @@ class DemoEnvironment:
             mirror / (hashlib.sha256(self.bob_did.encode()).hexdigest() + ".jsonl"),
         )
 
-        self.pub_port = free_port()
-        self.owner_port = free_port()
         self.wallet_proc = subprocess.Popen(
             [
                 str(self.binary),
@@ -277,6 +293,10 @@ class DemoEnvironment:
                 "serve",
                 "--history-dir",
                 str(mirror),
+                "--public-url",
+                f"http://127.0.0.1:{self.pub_port}",
+                "--visibility",
+                "full",
                 "--listen",
                 f"127.0.0.1:{self.pub_port}",
                 "--owner",
@@ -303,7 +323,6 @@ class DemoEnvironment:
         else:
             raise RuntimeError("Timed out waiting for signet-core Owner API")
 
-        # Pre-connect Alice's S3 account and Bob's revocable host connection (0 grants!)
         self.alice_api(
             "POST",
             "accounts",
@@ -318,14 +337,11 @@ class DemoEnvironment:
                 },
             },
         )
-        _, host_res = self.alice_api("POST", "hosts", {"label": "Bob’s Agent Host"})
-        self.host_id = host_res["id"]
-        self.host_token = host_res["token"]
         self.add_trace(
             "alice",
-            "Wallet initialized (S3 sealed, Host connected, 0 grants)",
+            "Wallet initialized (A2A 1.0 + S3 sealed, 0 connected agents, 0 grants)",
             201,
-            f"Alice connected alice-s3 and issued revocable host_id={self.host_id}. Bob holds zero AWS keys.",
+            "Alice sealed alice-s3 in wallet.age and started her deterministic A2A 1.0 Wallet Agent.",
         )
 
     def stop(self):
@@ -376,10 +392,9 @@ def make_demo_handler(env: DemoEnvironment, html_bytes: bytes):
 
             if self.path == "/demo/status":
                 _, accts = env.alice_api("GET", "accounts")
-                _, hosts = env.alice_api("GET", "hosts")
-                _, reqs = env.alice_api("GET", "access-requests")
+                _, agents = env.alice_api("GET", "agents")
                 _, grants = env.alice_api("GET", "grants")
-                _, attempts = env.alice_api("GET", "attempts")
+                _, tasks = env.alice_api("GET", "tasks")
                 self.send_json(
                     200,
                     {
@@ -387,17 +402,15 @@ def make_demo_handler(env: DemoEnvironment, html_bytes: bytes):
                         "bob_did": env.bob_did,
                         "paired": env.paired,
                         "accounts": accts.get("accounts", []),
-                        "hosts": hosts.get("hosts", []),
-                        "access_requests": reqs.get("access_requests", []),
+                        "agents": agents.get("agents", []),
                         "grants": grants.get("grants", []),
-                        "attempts": attempts.get("attempts", []),
+                        "tasks": tasks.get("tasks", []),
                         "trace": env.trace,
                     },
                 )
                 return
 
             if self.path == "/demo/alice/events":
-                # Stream real SSE directly from signet-core's loopback /api/v1/events!
                 req = urllib.request.Request(
                     f"http://127.0.0.1:{env.owner_port}/api/v1/events",
                     headers={"Authorization": f"Bearer {env.owner_token}"},
@@ -420,13 +433,15 @@ def make_demo_handler(env: DemoEnvironment, html_bytes: bytes):
                 return
 
             if self.path.startswith("/demo/bob/poll/"):
-                req_id = urllib.parse.unquote(self.path.removeprefix("/demo/bob/poll/"))
-                code, body = env.pub_api(
-                    "GET",
-                    f"v1/access-requests/{req_id}",
-                    {"Authorization": f"Bearer {env.host_token}"},
-                )
-                self.send_json(code, body)
+                task_id = urllib.parse.unquote(self.path.removeprefix("/demo/bob/poll/"))
+                rpc = {
+                    "jsonrpc": "2.0",
+                    "id": f"poll-{secrets.token_hex(4)}",
+                    "method": "GetTask",
+                    "params": {"id": task_id},
+                }
+                code, res, _, _ = env.a2a_call(rpc)
+                self.send_json(code, res.get("result") or res)
                 return
 
             self.send_error(404)
@@ -441,42 +456,39 @@ def make_demo_handler(env: DemoEnvironment, html_bytes: bytes):
                 return
 
             if self.path == "/demo/bob/pair":
-                code, ch = env.pub_api(
-                    "POST",
-                    "v1/hosts/challenges",
-                    {"Authorization": f"Bearer {env.host_token}"},
-                    {"did": env.bob_did},
-                )
-                if code != 201:
-                    env.add_trace("bob", "Pairing challenge rejected", code, str(ch))
-                    self.send_json(code, ch)
-                    return
-                proof = env.cli(
+                challenge = secrets.token_urlsafe(16)
+                connect_jwt = env.cli(
                     "bob",
-                    "enroll-proof",
+                    "sign-connect",
                     "--wallet",
                     env.alice_did,
+                    "--app-origin",
+                    "https://app.bob.example",
+                    "--account-label",
+                    "alice@acme.com",
                     "--challenge",
-                    ch["challenge"],
+                    challenge,
+                    "--callback-url",
+                    "https://app.bob.example/connect/callback",
                 )
-                code2, enrolled = env.pub_api(
-                    "POST",
-                    "v1/hosts/enroll",
-                    {"Authorization": f"Bearer {env.host_token}"},
-                    {"proof": proof},
-                )
-                if code2 == 201:
+                c1, insp = env.alice_api("POST", "connect/inspect", {"connect_request": connect_jwt})
+                if c1 != 200:
+                    env.add_trace("bob", "Connect inspect rejected", c1, str(insp), connect_jwt)
+                    self.send_json(c1, insp)
+                    return
+                c2, conf = env.alice_api("POST", "connect/confirm", {"connect_request": connect_jwt})
+                if c2 == 201:
                     env.paired = True
                     env.add_trace(
                         "bob",
-                        "Auto-paired Bob’s P-256 did:webvh (0 grants)",
+                        "Browser-mediated Connect confirmed (0 grants)",
                         201,
-                        f"POST /v1/hosts/enroll verified ES256 signature & pinned did:webvh (preRotation={enrolled.get('pre_rotation')}).",
-                        proof,
+                        f"Linked alice@acme.com on https://app.bob.example to Bob's P-256 did:webvh (preRotation={insp.get('pre_rotation')}).",
+                        conf.get("connect_proof"),
                     )
                 else:
-                    env.add_trace("bob", "Enrollment failed", code2, str(enrolled), proof)
-                self.send_json(code2, enrolled)
+                    env.add_trace("bob", "Connect confirm failed", c2, str(conf), connect_jwt)
+                self.send_json(c2, conf)
                 return
 
             if self.path == "/demo/bob/request-access":
@@ -484,93 +496,110 @@ def make_demo_handler(env: DemoEnvironment, html_bytes: bytes):
                 bucket = body.get("bucket", "alice-vault")
                 key = body["key"]
                 limit = int(body.get("limit", 1))
-                req_id = f"demo-task-{env.req_seq}-{secrets.token_hex(3)}"
-                target = {"bucket": bucket, "key": key}
-                proof = env.cli(
-                    "bob",
-                    "sign-access-request",
-                    "--wallet",
-                    env.alice_did,
-                    "--host-id",
-                    env.host_id,
-                    "--request-id",
-                    req_id,
-                    "--op",
-                    "s3.object.get.v1",
-                    "--limit",
-                    str(limit),
-                    "--expires-in",
-                    "600",
-                    stdin=json.dumps(target),
-                )
-                code, res = env.pub_api(
-                    "POST",
-                    "v1/access-requests",
-                    {"Authorization": f"Bearer {env.host_token}"},
-                    {"proof": proof},
-                )
+                req_id = f"demo-req-{env.req_seq}-{secrets.token_hex(3)}"
+                rpc = {
+                    "jsonrpc": "2.0",
+                    "id": f"rpc-{env.req_seq}",
+                    "method": "SendMessage",
+                    "params": {
+                        "message": {
+                            "messageId": f"msg-{env.req_seq}",
+                            "role": "ROLE_USER",
+                            "parts": [{
+                                "mediaType": "application/json",
+                                "data": {
+                                    "wallet_did": env.alice_did,
+                                    "request_id": req_id,
+                                    "action": "request_grant",
+                                    "op": "s3.presign.get.v1",
+                                    "args": {"bucket": bucket, "key": key},
+                                    "jit_grant": {
+                                        "reason": f"Demo request to read {bucket}/{key}",
+                                        "requested_limit": limit,
+                                        "requested_ttl_secs": 600,
+                                        "step_up": False,
+                                    },
+                                },
+                            }],
+                        }
+                    },
+                }
+                code, res, _, jws = env.a2a_call(rpc)
+                task = (res.get("result") or {}).get("task") or {}
+                err = (res.get("error") or {}).get("message")
                 env.add_trace(
-                    "bob" if code in (200, 202) else "attack",
-                    f"Submitted JIT access request for {bucket}/{key}",
+                    "bob" if code == 200 else "attack",
+                    f"Sent A2A SendMessage (request_grant) for {bucket}/{key}",
                     code,
-                    f"POST /v1/access-requests (limit={limit}) -> {res.get('status') or res.get('error')}",
-                    proof,
+                    f"POST /a2a -> {(task.get('status') or {}).get('state') or err}",
+                    jws,
                 )
-                self.send_json(code, res)
+                self.send_json(code, task if task else res)
                 return
 
             if self.path == "/demo/bob/invoke":
+                env.req_seq += 1
                 grant_id = body["grant_id"]
                 bucket = body.get("bucket", "alice-vault")
                 key = body["key"]
                 label = body.get("label", "")
-                args = {"bucket": bucket, "key": key}
-                jws = env.cli(
-                    "bob",
-                    "sign",
-                    "--wallet",
-                    env.alice_did,
-                    "--grant",
-                    grant_id,
-                    "--op",
-                    "s3.object.get.v1",
-                    stdin=json.dumps(args),
-                )
-                code, res = env.pub_api(
-                    "POST",
-                    "v1/invoke",
-                    {"Signet-Intent": jws},
-                    {"op": "s3.object.get.v1", "args": args},
-                )
-                if code != 200:
+                req_id = f"demo-inv-{env.req_seq}-{secrets.token_hex(3)}"
+                rpc = {
+                    "jsonrpc": "2.0",
+                    "id": f"rpc-inv-{env.req_seq}",
+                    "method": "SendMessage",
+                    "params": {
+                        "message": {
+                            "messageId": f"msg-inv-{env.req_seq}",
+                            "role": "ROLE_USER",
+                            "parts": [{
+                                "mediaType": "application/json",
+                                "data": {
+                                    "wallet_did": env.alice_did,
+                                    "request_id": req_id,
+                                    "action": "invoke",
+                                    "op": "s3.presign.get.v1",
+                                    "grant_id": grant_id,
+                                    "args": {"bucket": bucket, "key": key},
+                                },
+                            }],
+                        }
+                    },
+                }
+                code, res, raw_body, jws = env.a2a_call(rpc)
+                task = (res.get("result") or {}).get("task") or {}
+                state = (task.get("status") or {}).get("state")
+                if code != 200 or state != "TASK_STATE_COMPLETED":
                     actor = "attack" if label else "bob"
+                    err = (res.get("error") or {}).get("message") or state
                     env.add_trace(
                         actor,
-                        f"Wallet blocked invocation for {bucket}/{key}",
+                        f"Wallet blocked A2A invoke for {bucket}/{key}",
                         code,
-                        f"POST /v1/invoke rejected ({label or 'policy/revocation/allowance'}): {res.get('error')}",
+                        f"POST /a2a rejected ({label or 'policy/revocation/allowance'}): {err}",
                         jws,
                     )
-                    self.send_json(code, res)
+                    self.send_json(code if code != 200 else 403, res.get("error") or res)
                     return
 
-                cap = res["result"]
-                with urllib.request.urlopen(cap["url"], timeout=10) as s3_resp:
+                cap = task["artifacts"][0]["parts"][0]["data"]
+                with urllib.request.urlopen(cap["presigned_url"], timeout=10) as s3_resp:
                     file_text = s3_resp.read().decode("utf-8", errors="replace")
                 env.add_trace(
                     "s3",
                     f"Minted 60s SigV4 link & downloaded {bucket}/{key}",
                     200,
-                    f"Signet verified Signet-Intent, presigned exact key (TTL {cap['ttl_seconds']}s), scrubbed URL from SQLite, and S3 verified SigV4 HMAC.",
+                    f"Signet verified SignetProof, presigned exact key (TTL {cap['ttl_seconds']}s), and S3 verified SigV4 HMAC.",
                     jws,
                 )
                 self.send_json(
                     200,
                     {
-                        "url": cap["url"],
+                        "url": cap["presigned_url"],
                         "ttl_seconds": cap["ttl_seconds"],
                         "file_contents": file_text,
                         "jws": jws,
+                        "raw_body": raw_body,
                     },
                 )
                 return
@@ -584,7 +613,7 @@ def make_demo_handler(env: DemoEnvironment, html_bytes: bytes):
                     s3_code, detail = e.code, e.read().decode()
                 env.add_trace(
                     "attack",
-                    f"Tampered S3 presigned URL ({body['from_key']} → {body['to_key']})",
+                    f"Tampered S3 presigned URL ({body['from_key']} -> {body['to_key']})",
                     s3_code,
                     f"S3 verified SigV4 HMAC and rejected tampered object key with HTTP {s3_code} ({detail}).",
                 )
@@ -593,32 +622,27 @@ def make_demo_handler(env: DemoEnvironment, html_bytes: bytes):
 
             if self.path == "/demo/bob/replay":
                 jws = body["jws"]
-                args = {"bucket": body.get("bucket", "alice-vault"), "key": body["key"]}
-                code, res = env.pub_api(
-                    "POST",
-                    "v1/invoke",
-                    {"Signet-Intent": jws},
-                    {"op": "s3.object.get.v1", "args": args},
-                )
+                raw_body = body["raw_body"]
+                code, res, _, _ = env.a2a_call({}, raw_body=raw_body, proof=jws)
                 env.add_trace(
                     "attack",
-                    "Replayed previously consumed Signet-Intent JWS",
+                    "Replayed previously consumed SignetProof JWS",
                     code,
-                    f"SQLite UNIQUE(agent, jti) blocked replay with HTTP {code}.",
+                    f"SQLite PRIMARY KEY(iss, jti) blocked wire replay with HTTP {code}.",
                     jws,
                 )
-                self.send_json(code, res)
+                self.send_json(code, res.get("error") or res)
                 return
 
             if self.path.startswith("/demo/alice/"):
                 sub = self.path.removeprefix("/demo/alice/")
                 code, res = env.alice_api("POST", sub, body)
                 title = (
-                    "Alice approved access request & minted grant"
+                    "Alice approved A2A task & minted grant"
                     if sub.endswith("/approve")
-                    else "Alice denied access request (cooldown active)"
+                    else "Alice denied A2A task (cooldown active)"
                     if sub.endswith("/deny")
-                    else "Alice revoked grant / host (kill-switch)"
+                    else "Alice revoked grant / disconnected agent (kill-switch)"
                 )
                 env.add_trace("alice", title, code, f"POST /api/v1/{sub} -> HTTP {code}")
                 self.send_json(code, res)
@@ -658,7 +682,7 @@ def main():
 
     env = DemoEnvironment(binary)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_demo_handler(env, html_bytes))
-    print(f"Signet Bob <-> Alice S3 GUI demo running at http://127.0.0.1:{args.port}/", flush=True)
+    print(f"Signet v3 Bob <-> Alice A2A 1.0 GUI demo running at http://127.0.0.1:{args.port}/", flush=True)
     print(f"  Using binary: {binary}", flush=True)
     print("  Press Ctrl+C to stop and clean up temporary wallets.", flush=True)
     try:

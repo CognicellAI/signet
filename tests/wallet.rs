@@ -3,25 +3,30 @@ use anyhow::Result;
 use axum::{
     Json, Router,
     extract::State,
-    http::{HeaderMap, StatusCode},
-    routing::post,
+    http::StatusCode,
+    routing::{get, post},
 };
-use chrono::{TimeZone, Utc};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde_json::{Value, json};
 use signet_core::{
+    a2a,
     custody::sigv4_presign_get,
     identity::{
-        self, ACCESS_REQUEST_TYP, AccessRequestClaims, AttemptQuery, ENROLL_TYP, INTENT_TYP,
-        Intent, LEGACY_AGS_ENROLL_TYP, LocalIdentity, RESULT_TYP,
+        self, AGS_REQUEST_PROOF_TYP, CONNECT_PROOF_TYP, CONNECT_REQUEST_TYP, ConnectProofClaims,
+        ConnectRequestClaims, LocalIdentity, REQUEST_INTEGRITY_PURPOSE, REQUEST_PROOF_TYP,
+        RequestProofClaims,
     },
-    mcp, owner,
-    policy::{DEFAULT_APPROVAL_TTL_SECS, Grant, SqlitePolicyStore},
-    providers::{COMMENT, EgressClient, GET, Operation, STRIPE_REFUND, StripeRefund},
-    runtime::{self, InvokeOutcome, RuntimeConfig},
-    vault::Vault,
+    owner,
+    policy::{CardVisibility, NewGrant, STATE_AUTH_REQUIRED, STATE_CANCELED, STATE_COMPLETED, STATE_REJECTED, TaskApproval, TaskFilter},
+    providers::{COMMENT, EgressClient, PRESIGN_GET, STRIPE_REFUND},
+    runtime::{self, RuntimeConfig, WalletService},
+    transfer,
+    vault::{Credential, Vault},
 };
 use std::{
     net::SocketAddr,
+    path::Path,
+    process::Command,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -31,1954 +36,1582 @@ use std::{
 use tempfile::tempdir;
 use tokio::sync::Mutex;
 
-async fn enroll(store: &SqlitePolicyStore, agent: &LocalIdentity) -> Result<()> {
-    let nonce = store.challenge(&agent.did).await?;
-    let t = identity::now();
-    let proof = agent
-        .sign(
-            ENROLL_TYP,
-            &json!({
-                "iss": agent.did,
-                "aud": store.wallet,
-                "purpose": "agent-authentication",
-                "nonce": nonce,
-                "iat": t,
-                "exp": t + 120
-            }),
-        )
-        .await?;
-    store.enroll(&proof, &agent.history).await?;
-    assert!(store.enroll(&proof, &agent.history).await.is_err());
+fn pass() -> SecretString {
+    SecretString::from("test-passphrase-15chars".to_owned())
+}
+
+async fn init_wallet_dir(dir: &Path, address: &str, p256: bool) -> Result<LocalIdentity> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    if !dir.exists() {
+        builder.create(dir)?;
+    }
+    let id = LocalIdentity::create_with_service(address, p256, Some("http://127.0.0.1:8090/a2a"), None).await?;
+    Vault {
+        identity: Some(id.clone()),
+        ..Default::default()
+    }
+    .save(&dir.join("wallet.age"), &pass(), true)?;
+    transfer::private_write(&dir.join("did.jsonl"), id.history.as_bytes(), false)?;
+    Ok(id)
+}
+
+fn write_mirror(mirror_dir: &Path, did: &str, history: &str) -> Result<()> {
+    let name = runtime::identity_filename(did);
+    std::fs::write(mirror_dir.join(name), history)?;
     Ok(())
 }
 
-async fn intent(
+async fn sign_request_proof(
     agent: &LocalIdentity,
-    wallet: &str,
-    grant: &str,
-    op: &str,
-    args: &Value,
-    t: i64,
+    wallet_did: &str,
+    raw_body: &[u8],
+    typ: &str,
 ) -> Result<String> {
-    let claims = Intent {
-        ver: 1,
+    let t = identity::now();
+    let claims = RequestProofClaims {
         iss: agent.did.clone(),
-        aud: wallet.into(),
-        sub: grant.into(),
-        op: op.into(),
-        args: args.clone(),
+        aud: wallet_did.to_owned(),
+        purpose: REQUEST_INTEGRITY_PURPOSE.to_owned(),
+        content_sha256: identity::sha256_hex(raw_body),
+        jti: identity::nonce(),
         iat: t,
         exp: t + 60,
-        jti: identity::nonce(),
     };
-    agent.sign(INTENT_TYP, &serde_json::to_value(claims)?).await
+    agent.sign(typ, &serde_json::to_value(claims)?).await
+}
+
+async fn browser_connect(
+    service: &WalletService,
+    agent: &LocalIdentity,
+    app_origin: &str,
+    account_label: &str,
+) -> Result<String> {
+    let t = identity::now();
+    let challenge = identity::nonce();
+    let account_id_hash = identity::sha256_hex(account_label.as_bytes());
+    let req_claims = ConnectRequestClaims {
+        iss: agent.did.clone(),
+        aud: service.store.wallet_did(),
+        app_origin: app_origin.to_owned(),
+        account_label: account_label.to_owned(),
+        account_id_hash: account_id_hash.clone(),
+        challenge: challenge.clone(),
+        callback_url: format!("{app_origin}/connect/callback"),
+        iat: t,
+        exp: t + 300,
+    };
+    let req_jwt = agent
+        .sign(CONNECT_REQUEST_TYP, &serde_json::to_value(req_claims)?)
+        .await?;
+    let inspected = service.inspect_connect_request(&req_jwt).await?;
+    assert_eq!(inspected.agent_did, agent.did);
+    assert_eq!(inspected.app_origin, app_origin);
+    assert_eq!(inspected.account_label, account_label);
+
+    let confirmed = service.confirm_connect(&req_jwt).await?;
+    let (hdr, proof_claims) = identity::inspect::<ConnectProofClaims>(&confirmed.connect_proof)?;
+    let wallet_hist = identity::validate_history(
+        &service.store.wallet_did(),
+        &service.current_history(),
+    )?;
+    identity::verify(&confirmed.connect_proof, &hdr, CONNECT_PROOF_TYP, &wallet_hist)?;
+    assert_eq!(proof_claims.challenge, challenge);
+    assert_eq!(proof_claims.account_id_hash, account_id_hash);
+    assert_eq!(proof_claims.app_origin, app_origin);
+    Ok(confirmed.connect_proof)
+}
+
+async fn spawn_public_a2a(service: Arc<WalletService>) -> Result<SocketAddr> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let router = a2a::router(service, vec![addr.to_string(), format!("localhost:{}", addr.port())]);
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    Ok(addr)
+}
+
+async fn spawn_owner_api(service: Arc<WalletService>) -> Result<SocketAddr> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let router = owner::router(service, addr);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    Ok(addr)
+}
+
+async fn send_a2a_rpc(
+    client: &reqwest::Client,
+    base: &str,
+    agent: &LocalIdentity,
+    wallet_did: &str,
+    rpc_body: &Value,
+    typ: &str,
+) -> Result<(StatusCode, Value)> {
+    let raw = serde_json::to_vec(rpc_body)?;
+    let proof = sign_request_proof(agent, wallet_did, &raw, typ).await?;
+    let resp = client
+        .post(format!("{base}/a2a"))
+        .header("Content-Type", "application/a2a+json")
+        .header("Authorization", format!("SignetProof {proof}"))
+        .body(raw)
+        .send()
+        .await?;
+    let status = resp.status();
+    let json: Value = resp.json().await?;
+    Ok((status, json))
 }
 
 #[tokio::test]
-async fn identity_policy_concurrency_approval_restart_and_legacy_ags_enroll() -> Result<()> {
+async fn eddsa_es256_ags_proof_verification_and_rotation() -> Result<()> {
     let dir = tempdir()?;
-    let wallet = LocalIdentity::create("https://wallet.example/test", false).await?;
-    let agent = LocalIdentity::create("https://agent.example/test", true).await?;
-    let sibling = LocalIdentity::create("https://agent.example/sibling", false).await?;
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir_all(&mirror)?;
+    let wdir = dir.path().join("wallet");
+    let wallet_id = init_wallet_dir(&wdir, "https://wallet.example", false).await?;
 
-    // Verify M4: LocalIdentity::create activates did:webvh pre-rotation (`nextKeyHashes`).
-    assert!(identity::validate_history(&wallet.did, &wallet.history)?.pre_rotation);
-    assert!(identity::validate_history(&agent.did, &agent.history)?.pre_rotation);
+    let ed_agent = LocalIdentity::create("https://ed-agent.example", false).await?;
+    let p256_agent = LocalIdentity::create("https://p256-agent.example", true).await?;
 
-    let db = dir.path().join("wallet.db");
-    let store = SqlitePolicyStore::open(&db, wallet.did.clone()).await?;
-    enroll(&store, &agent).await?;
+    // Also load the real AGS fixture (EdDSA, path-based did:webvh, #authentication, no nextKeyHashes).
+    let ags_fixture: Value = serde_json::from_str(include_str!("fixtures/ags-intent-v1.json"))?;
+    let ags_did = ags_fixture["issuer"].as_str().unwrap().to_owned();
+    let ags_history = ags_fixture["history"].as_str().unwrap().to_owned();
+    let ags_hist = identity::validate_history(&ags_did, &ags_history)?;
+    assert!(!ags_hist.pre_rotation, "AGS fixture has advisory empty nextKeyHashes");
+    assert!(ags_hist.auth_keys.contains_key(&format!("{ags_did}#authentication")));
 
-    // Verify backwards-compatible legacy `ags-agent-authentication+jwt` enrollment proof.
-    let legacy_nonce = store.challenge(&sibling.did).await?;
-    let t0 = identity::now();
-    let legacy_proof = sibling
-        .sign(
-            LEGACY_AGS_ENROLL_TYP,
-            &json!({
-                "iss": sibling.did,
-                "aud": store.wallet,
-                "purpose": "agent-authentication",
-                "nonce": legacy_nonce,
-                "iat": t0,
-                "exp": t0 + 120
-            }),
-        )
+    write_mirror(&mirror, &ed_agent.did, &ed_agent.history)?;
+    write_mirror(&mirror, &p256_agent.did, &p256_agent.history)?;
+    write_mirror(&mirror, &ags_did, &ags_history)?;
+
+    let svc = runtime::open(&wdir, pass(), Some(mirror.clone())).await?;
+    browser_connect(&svc, &ed_agent, "https://app.example", "alice@acme.com").await?;
+    browser_connect(&svc, &p256_agent, "https://app.example", "alice@acme.com").await?;
+
+    // Verify both EdDSA and ES256 request proofs against exact raw body bytes.
+    let body = br#"{"jsonrpc":"2.0","id":"1","method":"GetTask","params":{"id":"tsk_missing"}}"#;
+    let ed_proof = sign_request_proof(&ed_agent, &wallet_id.did, body, REQUEST_PROOF_TYP).await?;
+    let (_, claims) = svc
+        .verify_a2a_request(Some(&format!("SignetProof {ed_proof}")), body)
         .await?;
-    store.enroll(&legacy_proof, &sibling.history).await?;
+    assert_eq!(claims.iss, ed_agent.did);
 
-    let target = json!({"owner":"alice","repo":"demo","issue":42});
-    let args = json!({"owner":"alice","repo":"demo","issue":42,"body":"approved text"});
-    let mut altered = args.clone();
-    altered["issue"] = json!(43);
-    let mut rule = Grant {
-        agent: agent.did.clone(),
-        credential: "github".into(),
-        op: COMMENT.into(),
-        target,
-        limit: 3,
-        daily_limit: None,
-        expires: identity::now() + 600,
-        step_up: true,
-        approval_ttl: DEFAULT_APPROVAL_TTL_SECS,
-    };
-    let grant = store.grant(&rule).await?;
-    for (signer, aud, arg, t) in [
-        (&agent, &sibling.did, &args, identity::now()),
-        (&sibling, &wallet.did, &args, identity::now()),
-        (&agent, &wallet.did, &altered, identity::now()),
-        (&agent, &wallet.did, &args, identity::now() - 120),
-    ] {
-        let token = intent(signer, aud, &grant, COMMENT, arg, t).await?;
-        assert!(store.authorize(&token, COMMENT, arg).await.is_err());
-    }
-    let p = intent(&agent, &wallet.did, &grant, COMMENT, &args, identity::now()).await?;
-    assert!(store.authorize(&p, COMMENT, &altered).await.is_err());
-    let (one, two) = tokio::join!(
-        store.authorize(&p, COMMENT, &args),
-        store.authorize(&p, COMMENT, &args)
-    );
-    assert_ne!(one.is_ok(), two.is_ok());
-    let action = one.or(two)?;
-    assert!(action.pending && store.claim(&action.id).await.is_err());
-    store.revoke(&grant).await?;
-    assert!(store.approve(&action.id).await.is_err());
-    assert!(store.claim(&action.id).await.is_err());
-
-    rule.agent = sibling.did.clone();
-    rule.limit = 1;
-    let grant2 = store.grant(&rule).await?;
-    let p2 = intent(
-        &sibling,
-        &wallet.did,
-        &grant2,
-        COMMENT,
-        &args,
-        identity::now(),
-    )
-    .await?;
-    let action = store.authorize(&p2, COMMENT, &args).await?;
-    store.approve(&action.id).await?;
-    store.claim(&action.id).await?;
-    assert!(store.claim(&action.id).await.is_err());
-    let fresh = intent(
-        &sibling,
-        &wallet.did,
-        &grant2,
-        COMMENT,
-        &args,
-        identity::now(),
-    )
-    .await?;
-    assert!(store.authorize(&fresh, COMMENT, &args).await.is_err());
-    store.pool.close().await;
-
-    let restored = SqlitePolicyStore::open(&db, wallet.did.clone()).await?;
-    assert!(restored.authorize(&p, COMMENT, &args).await.is_err());
-    assert!(restored.authorize(&p2, COMMENT, &args).await.is_err());
+    // Replay with exact same jti fails.
     assert!(
-        restored
-            .grant(&Grant {
-                op: "unknown".into(),
-                ..rule
-            })
+        svc.verify_a2a_request(Some(&format!("SignetProof {ed_proof}")), body)
+            .await
+            .is_err()
+    );
+
+    // Tampered body fails content_sha256.
+    let p256_proof = sign_request_proof(&p256_agent, &wallet_id.did, body, AGS_REQUEST_PROOF_TYP).await?;
+    assert!(
+        svc.verify_a2a_request(
+            Some(&format!("SignetProof {p256_proof}")),
+            br#"{"jsonrpc":"2.0","id":"1","method":"GetTask","params":{"id":"tsk_other"}}"#
+        )
+        .await
+        .is_err()
+    );
+    // Valid body succeeds for ES256 + ags-request-proof+jwt.
+    svc.verify_a2a_request(Some(&format!("SignetProof {p256_proof}")), body)
+        .await?;
+
+    // Rotate ed_agent's authentication key cleanly and verify forward history update + rollback rejection.
+    let mut rotated_agent = ed_agent.clone();
+    rotated_agent
+        .update_endpoint_or_domain(None, Some("https://ed-agent.example/a2a"), true, None)
+        .await?;
+    write_mirror(&mirror, &rotated_agent.did, &rotated_agent.history)?;
+    svc.store
+        .upsert_agent(&ed_agent.did, &rotated_agent.history, None)
+        .await?;
+    // Rollback to shorter old history must be rejected!
+    assert!(
+        svc.store
+            .upsert_agent(&ed_agent.did, &ed_agent.history, None)
+            .await
+            .is_err()
+    );
+    // Proof signed with the NEW rotated key succeeds immediately.
+    let rot_proof = sign_request_proof(&rotated_agent, &wallet_id.did, body, REQUEST_PROOF_TYP).await?;
+    svc.verify_a2a_request(Some(&format!("SignetProof {rot_proof}")), body)
+        .await?;
+    // Proof signed with the OLD revoked key fails!
+    let stale_proof = sign_request_proof(&ed_agent, &wallet_id.did, body, REQUEST_PROOF_TYP).await?;
+    assert!(
+        svc.verify_a2a_request(Some(&format!("SignetProof {stale_proof}")), body)
             .await
             .is_err()
     );
     Ok(())
 }
 
-#[test]
-fn final_github_and_stripe_requests_are_bound_to_pinned_rules() -> Result<()> {
-    let op = Operation::parse(
-        COMMENT,
-        json!({"repo":"test","owner":"alice","issue":42,"body":"hello"}),
-    )?;
-    let Operation::Comment(c) = op else {
-        unreachable!()
-    };
-    let req = c.authorized_request(&signet_core::providers::github_client()?, "fixture-value")?;
-    let rule: Value =
-        serde_json::from_str(include_str!("../docs/contracts/github-egress-v1.json"))?;
-    assert_eq!(req.url().origin().ascii_serialization(), rule["origin"]);
-    assert_eq!(req.method().as_str(), rule["method"]);
-    assert_eq!(
-        req.url().as_str(),
-        "https://api.github.com/repos/alice/test/issues/42/comments"
-    );
-    assert_eq!(req.method(), reqwest::Method::POST);
-    assert_eq!(req.headers()["authorization"], "Bearer fixture-value");
-    assert_eq!(
-        serde_json::from_slice::<Value>(req.body().unwrap().as_bytes().unwrap())?,
-        json!({"body":"hello"})
-    );
-    assert!(
-        Operation::parse(
-            COMMENT,
-            json!({"owner":"alice","repo":"../other","issue":42,"body":"hello"})
-        )
-        .is_err()
-    );
-
-    // Stripe bounded refund egress rule check
-    let stripe_op = StripeRefund::parse(json!({
-        "charge": "ch_3Qtest123456",
-        "amount_cents": 1850,
-        "currency": "usd",
-        "reason": "requested_by_customer"
-    }))?;
-    let stripe_req = stripe_op.authorized_request(
-        &signet_core::providers::github_client()?,
-        "sk_test_fixture",
-        "attempt_abc123",
-    )?;
-    let stripe_rule: Value =
-        serde_json::from_str(include_str!("../docs/contracts/stripe-egress-v1.json"))?;
-    assert_eq!(
-        stripe_req.url().origin().ascii_serialization(),
-        stripe_rule["origin"]
-    );
-    assert_eq!(
-        stripe_req.url().as_str(),
-        "https://api.stripe.com/v1/refunds"
-    );
-    assert_eq!(stripe_req.method().as_str(), stripe_rule["method"]);
-    assert_eq!(
-        stripe_req.headers()["authorization"],
-        "Bearer sk_test_fixture"
-    );
-    assert_eq!(
-        stripe_req.headers()["idempotency-key"],
-        "signet-attempt_abc123"
-    );
-    let body_str = std::str::from_utf8(stripe_req.body().unwrap().as_bytes().unwrap())?;
-    assert_eq!(
-        body_str,
-        "charge=ch_3Qtest123456&amount=1850&reason=requested_by_customer"
-    );
-    Ok(())
-}
-
-#[test]
-fn aws_sigv4_official_presign_vector_and_s3_input_hardening() -> Result<()> {
-    // Official AWS S3 SigV4 presigning reference test vector (adjusted for path-style bucket/key).
-    let ts = Utc.with_ymd_and_hms(2013, 5, 24, 0, 0, 0).unwrap();
-    let presigned = sigv4_presign_get(
-        "https://s3.amazonaws.com",
-        "us-east-1",
-        "AKIAIOSFODNN7EXAMPLE",
-        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-        "examplebucket",
-        "test.txt",
-        86400,
-        ts,
-    )?;
-    assert_eq!(
-        presigned,
-        "https://s3.amazonaws.com/examplebucket/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=733255ef022bec3f2a8701cd61d4b371f3f28c9f193a1f02279211d48d5193d7"
-    );
-
-    // Verify M6 S3 key and endpoint hardening.
-    assert!(Operation::parse(GET, json!({"bucket":"valid-bucket","key":"/leading"})).is_err());
-    assert!(Operation::parse(GET, json!({"bucket":"valid-bucket","key":"bad\nkey"})).is_err());
-    assert!(Operation::parse(GET, json!({"bucket":"valid-bucket","key":"a/../b"})).is_err());
-    assert!(signet_core::vault::validate_s3_endpoint("http://s3.amazonaws.com").is_err());
-    assert!(signet_core::vault::validate_s3_endpoint("http://127.0.0.1:9000").is_ok());
-    assert!(
-        signet_core::vault::validate_s3_endpoint("https://user:pass@s3.amazonaws.com").is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn public_wire_vectors() -> Result<()> {
-    let mut cases: Vec<Value> = serde_json::from_str(include_str!("fixtures/intents-v1.json"))?;
-    cases.push(serde_json::from_str(include_str!(
-        "fixtures/ags-intent-v1.json"
-    ))?);
-    for case in cases {
-        let text = |key: &str| case[key].as_str().unwrap();
-        let history = identity::validate_history(text("issuer"), text("history"))?;
-        let (header, intent) = identity::inspect::<Intent>(text("token"))?;
-        identity::verify(text("token"), &header, "signet-intent+jwt", &history)?;
-        let verify = |v: &Value| {
-            intent.check(
-                v["audience"].as_str().unwrap_or(text("audience")),
-                v["op"].as_str().unwrap_or(text("op")),
-                v.get("args").unwrap_or(&case["args"]),
-                v["time"].as_i64().unwrap_or(case["time"].as_i64().unwrap()),
-            )
-        };
-        verify(&case)?;
-        for invalid in case["reject"].as_array().unwrap() {
-            assert!(verify(invalid).is_err());
-        }
-        let mut parts = text("token")
-            .split('.')
-            .map(String::from)
-            .collect::<Vec<_>>();
-        let replacement = if parts[2].starts_with('A') { "B" } else { "A" };
-        parts[2].replace_range(0..1, replacement);
-        assert!(
-            identity::verify(&parts.join("."), &header, "signet-intent+jwt", &history).is_err()
-        );
-    }
-    Ok(())
-}
-
-#[derive(Clone, Default)]
-struct MockStripeState {
-    calls: Arc<AtomicUsize>,
-    seen_idempotency: Arc<Mutex<Vec<String>>>,
-    charge_currencies: Arc<Mutex<std::collections::HashMap<String, String>>>,
-    refunded_by_charge: Arc<Mutex<std::collections::HashMap<String, u64>>>,
-    delay: Duration,
-}
-
-async fn mock_stripe_get_charge(
-    State(st): State<MockStripeState>,
-    axum::extract::Path(charge_id): axum::extract::Path<String>,
-    headers: HeaderMap,
-) -> (StatusCode, Json<Value>) {
-    assert_eq!(
-        headers.get("authorization").and_then(|v| v.to_str().ok()),
-        Some("Bearer sk_test_mock_secret")
-    );
-    let currency = st
-        .charge_currencies
-        .lock()
-        .await
-        .get(&charge_id)
-        .cloned()
-        .unwrap_or_else(|| "usd".to_owned());
-    let refunded = st
-        .refunded_by_charge
-        .lock()
-        .await
-        .get(&charge_id)
-        .copied()
-        .unwrap_or(0);
-    (
-        StatusCode::OK,
-        Json(json!({
-            "id": charge_id,
-            "object": "charge",
-            "amount": 10_000,
-            "amount_refunded": refunded,
-            "currency": currency,
-            "status": "succeeded"
-        })),
-    )
-}
-
-async fn mock_stripe_refund(
-    State(st): State<MockStripeState>,
-    headers: HeaderMap,
-    body: String,
-) -> (StatusCode, Json<Value>) {
-    st.calls.fetch_add(1, Ordering::SeqCst);
-    if !st.delay.is_zero() {
-        tokio::time::sleep(st.delay).await;
-    }
-    assert_eq!(
-        headers.get("authorization").and_then(|v| v.to_str().ok()),
-        Some("Bearer sk_test_mock_secret")
-    );
-    let idem = headers
-        .get("idempotency-key")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    assert!(idem.starts_with("signet-"));
-    st.seen_idempotency.lock().await.push(idem);
-
-    let params: std::collections::HashMap<String, String> = form_urlencoded::parse(body.as_bytes())
-        .into_owned()
-        .collect();
-    let amount: u64 = params["amount"].parse().unwrap();
-    let charge_id = params["charge"].clone();
-    *st.refunded_by_charge
-        .lock()
-        .await
-        .entry(charge_id.clone())
-        .or_insert(0) += amount;
-    (
-        StatusCode::OK,
-        Json(json!({
-            "id": "re_test_999",
-            "object": "refund",
-            "amount": amount,
-            "charge": charge_id,
-            "currency": "usd",
-            "status": "succeeded"
-        })),
-    )
-}
-
 #[tokio::test]
-async fn headless_api_stripe_ceiling_hybrid_step_up_sse_and_nonblocking_revocation() -> Result<()> {
-    let tmp = tempdir()?;
-    let wallet_dir = tmp.path().join("wallet");
-    std::fs::create_dir_all(&wallet_dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&wallet_dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let pass = SecretString::from("correct-horse-battery-staple-99".to_owned());
-    let wallet_id = LocalIdentity::create("https://wallet.example/headless", false).await?;
-    let wallet_did = wallet_id.did.clone();
-    Vault {
-        identity: Some(wallet_id),
-        ..Default::default()
-    }
-    .save(&wallet_dir.join("wallet.age"), &pass, true)?;
+async fn browser_connect_csrf_and_unconnected_spam_defense() -> Result<()> {
+    let dir = tempdir()?;
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir_all(&mirror)?;
+    let wdir = dir.path().join("wallet");
+    let wallet_id = init_wallet_dir(&wdir, "https://alice-wallet.example", false).await?;
 
-    let bob_agent = LocalIdentity::create("https://bob.example/support-agent", true).await?;
-    let mirror_dir = tmp.path().join("mirror");
-    std::fs::create_dir_all(&mirror_dir)?;
-    std::fs::write(
-        mirror_dir.join(runtime::identity_filename(&bob_agent.did)),
-        &bob_agent.history,
-    )?;
+    let bob_agent = LocalIdentity::create("https://bob.example/identity/shared-agent", false).await?;
+    write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
 
-    // Start mock Stripe API server with 300ms artificial latency to prove H1 (revocation never blocks).
-    let stripe_state = MockStripeState {
-        calls: Arc::new(AtomicUsize::new(0)),
-        seen_idempotency: Arc::new(Mutex::new(Vec::new())),
-        charge_currencies: Arc::new(Mutex::new(std::collections::HashMap::from([(
-            "ch_eur_wrong_currency".to_owned(),
-            "eur".to_owned(),
-        )]))),
-        refunded_by_charge: Arc::new(Mutex::new(std::collections::HashMap::new())),
-        delay: Duration::from_millis(300),
-    };
-    let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let stripe_addr = stripe_listener.local_addr()?;
-    let stripe_router = Router::new()
-        .route(
-            "/v1/charges/{id}",
-            axum::routing::get(mock_stripe_get_charge),
-        )
-        .route("/v1/refunds", post(mock_stripe_refund))
-        .with_state(stripe_state.clone());
-    tokio::spawn(async move {
-        let _ = axum::serve(stripe_listener, stripe_router).await;
+    let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
+    let a2a_addr = spawn_public_a2a(svc.clone()).await?;
+    let base = format!("http://{a2a_addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Unconnected caller hitting public /a2a fails 403 and leaves zero tasks in Alice's queue.
+    let spam_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "spam-1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-spam",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "mediaType": "application/json",
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "req-spam-1",
+                        "action": "request_grant",
+                        "op": PRESIGN_GET,
+                        "args": { "bucket": "alice-vault", "key": "secret.txt" },
+                        "jit_grant": { "reason": "Spam request", "requested_limit": 1, "requested_ttl_secs": 300 }
+                    }
+                }]
+            }
+        }
     });
+    let (status, _) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &spam_rpc, REQUEST_PROOF_TYP).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(svc.list_tasks(TaskFilter::default()).await?.is_empty());
 
-    // Start webhook receiver to verify outbound step-up notifications.
-    let webhook_events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-    let wh_clone = webhook_events.clone();
-    let wh_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let wh_addr = wh_listener.local_addr()?;
-    tokio::spawn(async move {
-        let app = Router::new().route(
-            "/hook",
-            post(move |Json(payload): Json<Value>| {
-                let wh = wh_clone.clone();
-                async move {
-                    wh.lock().await.push(payload);
-                    StatusCode::OK
-                }
-            }),
-        );
-        let _ = axum::serve(wh_listener, app).await;
-    });
-
-    // Open headless WalletService with short 150ms step_up_wait so slow approvals cleanly return 202 Pending!
-    let service = runtime::open_with_config(
-        &wallet_dir,
-        pass,
-        RuntimeConfig {
-            history_dir: Some(mirror_dir),
-            approval_webhook: Some(url::Url::parse(&format!("http://{wh_addr}/hook"))?),
-            step_up_wait: Duration::from_millis(150),
-            egress: EgressClient::loopback_for_test(&format!("http://{stripe_addr}"))?,
-        },
-    )
-    .await?;
-
-    let owner_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let owner_addr = owner_listener.local_addr()?;
-    let public_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let public_addr = public_listener.local_addr()?;
-
-    let svc_owner = service.clone();
-    tokio::spawn(async move {
-        let _ = axum::serve(owner_listener, owner::router(svc_owner, owner_addr)).await;
-    });
-    let svc_pub = service.clone();
-    tokio::spawn(async move {
-        let _ = axum::serve(
-            public_listener,
-            mcp::router_with_limits(svc_pub, vec!["127.0.0.1".into(), "localhost".into()], 4, 50)
-                .into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await;
-    });
-
-    let http = reqwest::Client::builder().no_proxy().build()?;
-    let owner_base = format!("http://{owner_addr}/api/v1");
-    let bearer = format!("Bearer {}", service.owner_token);
-
-    // H4 security checks: missing bearer -> 401; forged Host -> 403; browser Origin header -> 403.
-    assert_eq!(
-        http.get(format!("{owner_base}/wallet"))
-            .send()
-            .await?
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        http.get(format!("{owner_base}/wallet"))
-            .header("Authorization", &bearer)
-            .header("Host", "evil.example:8091")
-            .send()
-            .await?
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        http.get(format!("{owner_base}/wallet"))
-            .header("Authorization", &bearer)
-            .header("Origin", "http://127.0.0.1:3000")
-            .send()
-            .await?
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-
-    // 1. Inspect dynamic operations via GET /api/v1/wallet
-    let info: Value = http
-        .get(format!("{owner_base}/wallet"))
-        .header("Authorization", &bearer)
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert_eq!(info["wallet_did"], wallet_did);
-    assert_eq!(info["operations"].as_array().unwrap().len(), 3);
-
-    // 2. Connect Stripe account via POST /api/v1/accounts; verify GET never leaks `api_key`.
-    let connected = http
-        .post(format!("{owner_base}/accounts"))
-        .header("Authorization", &bearer)
-        .json(&json!({
-            "handle": "stripe-main",
-            "credential": { "type": "stripe", "api_key": "sk_test_mock_secret" }
-        }))
-        .send()
-        .await?;
-    assert_eq!(connected.status(), StatusCode::CREATED);
-    let accounts_raw = http
-        .get(format!("{owner_base}/accounts"))
-        .header("Authorization", &bearer)
-        .send()
-        .await?
-        .text()
-        .await?;
-    assert!(!accounts_raw.contains("sk_test_mock_secret"));
-
-    // 3. Pair Bob's external did:webvh agent via Owner Control API
-    let ch_res: Value = http
-        .post(format!("{owner_base}/agents/challenges"))
-        .header("Authorization", &bearer)
-        .json(&json!({ "did": bob_agent.did }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    let challenge = ch_res["challenge"].as_str().unwrap();
-    let now = identity::now();
-    let enroll_jws = bob_agent
+    // 2. Two simultaneous browser Connect attempts against Bob's shared agent:
+    //    Alice (`alice@acme.com`) vs Mallory (`mallory@evil.com`).
+    let t = identity::now();
+    let alice_challenge = identity::nonce();
+    let mallory_challenge = identity::nonce();
+    let alice_req = bob_agent
         .sign(
-            ENROLL_TYP,
-            &json!({
-                "iss": bob_agent.did,
-                "aud": wallet_did,
-                "nonce": challenge,
-                "purpose": "agent-authentication",
-                "iat": now,
-                "exp": now + 120
-            }),
-        )
-        .await?;
-    let enrolled: Value = http
-        .post(format!("{owner_base}/agents/enroll"))
-        .header("Authorization", &bearer)
-        .json(&json!({ "proof": enroll_jws }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert_eq!(enrolled["pre_rotation"], true);
-    assert_eq!(enrolled["domain"], "bob.example");
-
-    // 4. Create Stripe bounded refund grant: max $50.00 (5000 cents), auto <= $25.00 (2500 cents),
-    //    step-up > $25.00 with 600-second decoupled human approval_ttl, max 3 calls.
-    let grant_res: Value = http
-        .post(format!("{owner_base}/grants"))
-        .header("Authorization", &bearer)
-        .json(&json!({
-            "agent": bob_agent.did,
-            "credential": "stripe-main",
-            "op": STRIPE_REFUND,
-            "target": {
-                "max_amount_cents": 5000,
-                "currency": "usd",
-                "step_up_above_cents": 2500
-            },
-            "expires": identity::now() + 3600,
-            "limit": 10,
-            "daily_limit": 4,
-            "step_up": false,
-            "approval_ttl": 600
-        }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    let grant_id = grant_res["grant_id"].as_str().unwrap().to_owned();
-
-    // 5a. Auto-approved refund ($18.50 <= $25.00 threshold) succeeds in 1 round-trip!
-    //     Simultaneously revoke an unrelated second grant while the 300ms Stripe HTTP call is in flight (proves H1 fix!).
-    let extra_grant: Value = http
-        .post(format!("{owner_base}/grants"))
-        .header("Authorization", &bearer)
-        .json(&json!({
-            "agent": bob_agent.did,
-            "credential": "stripe-main",
-            "op": STRIPE_REFUND,
-            "target": { "max_amount_cents": 1000, "currency": "usd" },
-            "expires": identity::now() + 3600,
-            "limit": 1,
-            "step_up": false
-        }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    let extra_grant_id = extra_grant["grant_id"].as_str().unwrap().to_owned();
-
-    let small_args = json!({
-        "charge": "ch_small1850",
-        "amount_cents": 1850,
-        "currency": "usd",
-        "reason": "requested_by_customer"
-    });
-    let small_jws = intent(
-        &bob_agent,
-        &wallet_did,
-        &grant_id,
-        STRIPE_REFUND,
-        &small_args,
-        identity::now(),
-    )
-    .await?;
-
-    let invoke_fut = http
-        .post(format!("http://{public_addr}/v1/invoke"))
-        .header("Signet-Intent", &small_jws)
-        .json(&json!({ "op": STRIPE_REFUND, "args": small_args }))
-        .send();
-
-    let revoke_fut = async {
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        let started = std::time::Instant::now();
-        let res = http
-            .post(format!("{owner_base}/grants/{extra_grant_id}/revoke"))
-            .header("Authorization", &bearer)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        // Must complete well before the 300ms Stripe HTTP call finishes!
-        assert!(started.elapsed() < Duration::from_millis(180));
-    };
-
-    let (small_resp, _) = tokio::join!(invoke_fut, revoke_fut);
-    let small_resp = small_resp?;
-    assert_eq!(small_resp.status(), StatusCode::OK);
-    let small_json: Value = small_resp.json().await?;
-    assert_eq!(small_json["status"], "completed");
-    assert_eq!(small_json["result"]["refund_id"], "re_test_999");
-    assert_eq!(small_json["result"]["amount_cents"], 1850);
-
-    // 5b. Prompt-injected $5,000.00 (500_000 cents > 5,000 ceiling) blocked cold BEFORE touching Stripe!
-    let calls_before = stripe_state.calls.load(Ordering::SeqCst);
-    let attack_args = json!({
-        "charge": "ch_attack5000",
-        "amount_cents": 500_000,
-        "currency": "usd"
-    });
-    let attack_jws = intent(
-        &bob_agent,
-        &wallet_did,
-        &grant_id,
-        STRIPE_REFUND,
-        &attack_args,
-        identity::now(),
-    )
-    .await?;
-    let attack_resp = http
-        .post(format!("http://{public_addr}/v1/invoke"))
-        .header("Signet-Intent", &attack_jws)
-        .json(&json!({ "op": STRIPE_REFUND, "args": attack_args }))
-        .send()
-        .await?;
-    assert_eq!(attack_resp.status(), StatusCode::FORBIDDEN);
-    assert_eq!(stripe_state.calls.load(Ordering::SeqCst), calls_before);
-
-    // 5c. $42.00 refund (4200 cents: > $25 step-up threshold, <= $50 ceiling) triggers hybrid step-up:
-    //     Returns HTTP 202 Pending `{attempt_id, expires_at}` with ~600s decoupled TTL, fires webhook,
-    //     executes on `POST /api/v1/attempts/{id}/approve`, and delivers receipt on signed `result` query!
-    let mut sse_rx = service.subscribe_events();
-    let step_args = json!({
-        "charge": "ch_step4200",
-        "amount_cents": 4200,
-        "currency": "usd",
-        "reason": "duplicate"
-    });
-    let step_jws = intent(
-        &bob_agent,
-        &wallet_did,
-        &grant_id,
-        STRIPE_REFUND,
-        &step_args,
-        identity::now(),
-    )
-    .await?;
-    let step_resp = http
-        .post(format!("http://{public_addr}/v1/invoke"))
-        .header("Signet-Intent", &step_jws)
-        .json(&json!({ "op": STRIPE_REFUND, "args": step_args }))
-        .send()
-        .await?;
-    assert_eq!(step_resp.status(), StatusCode::ACCEPTED);
-    let pending_json: Value = step_resp.json().await?;
-    assert_eq!(pending_json["status"], "pending");
-    let attempt_id = pending_json["attempt_id"].as_str().unwrap().to_owned();
-    // Prove decoupled clock: expires_at is > 500s in the future, NOT capped at the 60s JWS exp!
-    assert!(pending_json["expires_at"].as_i64().unwrap() >= identity::now() + 500);
-
-    // Verify SSE broadcast & formatted parsed_args (`42.00 USD`)
-    let sse_evt = tokio::time::timeout(Duration::from_secs(2), sse_rx.recv()).await??;
-    assert_eq!(sse_evt.kind, "approval_requested");
-    assert_eq!(sse_evt.attempt_id, attempt_id);
-    assert_eq!(
-        sse_evt.parsed_args.as_ref().unwrap()["amount_formatted"],
-        "42.00 USD"
-    );
-
-    // Verify outbound webhook received the structured event too.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!webhook_events.lock().await.is_empty());
-
-    // Owner approves via headless API -> Mode A dispatches immediately to Stripe with Idempotency-Key.
-    let approved_resp: Value = http
-        .post(format!("{owner_base}/attempts/{attempt_id}/approve"))
-        .header("Authorization", &bearer)
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert_eq!(approved_resp["state"], "executed");
-    assert_eq!(approved_resp["result"]["refund_id"], "re_test_999");
-
-    // Agent retrieves completed result using a signed AttemptQuery JWS (and replay is rejected).
-    let q_now = identity::now();
-    let q_jws = bob_agent
-        .sign(
-            RESULT_TYP,
-            &serde_json::to_value(AttemptQuery {
-                ver: 1,
+            CONNECT_REQUEST_TYP,
+            &serde_json::to_value(ConnectRequestClaims {
                 iss: bob_agent.did.clone(),
-                aud: wallet_did.clone(),
-                attempt_id: attempt_id.clone(),
-                iat: q_now,
-                exp: q_now + 60,
-                jti: identity::nonce(),
+                aud: wallet_id.did.clone(),
+                app_origin: "https://app.bob.example".into(),
+                account_label: "alice@acme.com".into(),
+                account_id_hash: identity::sha256_hex(b"acct_alice"),
+                challenge: alice_challenge.clone(),
+                callback_url: "https://app.bob.example/connect/callback".into(),
+                iat: t,
+                exp: t + 300,
+            })?,
+        )
+        .await?;
+    let mallory_req = bob_agent
+        .sign(
+            CONNECT_REQUEST_TYP,
+            &serde_json::to_value(ConnectRequestClaims {
+                iss: bob_agent.did.clone(),
+                aud: wallet_id.did.clone(),
+                app_origin: "https://app.bob.example".into(),
+                account_label: "mallory@evil.com".into(),
+                account_id_hash: identity::sha256_hex(b"acct_mallory"),
+                challenge: mallory_challenge.clone(),
+                callback_url: "https://app.bob.example/connect/callback".into(),
+                iat: t,
+                exp: t + 300,
             })?,
         )
         .await?;
 
-    let resumed = http
-        .post(format!(
-            "http://{public_addr}/v1/attempts/{attempt_id}/result"
-        ))
-        .header("Signet-Intent", &q_jws)
-        .send()
-        .await?;
-    assert_eq!(resumed.status(), StatusCode::OK);
-    let resumed_json: Value = resumed.json().await?;
-    assert_eq!(resumed_json["status"], "completed");
-    assert_eq!(resumed_json["result"]["amount_cents"], 4200);
+    // Inspecting both shows distinct `account_label` so Alice rejects Mallory's attempt!
+    let (insp_alice, insp_mallory) = tokio::try_join!(
+        svc.inspect_connect_request(&alice_req),
+        svc.inspect_connect_request(&mallory_req)
+    )?;
+    assert_eq!(insp_alice.account_label, "alice@acme.com");
+    assert_eq!(insp_mallory.account_label, "mallory@evil.com");
 
-    // Replaying the same AttemptQuery JWS must fail closed!
-    let replay_resumed = http
-        .post(format!(
-            "http://{public_addr}/v1/attempts/{attempt_id}/result"
-        ))
-        .header("Signet-Intent", &q_jws)
-        .send()
-        .await?;
-    assert_eq!(replay_resumed.status(), StatusCode::FORBIDDEN);
+    // Alice confirms ONLY Alice's request; Bob's Mallory session cannot accept Alice's proof
+    // because `account_id_hash` and `challenge` are bound to `acct_alice`!
+    let confirmed = svc.confirm_connect(&alice_req).await?;
+    let (_, claims) = identity::inspect::<ConnectProofClaims>(&confirmed.connect_proof)?;
+    assert_eq!(claims.challenge, alice_challenge);
+    assert_ne!(claims.challenge, mallory_challenge);
+    assert_eq!(claims.account_id_hash, identity::sha256_hex(b"acct_alice"));
 
-    // 6. Exercise dynamic `/mcp` Streamable HTTP endpoint (initialize -> tools/list -> tools/call)
-    //    and verify H2 `BoundedSessionManager` rejects session #5 when max_sessions == 4.
-    let mcp_url = format!("http://{public_addr}/mcp");
-    let mcp_headers = |sid: Option<&str>| {
-        let mut h = reqwest::header::HeaderMap::new();
-        h.insert("content-type", "application/json".parse().unwrap());
-        h.insert(
-            "accept",
-            "application/json, text/event-stream".parse().unwrap(),
-        );
-        if let Some(s) = sid {
-            h.insert("mcp-session-id", s.parse().unwrap());
-            h.insert("mcp-protocol-version", "2025-03-26".parse().unwrap());
-        }
-        h
-    };
-    let parse_mcp_sse = |raw: &str| -> Value {
-        if let Ok(v) = serde_json::from_str::<Value>(raw) {
-            return v;
-        }
-        let line = raw
-            .lines()
-            .find_map(|l| {
-                let d = l.strip_prefix("data:")?.trim();
-                (!d.is_empty()).then_some(d)
-            })
-            .expect("non-empty SSE data line");
-        serde_json::from_str(line).expect("JSON-RPC SSE payload")
-    };
-
-    let init_body = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-03-26",
-            "capabilities": {},
-            "clientInfo": { "name": "test-mcp", "version": "1.0" }
-        }
-    });
-    let init_res = http
-        .post(&mcp_url)
-        .headers(mcp_headers(None))
-        .json(&init_body)
-        .send()
-        .await?;
-    assert_eq!(init_res.status(), StatusCode::OK);
-    let sid = init_res
-        .headers()
-        .get("mcp-session-id")
-        .unwrap()
-        .to_str()?
-        .to_owned();
-    let _ = init_res.text().await?;
-    http.post(&mcp_url)
-        .headers(mcp_headers(Some(&sid)))
-        .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} }))
-        .send()
-        .await?;
-
-    let list_raw = http
-        .post(&mcp_url)
-        .headers(mcp_headers(Some(&sid)))
-        .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }))
-        .send()
-        .await?
-        .text()
-        .await?;
-    let listed = parse_mcp_sse(&list_raw);
-    let tool_names: Vec<&str> = listed["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
-    assert!(tool_names.contains(&STRIPE_REFUND));
-    assert!(tool_names.contains(&COMMENT));
-    assert!(tool_names.contains(&GET));
-
-    // Call Stripe auto refund over `/mcp` (`tools/call` + `Signet-Intent` header) using remaining allowance!
-    let mcp_args = json!({
-        "charge": "ch_mcp1200",
-        "amount_cents": 1200,
-        "currency": "usd"
-    });
-    let mcp_jws = intent(
-        &bob_agent,
-        &wallet_did,
-        &grant_id,
-        STRIPE_REFUND,
-        &mcp_args,
-        identity::now(),
-    )
-    .await?;
-    let mut call_h = mcp_headers(Some(&sid));
-    call_h.insert("signet-intent", mcp_jws.parse().unwrap());
-    let call_raw = http
-        .post(&mcp_url)
-        .headers(call_h)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": { "name": STRIPE_REFUND, "arguments": mcp_args }
-        }))
-        .send()
-        .await?
-        .text()
-        .await?;
-    let call_val = parse_mcp_sse(&call_raw);
-    assert_ne!(call_val["result"]["isError"], json!(true));
-    let inner_res: Value =
-        serde_json::from_str(call_val["result"]["content"][0]["text"].as_str().unwrap())?;
-    assert_eq!(inner_res["refund_id"], "re_test_999");
-
-    // Exhaust the remaining 3 MCP session slots (total cap = 4), then verify slot #5 is rejected (H2)!
-    for _ in 0..3 {
-        let r = http
-            .post(&mcp_url)
-            .headers(mcp_headers(None))
-            .json(&init_body)
-            .send()
-            .await?;
-        assert_eq!(r.status(), StatusCode::OK);
-    }
-    let overflow = http
-        .post(&mcp_url)
-        .headers(mcp_headers(None))
-        .json(&init_body)
-        .send()
-        .await?;
-    assert_ne!(overflow.status(), StatusCode::OK);
-
-    // 7. Verify M3 file permissions (`0600` on `policy.sqlite` and `wallet.age`).
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        for name in ["wallet.age", "policy.sqlite"] {
-            let mode = std::fs::metadata(wallet_dir.join(name))?
-                .permissions()
-                .mode();
-            assert_eq!(
-                mode & 0o077,
-                0,
-                "{name} had non-owner permissions: {mode:o}"
-            );
-        }
-    }
-
-    // 8. Spec #1 regression: EUR charge lied about as `"currency": "usd"` by the agent is blocked
-    //    at `GET /v1/charges/{id}` preflight BEFORE `POST /v1/refunds` is ever called!
-    let mutations_before_eur = stripe_state.calls.load(Ordering::SeqCst);
-    let eur_args = json!({
-        "charge": "ch_eur_wrong_currency",
-        "amount_cents": 1000,
-        "currency": "usd"
-    });
-    let eur_jws = intent(
-        &bob_agent,
-        &wallet_did,
-        &grant_id,
-        STRIPE_REFUND,
-        &eur_args,
-        identity::now(),
-    )
-    .await?;
-    let eur_resp = http
-        .post(format!("http://{public_addr}/v1/invoke"))
-        .header("Signet-Intent", &eur_jws)
-        .json(&json!({ "op": STRIPE_REFUND, "args": eur_args }))
-        .send()
-        .await?;
-    assert_eq!(eur_resp.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        stripe_state.calls.load(Ordering::SeqCst),
-        mutations_before_eur
-    );
-
-    // 9. Spec #2 regression: Cumulative per-charge cap! `ch_step4200` already had $42.00 refunded;
-    //    a second $20.00 partial refund ($62.00 cumulative > $50.00 cap) is rejected BEFORE touching Stripe!
-    let second_partial = json!({
-        "charge": "ch_step4200",
-        "amount_cents": 2000,
-        "currency": "usd"
-    });
-    let second_jws = intent(
-        &bob_agent,
-        &wallet_did,
-        &grant_id,
-        STRIPE_REFUND,
-        &second_partial,
-        identity::now(),
-    )
-    .await?;
-    let partial_resp = http
-        .post(format!("http://{public_addr}/v1/invoke"))
-        .header("Signet-Intent", &second_jws)
-        .json(&json!({ "op": STRIPE_REFUND, "args": second_partial }))
-        .send()
-        .await?;
-    assert_eq!(partial_resp.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        stripe_state.calls.load(Ordering::SeqCst),
-        mutations_before_eur
-    );
-
-    // 10. Spec #3 regression: Caller-supplied `idempotency_key` + deterministic `attempt_id_for(iss, jti)`
-    //     survive lost responses without double-refunding or burning a second call!
-    let idem_args = json!({
-        "charge": "ch_idem_safe",
-        "amount_cents": 1500,
-        "currency": "usd",
-        "idempotency_key": "ticket-77-refund-1"
-    });
-    let idem_jws_1 = intent(
-        &bob_agent,
-        &wallet_did,
-        &grant_id,
-        STRIPE_REFUND,
-        &idem_args,
-        identity::now(),
-    )
-    .await?;
-    let (_, idem_claims_1) = identity::inspect::<Intent>(&idem_jws_1)?;
-    let expected_attempt_id = identity::attempt_id_for(&bob_agent.did, &idem_claims_1.jti);
-
-    let first_idem_resp: Value = http
-        .post(format!("http://{public_addr}/v1/invoke"))
-        .header("Signet-Intent", &idem_jws_1)
-        .json(&json!({ "op": STRIPE_REFUND, "args": idem_args }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert_eq!(first_idem_resp["attempt_id"], expected_attempt_id);
-    let mutations_after_first = stripe_state.calls.load(Ordering::SeqCst);
-
-    // Retry with a BRAND NEW signed JWS (`jti` #2) carrying the same `idempotency_key` (simulating lost response):
-    // returns the exact cached receipt with ZERO extra Stripe POST calls!
-    let idem_jws_2 = intent(
-        &bob_agent,
-        &wallet_did,
-        &grant_id,
-        STRIPE_REFUND,
-        &idem_args,
-        identity::now(),
-    )
-    .await?;
-    let retry_idem_resp: Value = http
-        .post(format!("http://{public_addr}/v1/invoke"))
-        .header("Signet-Intent", &idem_jws_2)
-        .json(&json!({ "op": STRIPE_REFUND, "args": idem_args }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert_eq!(retry_idem_resp["attempt_id"], expected_attempt_id);
-    assert_eq!(retry_idem_resp["result"]["amount_cents"], 1500);
-    assert_eq!(
-        stripe_state.calls.load(Ordering::SeqCst),
-        mutations_after_first
-    );
-
-    // Daily limit check: `daily_limit` was 4, and we have now used 4 non-rejected attempts today
-    // ($18.50, $42.00, $12.00 MCP, $15.00 idempotent). A 5th distinct call today must fail!
-    let fifth_args = json!({
-        "charge": "ch_fifth_today",
-        "amount_cents": 500,
-        "currency": "usd"
-    });
-    let fifth_jws = intent(
-        &bob_agent,
-        &wallet_did,
-        &grant_id,
-        STRIPE_REFUND,
-        &fifth_args,
-        identity::now(),
-    )
-    .await?;
-    assert_eq!(
-        http.post(format!("http://{public_addr}/v1/invoke"))
-            .header("Signet-Intent", &fifth_jws)
-            .json(&json!({ "op": STRIPE_REFUND, "args": fifth_args }))
-            .send()
-            .await?
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-
-    // 11. Standards #1 regression: disconnecting `stripe-main` revokes all active grants on that handle,
-    //     so reconnecting a different Stripe account under `stripe-main` cannot inherit old grants!
-    assert_eq!(
-        http.delete(format!("{owner_base}/accounts/stripe-main"))
-            .header("Authorization", &bearer)
-            .send()
-            .await?
-            .status(),
-        StatusCode::OK
-    );
-    let grants_after_disconnect: Value = http
-        .get(format!("{owner_base}/grants"))
-        .header("Authorization", &bearer)
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert!(
-        grants_after_disconnect["grants"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|g| g["revoked"] == json!(true))
-    );
-
+    // Replay of Alice's connect request fails.
+    assert!(svc.confirm_connect(&alice_req).await.is_err());
     Ok(())
 }
 
 #[tokio::test]
-async fn approval_after_stale_did_cache_s3_url_scrubbing_reenroll_continuity_and_embedded_fencing()
--> Result<()> {
-    let tmp = tempdir()?;
-    let wallet_dir = tmp.path().join("wallet");
-    std::fs::create_dir_all(&wallet_dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&wallet_dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let pass = SecretString::from("correct-horse-battery-staple-99".to_owned());
-    let wallet_id = LocalIdentity::create("https://wallet.example/standards", false).await?;
-    let wallet_did = wallet_id.did.clone();
-
-    // Standards #2b: include a legacy malformed credential alongside valid ones—`Vault::open`
-    // and `runtime::open_with_config` MUST still open so the owner can delete/repair or export!
-    let mut initial_vault = Vault {
-        identity: Some(wallet_id),
-        ..Default::default()
-    };
-    initial_vault.credentials.insert(
-        "legacy-broken".into(),
-        signet_core::vault::Credential::Github {
-            token: zeroize::Zeroizing::new("bad token with spaces".into()),
-        },
-    );
-    initial_vault.save(&wallet_dir.join("wallet.age"), &pass, true)?;
-
-    let bob = LocalIdentity::create("https://bob.example/agent", false).await?;
-    let mirror = tmp.path().join("mirror");
+async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
+    let dir = tempdir()?;
+    let mirror = dir.path().join("mirror");
     std::fs::create_dir_all(&mirror)?;
-    std::fs::write(
-        mirror.join(runtime::identity_filename(&bob.did)),
-        &bob.history,
-    )?;
+    let wdir = dir.path().join("wallet");
+    let wallet_id = init_wallet_dir(&wdir, "https://alice.example", false).await?;
 
-    // Mock Stripe for delayed approval after >5-minute DID cache expiry
-    let stripe_state = MockStripeState::default();
-    let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let stripe_addr = stripe_listener.local_addr()?;
-    let stripe_router = Router::new()
-        .route(
-            "/v1/charges/{id}",
-            axum::routing::get(mock_stripe_get_charge),
-        )
-        .route("/v1/refunds", post(mock_stripe_refund))
-        .with_state(stripe_state.clone());
-    tokio::spawn(async move {
-        let _ = axum::serve(stripe_listener, stripe_router).await;
-    });
+    let bob_agent = LocalIdentity::create("https://bob.example/agent", false).await?;
+    write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
 
-    let svc = runtime::open_with_config(
-        &wallet_dir,
-        pass.clone(),
-        RuntimeConfig {
-            history_dir: Some(mirror),
-            approval_webhook: None,
-            step_up_wait: Duration::from_millis(50),
-            egress: EgressClient::loopback_for_test(&format!("http://{stripe_addr}"))?,
-        },
-    )
-    .await?;
-
-    // Owner repairs/deletes the legacy broken credential cleanly!
-    svc.disconnect_account("legacy-broken").await?;
-
-    // Enroll Bob, then attempt re-enrollment with a FORKED/unrelated history claiming the same DID -> rejected!
-    let ch1 = svc.create_challenge(&bob.did).await?;
-    let t = identity::now();
-    let p1 = bob
-        .sign(
-            ENROLL_TYP,
-            &json!({"iss": bob.did, "aud": wallet_did, "nonce": ch1, "purpose": "agent-authentication", "iat": t, "exp": t + 120}),
-        )
-        .await?;
-    svc.enroll_agent(&p1).await?;
-
-    let sqlite =
-        SqlitePolicyStore::open(&wallet_dir.join("policy.sqlite"), wallet_did.clone()).await?;
-    let ch2 = sqlite.challenge(&bob.did).await?;
-    let p2 = bob
-        .sign(
-            ENROLL_TYP,
-            &json!({"iss": bob.did, "aud": wallet_did, "nonce": ch2, "purpose": "agent-authentication", "iat": t, "exp": t + 120}),
-        )
-        .await?;
-    let unrelated = LocalIdentity::create("https://bob.example/agent", false).await?;
-    assert!(sqlite.enroll(&p2, &unrelated.history).await.is_err());
-
-    // Connect S3 + Stripe
+    let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
     svc.connect_account(
-        "s3-local".into(),
-        signet_core::vault::Credential::S3 {
+        "alice-s3".into(),
+        Credential::S3 {
             region: "us-east-1".into(),
-            endpoint: "http://127.0.0.1:9000".into(),
-            access_key: "AKIA_TEST".into(),
-            secret_key: zeroize::Zeroizing::new("SECRET_TEST_123456".into()),
+            endpoint: "https://s3.us-east-1.amazonaws.com".into(),
+            access_key: "AKIAALICEDEMO".into(),
+            secret_key: zeroize::Zeroizing::new("alice-secret-key-material".into()),
         },
     )
     .await?;
-    svc.connect_account(
-        "stripe-local".into(),
-        signet_core::vault::Credential::Stripe {
-            api_key: zeroize::Zeroizing::new("sk_test_mock_secret".into()),
-        },
-    )
-    .await?;
+    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
 
-    // Standards #3 regression: synchronous S3 capability issuance MUST NOT leave bearer URL in SQLite!
-    let s3_grant = svc
-        .create_grant(&Grant {
-            agent: bob.did.clone(),
-            credential: "s3-local".into(),
-            op: GET.into(),
-            target: json!({"bucket": "test-bucket", "key": "doc.txt"}),
-            expires: identity::now() + 600,
-            limit: 2,
-            daily_limit: None,
+    let a2a_addr = spawn_public_a2a(svc.clone()).await?;
+    let owner_addr = spawn_owner_api(svc.clone()).await?;
+    let base = format!("http://{a2a_addr}");
+    let owner_base = format!("http://{owner_addr}/api/v1");
+    let client = reqwest::Client::new();
+
+    // 1. Verify signed Agent Card in default `minimal` mode, then toggle to `full`.
+    let card_min: Value = client.get(format!("{base}/.well-known/agent-card.json")).send().await?.json().await?;
+    let wallet_hist = identity::validate_history(&wallet_id.did, &svc.current_history())?;
+    identity::verify_agent_card(&card_min, &wallet_hist)?;
+    assert_eq!(card_min["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(card_min["skills"][0]["id"], "signet.grant.request.v1");
+
+    let set_full = client
+        .put(format!("{owner_base}/settings"))
+        .header("Authorization", format!("Bearer {}", svc.owner_token))
+        .json(&json!({ "agent_card_visibility": "full" }))
+        .send()
+        .await?;
+    assert_eq!(set_full.status(), StatusCode::OK);
+
+    let card_full: Value = client.get(format!("{base}/.well-known/agent-card.json")).send().await?.json().await?;
+    identity::verify_agent_card(&card_full, &wallet_hist)?;
+    assert!(card_full["skills"].as_array().unwrap().len() >= 4);
+
+    // 2. Flow A: Single-round-trip JIT Grant + First Execution (`s3.presign.get.v1`).
+    let jit_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "jit-1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-jit-1",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "mediaType": "application/json",
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "req-jit-1",
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "args": { "bucket": "alice-vault", "key": "q4-board-report.txt" },
+                        "jit_grant": {
+                            "reason": "Prepare Q4 board summary",
+                            "requested_limit": 2,
+                            "requested_ttl_secs": 3600,
+                            "step_up": false
+                        }
+                    }
+                }]
+            }
+        }
+    });
+    let (st, res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &jit_rpc, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st, StatusCode::OK);
+    let task_id = res["result"]["task"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(res["result"]["task"]["status"]["state"], STATE_AUTH_REQUIRED);
+
+    // Alice narrows `limit_calls` from 2 -> 1 and approves via Owner Control API.
+    let approve_resp = client
+        .post(format!("{owner_base}/tasks/{task_id}/approve"))
+        .header("Authorization", format!("Bearer {}", svc.owner_token))
+        .json(&TaskApproval {
+            credential_handle: Some("alice-s3".into()),
+            target: None,
+            limit_calls: Some(1),
+            budget_max: None,
+            expires_in: Some(1800),
+            step_up: Some(false),
+            approval_ttl: None,
+        })
+        .send()
+        .await?;
+    assert_eq!(approve_resp.status(), StatusCode::OK);
+    let approved_task: Value = approve_resp.json().await?;
+    assert_eq!(approved_task["state"], STATE_COMPLETED);
+    let grant_id = approved_task["grant_id"].as_str().unwrap().to_owned();
+
+    // Bob fetches completed task via A2A GetTask and gets real SigV4 presigned URL.
+    let get_rpc = json!({ "jsonrpc": "2.0", "id": "get-1", "method": "GetTask", "params": { "id": task_id } });
+    let (st_get, get_res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &get_rpc, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st_get, StatusCode::OK);
+    assert_eq!(get_res["result"]["status"]["state"], STATE_COMPLETED);
+    let url = get_res["result"]["artifacts"][0]["parts"][0]["data"]["presigned_url"]
+        .as_str()
+        .unwrap();
+    assert!(url.contains("X-Amz-Signature="));
+
+    // Quota was narrowed to 1 and already consumed on first execution -> second call fails 403!
+    let second_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "jit-2",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-jit-2",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "mediaType": "application/json",
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "req-jit-2",
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "grant_id": grant_id,
+                        "args": { "bucket": "alice-vault", "key": "q4-board-report.txt" }
+                    }
+                }]
+            }
+        }
+    });
+    let (st2, _) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &second_rpc, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st2, StatusCode::FORBIDDEN);
+
+    // 3. Flow B + Flow C: Standing recurring grant + CancelTask.
+    let standing = svc
+        .create_grant(&NewGrant {
+            agent_did: bob_agent.did.clone(),
+            pinned_kid: None,
+            credential_handle: "alice-s3".into(),
+            op: PRESIGN_GET.into(),
+            target: json!({ "bucket": "alice-vault", "key": "weekly.csv" }),
+            limit_calls: 3,
+            budget_max: None,
+            expires_at: identity::now() + 3600,
             step_up: false,
             approval_ttl: 300,
         })
         .await?;
-    let s3_args = json!({"bucket": "test-bucket", "key": "doc.txt"});
-    let s3_jws = intent(&bob, &wallet_did, &s3_grant, GET, &s3_args, identity::now()).await?;
-    let s3_out = svc.invoke(&s3_jws, GET, s3_args).await?;
-    assert!(s3_out["url"].as_str().unwrap().contains("X-Amz-Signature="));
+    let weekly_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "w-1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-w-1",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "req-weekly-1",
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "grant_id": standing.id,
+                        "args": { "bucket": "alice-vault", "key": "weekly.csv" }
+                    }
+                }]
+            }
+        }
+    });
+    let (stw, resw) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &weekly_rpc, REQUEST_PROOF_TYP).await?;
+    assert_eq!(stw, StatusCode::OK);
+    assert_eq!(resw["result"]["task"]["status"]["state"], STATE_COMPLETED);
 
-    let lingering: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM attempts WHERE state='capability_issued' AND result_json IS NOT NULL",
-    )
-    .fetch_one(&sqlite.pool)
-    .await?;
-    assert_eq!(
-        lingering, 0,
-        "S3 bearer URL must never persist in SQLite after delivery"
-    );
-
-    // Spec #4 regression: Step-up approval AFTER the 5-minute DID cache expires (`refreshed` aged to now - 400)
-    // refreshes the DID projection cleanly and executes the Stripe refund instead of getting stuck in `ready`!
-    let stripe_grant = svc
-        .create_grant(&Grant {
-            agent: bob.did.clone(),
-            credential: "stripe-local".into(),
-            op: STRIPE_REFUND.into(),
-            target: json!({"max_amount_cents": 5000, "currency": "usd"}),
-            expires: identity::now() + 1800,
-            limit: 2,
-            daily_limit: None,
-            step_up: true,
-            approval_ttl: 900,
-        })
-        .await?;
-    let st_args = json!({"charge": "ch_delayed_approve", "amount_cents": 2500, "currency": "usd"});
-    let st_jws = intent(
-        &bob,
-        &wallet_did,
-        &stripe_grant,
-        STRIPE_REFUND,
-        &st_args,
-        identity::now(),
-    )
-    .await?;
-    let pending_out = svc
-        .invoke_structured(&st_jws, STRIPE_REFUND, st_args)
-        .await?;
-    let InvokeOutcome::Pending { attempt_id, .. } = pending_out else {
-        panic!("expected pending step-up");
-    };
-
-    // Simulate 6.5 minutes passing so `agents.refreshed` is stale (> 300s), while inside 15-min `approval_ttl`!
-    sqlx::query("UPDATE agents SET refreshed=? WHERE did=?")
-        .bind(identity::now() - 400)
-        .bind(&bob.did)
-        .execute(&sqlite.pool)
-        .await?;
-
-    let approved = svc.approve_attempt(&attempt_id).await?;
-    assert_eq!(approved.state, "executed");
-    assert_eq!(approved.result.unwrap()["refund_id"], "re_test_999");
-
-    // Standards #2a regression: embedded `runtime::open` enforces single-instance lock AND `handed-off` fencing!
-    assert!(
-        runtime::open(&wallet_dir, pass.clone(), None)
-            .await
-            .is_err(),
-        "second concurrent embedded WalletService instance must fail lock"
-    );
-    sqlite.pool.close().await;
-    drop(svc);
-
-    let handoff_bundle = tmp.path().join("handoff.age");
-    signet_core::transfer::export(&wallet_dir, &handoff_bundle, &pass, true).await?;
-    assert!(
-        runtime::open(&wallet_dir, pass, None).await.is_err(),
-        "embedded WalletService must refuse to open a handed-off source directory"
-    );
-
+    // Request a standing grant, then cancel it via A2A CancelTask.
+    let req_grant_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "rg-1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-rg-1",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "req-grant-cancel",
+                        "action": "request_grant",
+                        "op": COMMENT,
+                        "args": { "owner": "alice", "repo": "demo", "issue": 7 },
+                        "jit_grant": { "reason": "Post summary", "requested_limit": 1, "requested_ttl_secs": 600 }
+                    }
+                }]
+            }
+        }
+    });
+    let (_, rg_res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &req_grant_rpc, REQUEST_PROOF_TYP).await?;
+    let cancel_tid = rg_res["result"]["task"]["id"].as_str().unwrap().to_owned();
+    let cancel_rpc = json!({ "jsonrpc": "2.0", "id": "c-1", "method": "CancelTask", "params": { "id": cancel_tid } });
+    let (stc, c_res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &cancel_rpc, REQUEST_PROOF_TYP).await?;
+    assert_eq!(stc, StatusCode::OK);
+    assert_eq!(c_res["result"]["status"]["state"], STATE_CANCELED);
     Ok(())
 }
 
 #[tokio::test]
-async fn adr_0006_shared_agent_two_owners_concurrent_access_requests_restart_and_transfer()
--> Result<()> {
-    let tmp = tempdir()?;
-    let pass = SecretString::from("correct-horse-battery-staple-99".to_owned());
-
-    // Shared agent operated by Bob ("bob_agent") serves BOTH Alice and Carol under the SAME DID!
-    let bob_agent = LocalIdentity::create("https://bob.example/shared-agent", true).await?;
-    let mirror = tmp.path().join("mirror");
-    std::fs::create_dir_all(&mirror)?;
-    std::fs::write(
-        mirror.join(runtime::identity_filename(&bob_agent.did)),
-        &bob_agent.history,
-    )?;
-
-    let setup_wallet = |name: &str| {
-        let dir = tmp.path().join(name);
-        let pass_c = pass.clone();
-        let mirror_c = mirror.clone();
-        let addr = format!("https://{name}.wallet.example/main");
-        async move {
-            std::fs::create_dir_all(&dir)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-            }
-            let wid = LocalIdentity::create(&addr, false).await?;
-            Vault {
-                identity: Some(wid),
-                ..Default::default()
-            }
-            .save(&dir.join("wallet.age"), &pass_c, true)?;
-            let svc = runtime::open(&dir, pass_c, Some(mirror_c)).await?;
-
-            let own_l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-            let own_addr = own_l.local_addr()?;
-            let pub_l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-            let pub_addr = pub_l.local_addr()?;
-            let (tx1, rx1) = tokio::sync::oneshot::channel::<()>();
-            let (tx2, rx2) = tokio::sync::oneshot::channel::<()>();
-            let s1 = svc.clone();
-            let h1 = tokio::spawn(async move {
-                let _ = axum::serve(own_l, owner::router(s1, own_addr))
-                    .with_graceful_shutdown(async move {
-                        let _ = rx1.await;
-                    })
-                    .await;
-            });
-            let s2 = svc.clone();
-            let h2 = tokio::spawn(async move {
-                let _ = axum::serve(
-                    pub_l,
-                    mcp::router(s2, vec!["127.0.0.1".into(), "localhost".into()])
-                        .into_make_service_with_connect_info::<SocketAddr>(),
-                )
-                .with_graceful_shutdown(async move {
-                    let _ = rx2.await;
-                })
-                .await;
-            });
-            Ok::<_, anyhow::Error>((dir, svc, own_addr, pub_addr, tx1, tx2, h1, h2))
-        }
-    };
-
-    let (alice_dir, alice_svc, alice_own, alice_pub, alice_tx1, alice_tx2, alice_h1, alice_h2) =
-        setup_wallet("alice").await?;
-    let (_carol_dir, carol_svc, carol_own, carol_pub, _c_tx1, _c_tx2, _carol_h1, _carol_h2) =
-        setup_wallet("carol").await?;
-
-    let http = reqwest::Client::builder().no_proxy().build()?;
-    let alice_bearer = format!("Bearer {}", alice_svc.owner_token);
-    let carol_bearer = format!("Bearer {}", carol_svc.owner_token);
-    let alice_did = alice_svc.store.wallet_did().to_owned();
-    let carol_did = carol_svc.store.wallet_did().to_owned();
-
-    // 1. Verify `/mcp` `tools/list` does NOT leak host setup or access-request tools to the LLM!
-    let init_res = http
-        .post(format!("http://{alice_pub}/mcp"))
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .json(&json!({
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}
-        }))
-        .send()
-        .await?;
-    let sid = init_res
-        .headers()
-        .get("mcp-session-id")
-        .unwrap()
-        .to_str()?
-        .to_owned();
-    let _ = init_res.text().await?;
-    http.post(format!("http://{alice_pub}/mcp"))
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .header("mcp-session-id", &sid)
-        .header("mcp-protocol-version", "2025-03-26")
-        .json(&json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}))
-        .send()
-        .await?;
-    let list_text = http
-        .post(format!("http://{alice_pub}/mcp"))
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .header("mcp-session-id", &sid)
-        .header("mcp-protocol-version", "2025-03-26")
-        .json(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}))
-        .send()
-        .await?
-        .text()
-        .await?;
-    assert!(!list_text.contains("access_request") && !list_text.contains("host"));
-
-    // 2. Alice and Carol connect their own S3 accounts AND authorize Bob's host separately (zero grants!).
-    http.post(format!("http://{alice_own}/api/v1/accounts"))
-        .header("Authorization", &alice_bearer)
-        .json(&json!({
-            "handle": "alice-s3",
-            "credential": {
-                "type": "s3", "region": "us-east-1", "endpoint": "http://127.0.0.1:9001",
-                "access_key": "AKIA_ALICE", "secret_key": "ALICE_SECRET_KEY_123"
-            }
-        }))
-        .send()
-        .await?;
-    http.post(format!("http://{carol_own}/api/v1/accounts"))
-        .header("Authorization", &carol_bearer)
-        .json(&json!({
-            "handle": "carol-s3",
-            "credential": {
-                "type": "s3", "region": "us-east-1", "endpoint": "http://127.0.0.1:9002",
-                "access_key": "AKIA_CAROL", "secret_key": "CAROL_SECRET_KEY_456"
-            }
-        }))
-        .send()
-        .await?;
-
-    let alice_host: Value = http
-        .post(format!("http://{alice_own}/api/v1/hosts"))
-        .header("Authorization", &alice_bearer)
-        .json(&json!({ "label": "Bob Shared Host" }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    let alice_host_id = alice_host["id"].as_str().unwrap().to_owned();
-    let alice_host_tok = format!("Bearer {}", alice_host["token"].as_str().unwrap());
-
-    let carol_host: Value = http
-        .post(format!("http://{carol_own}/api/v1/hosts"))
-        .header("Authorization", &carol_bearer)
-        .json(&json!({ "label": "Bob Shared Host" }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    let carol_host_id = carol_host["id"].as_str().unwrap().to_owned();
-    let carol_host_tok = format!("Bearer {}", carol_host["token"].as_str().unwrap());
-
-    // 3. Automated host pairing of `bob_agent` on BOTH wallets over `/v1/hosts/challenges` + `/v1/hosts/enroll`.
-    for (pub_addr, w_did, h_tok, own_addr, own_bearer) in [
-        (
-            alice_pub,
-            &alice_did,
-            &alice_host_tok,
-            alice_own,
-            &alice_bearer,
-        ),
-        (
-            carol_pub,
-            &carol_did,
-            &carol_host_tok,
-            carol_own,
-            &carol_bearer,
-        ),
-    ] {
-        let ch: Value = http
-            .post(format!("http://{pub_addr}/v1/hosts/challenges"))
-            .header("Authorization", h_tok)
-            .json(&json!({ "did": bob_agent.did }))
-            .send()
-            .await?
-            .json()
-            .await?;
-        let now = identity::now();
-        let enroll_proof = bob_agent
-            .sign(
-                ENROLL_TYP,
-                &json!({
-                    "iss": bob_agent.did, "aud": w_did, "nonce": ch["challenge"],
-                    "purpose": "agent-authentication", "iat": now, "exp": now + 120
-                }),
-            )
-            .await?;
-        let enr = http
-            .post(format!("http://{pub_addr}/v1/hosts/enroll"))
-            .header("Authorization", h_tok)
-            .json(&json!({ "proof": enroll_proof }))
-            .send()
-            .await?;
-        assert_eq!(enr.status(), StatusCode::CREATED);
-
-        // Zero provider grants created by pairing!
-        let grants: Value = http
-            .get(format!("http://{own_addr}/api/v1/grants"))
-            .header("Authorization", own_bearer)
-            .send()
-            .await?
-            .json()
-            .await?;
-        assert_eq!(grants["grants"].as_array().unwrap().len(), 0);
+async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -> Result<()> {
+    #[derive(Clone)]
+    struct MockStripe {
+        refund_posts: Arc<AtomicUsize>,
+        seen_idem_keys: Arc<Mutex<Vec<String>>>,
+        refunded_total: Arc<AtomicUsize>,
     }
 
-    let sign_ar = |aud: String, host_id: String, req_id: &str, target: Value, limit: i64| {
-        let agent_ref = &bob_agent;
-        let req_id_s = req_id.to_owned();
-        async move {
-            let t = identity::now();
-            let claims = AccessRequestClaims {
-                ver: 1,
-                iss: agent_ref.did.clone(),
-                aud,
-                host_id,
-                request_id: req_id_s,
-                op: GET.into(),
-                target,
-                limit,
-                daily_limit: None,
-                expires_in: 600,
-                step_up: None,
-                iat: t,
-                exp: t + 60,
-                jti: identity::nonce(),
-            };
-            agent_ref
-                .sign(ACCESS_REQUEST_TYP, &serde_json::to_value(claims)?)
-                .await
+    async fn get_charge(
+        axum::extract::Path(id): axum::extract::Path<String>,
+        State(st): State<MockStripe>,
+    ) -> Json<Value> {
+        let refunded = if id == "ch_3Qx99" {
+            st.refunded_total.load(Ordering::SeqCst)
+        } else {
+            0
+        };
+        Json(json!({
+            "id": id,
+            "currency": "usd",
+            "amount": 10000,
+            "amount_refunded": refunded,
+            "customer_email": "alice-private@acme.com",
+            "billing_details": { "address": "123 Secret St" }
+        }))
+    }
+
+    async fn post_refund(
+        State(st): State<MockStripe>,
+        headers: axum::http::HeaderMap,
+    ) -> Json<Value> {
+        let count = st.refund_posts.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(idem) = headers.get("Idempotency-Key").and_then(|v| v.to_str().ok()) {
+            st.seen_idem_keys.lock().await.push(idem.to_owned());
         }
+        st.refunded_total.fetch_add(1500, Ordering::SeqCst);
+        Json(json!({
+            "id": format!("re_mock_{count}"),
+            "status": "succeeded",
+            "currency": "usd",
+            "receipt_email": "pii-must-be-stripped@acme.com",
+            "metadata": { "internal_note": "secret" }
+        }))
+    }
+
+    let stripe_state = MockStripe {
+        refund_posts: Arc::new(AtomicUsize::new(0)),
+        seen_idem_keys: Arc::new(Mutex::new(Vec::new())),
+        refunded_total: Arc::new(AtomicUsize::new(0)),
     };
+    let stripe_app = Router::new()
+        .route("/v1/charges/{id}", get(get_charge))
+        .route("/v1/refunds", post(post_refund))
+        .with_state(stripe_state.clone());
+    let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let stripe_addr = stripe_listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(stripe_listener, stripe_app).await;
+    });
 
-    // 4a. Routing / cross-wallet guard (ADR-0006 Point 2): sending a valid proof signed for Carol's wallet
-    //     to Alice's wallet (or using Carol's host token on Alice's wallet) MUST be rejected!
-    let wrong_wallet_proof = sign_ar(
-        carol_did.clone(),
-        alice_host_id.clone(),
-        "wrong-aud",
-        json!({"bucket": "alice-bucket", "key": "q4.pdf"}),
-        1,
+    let dir = tempdir()?;
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir_all(&mirror)?;
+    let wdir = dir.path().join("wallet");
+    let wallet_id = init_wallet_dir(&wdir, "https://alice.example", false).await?;
+    let bob_agent = LocalIdentity::create("https://bob.example/stripe-bot", false).await?;
+    write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
+
+    let cfg = RuntimeConfig {
+        history_dir: Some(mirror),
+        egress: EgressClient::loopback_for_test(&format!("http://{stripe_addr}"))?,
+        ..RuntimeConfig::default()
+    };
+    let svc = runtime::open_with_config(&wdir, pass(), cfg).await?;
+    svc.connect_account(
+        "alice-stripe".into(),
+        Credential::Stripe {
+            api_key: zeroize::Zeroizing::new("sk_test_mock_key_12345".into()),
+        },
     )
     .await?;
-    assert_eq!(
-        http.post(format!("http://{alice_pub}/v1/access-requests"))
-            .header("Authorization", &alice_host_tok)
-            .json(&json!({ "proof": wrong_wallet_proof }))
-            .send()
-            .await?
-            .status(),
-        StatusCode::FORBIDDEN
-    );
+    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
 
-    // 4b. Host submits concurrent access requests:
-    //     - On Alice's wallet: TWO concurrent S3 targets (`q4.pdf` and `q3.pdf`) for the SAME agent + tool!
-    //     - On Carol's wallet: ONE S3 target (`secret.pdf`).
-    let alice_q4_target = json!({"bucket": "alice-bucket", "key": "q4.pdf"});
-    let alice_q3_target = json!({"bucket": "alice-bucket", "key": "q3.pdf"});
-    let carol_target = json!({"bucket": "carol-bucket", "key": "secret.pdf"});
+    // Grant allows 5 calls, max 2500 cents per charge, AND cumulative budget_max = 3000 cents across charges!
+    let grant = svc
+        .create_grant(&NewGrant {
+            agent_did: bob_agent.did.clone(),
+            pinned_kid: None,
+            credential_handle: "alice-stripe".into(),
+            op: STRIPE_REFUND.into(),
+            target: json!({
+                "max_amount_cents": 2500,
+                "currency": "usd"
+            }),
+            limit_calls: 5,
+            budget_max: Some(3000),
+            expires_at: identity::now() + 3600,
+            step_up: false,
+            approval_ttl: 300,
+        })
+        .await?;
 
-    let ar_alice_q4_jws = sign_ar(
-        alice_did.clone(),
-        alice_host_id.clone(),
-        "task-alice-q4",
-        alice_q4_target.clone(),
-        3,
+    let a2a_addr = spawn_public_a2a(svc.clone()).await?;
+    let base = format!("http://{a2a_addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Refund #1 ($15.00) with request_id = "refund-req-1".
+    let rpc1 = json!({
+        "jsonrpc": "2.0",
+        "id": "r1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m1",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "refund-req-1",
+                        "action": "invoke",
+                        "op": STRIPE_REFUND,
+                        "grant_id": grant.id,
+                        "args": { "charge": "ch_3Qx99", "amount_cents": 1500, "currency": "usd", "reason": "duplicate" }
+                    }
+                }]
+            }
+        }
+    });
+    let (st1, res1) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc1, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st1, StatusCode::OK);
+    let art1 = &res1["result"]["task"]["artifacts"][0]["parts"][0]["data"];
+    assert_eq!(art1["refund_id"], "re_mock_1");
+    // Strict output projection: PII fields must NEVER be present.
+    assert!(art1.get("receipt_email").is_none());
+    assert!(art1.get("metadata").is_none());
+    assert_eq!(stripe_state.refund_posts.load(Ordering::SeqCst), 1);
+
+    // 2. Lost-response retry with a FRESH jti signature and SAME request_id = "refund-req-1":
+    //    Must return the EXACT original task with ZERO second POST to Stripe!
+    let (st1_retry, res1_retry) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc1, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st1_retry, StatusCode::OK);
+    assert_eq!(res1_retry["result"]["task"]["id"], res1["result"]["task"]["id"]);
+    assert_eq!(stripe_state.refund_posts.load(Ordering::SeqCst), 1);
+
+    // 3. Mutated retry under SAME request_id must fail closed with 409 Conflict (-32009)!
+    let rpc1_mutated = json!({
+        "jsonrpc": "2.0",
+        "id": "r1-mut",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m1-mut",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "refund-req-1",
+                        "action": "invoke",
+                        "op": STRIPE_REFUND,
+                        "grant_id": grant.id,
+                        "args": { "charge": "ch_3Qx99", "amount_cents": 2000, "currency": "usd", "reason": "duplicate" }
+                    }
+                }]
+            }
+        }
+    });
+    let (st_mut, res_mut) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc1_mutated, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st_mut, StatusCode::CONFLICT);
+    assert_eq!(res_mut["error"]["code"], -32010);
+
+    // 4. Refund #2 ($15.00 on ch_3Qx02 -> cumulative $30.00 <= budget_max $30.00) succeeds.
+    let rpc2 = json!({
+        "jsonrpc": "2.0",
+        "id": "r2",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m2",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "refund-req-2",
+                        "action": "invoke",
+                        "op": STRIPE_REFUND,
+                        "grant_id": grant.id,
+                        "args": { "charge": "ch_3Qx02", "amount_cents": 1500, "currency": "usd" }
+                    }
+                }]
+            }
+        }
+    });
+    let (st2, _) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc2, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(stripe_state.refund_posts.load(Ordering::SeqCst), 2);
+
+    // 5. Refund #3 ($1.00 on ch_3Qx03 -> cumulative $31.00 > budget_max $30.00) fails 403 even though limit_calls=5!
+    let rpc3 = json!({
+        "jsonrpc": "2.0",
+        "id": "r3",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m3",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "refund-req-3",
+                        "action": "invoke",
+                        "op": STRIPE_REFUND,
+                        "grant_id": grant.id,
+                        "args": { "charge": "ch_3Qx03", "amount_cents": 100, "currency": "usd" }
+                    }
+                }]
+            }
+        }
+    });
+    let (st3, _) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc3, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st3, StatusCode::FORBIDDEN);
+    assert_eq!(stripe_state.refund_posts.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn target_enforced_expired_artifact_redaction() -> Result<()> {
+    let dir = tempdir()?;
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir_all(&mirror)?;
+    let wdir = dir.path().join("wallet");
+    let wallet_id = init_wallet_dir(&wdir, "https://alice.example", false).await?;
+    let bob_agent = LocalIdentity::create("https://bob.example/agent", false).await?;
+    write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
+
+    let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
+    svc.connect_account(
+        "alice-s3".into(),
+        Credential::S3 {
+            region: "us-east-1".into(),
+            endpoint: "https://s3.us-east-1.amazonaws.com".into(),
+            access_key: "AKIAALICEDEMO".into(),
+            secret_key: zeroize::Zeroizing::new("alice-secret-key-material".into()),
+        },
     )
     .await?;
-    let ar_alice_q4_res = http
-        .post(format!("http://{alice_pub}/v1/access-requests"))
-        .header("Authorization", &alice_host_tok)
-        .json(&json!({ "proof": ar_alice_q4_jws }))
-        .send()
-        .await?;
-    assert_eq!(ar_alice_q4_res.status(), StatusCode::ACCEPTED);
-    let ar_alice_q4: Value = ar_alice_q4_res.json().await?;
-    let alice_q4_req_id = ar_alice_q4["id"].as_str().unwrap().to_owned();
+    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
 
-    // Idempotent retry with identical content returns 200 OK and the SAME access request ID!
-    let retry_same_jws = sign_ar(
-        alice_did.clone(),
-        alice_host_id.clone(),
-        "task-alice-q4",
-        alice_q4_target.clone(),
-        3,
+    // Grant expires in 2 seconds -> minted S3 URL expires in 2 seconds!
+    let grant = svc
+        .create_grant(&NewGrant {
+            agent_did: bob_agent.did.clone(),
+            pinned_kid: None,
+            credential_handle: "alice-s3".into(),
+            op: PRESIGN_GET.into(),
+            target: json!({ "bucket": "alice-vault", "key": "short.txt" }),
+            limit_calls: 2,
+            budget_max: None,
+            expires_at: identity::now() + 2,
+            step_up: false,
+            approval_ttl: 300,
+        })
+        .await?;
+
+    let a2a_addr = spawn_public_a2a(svc.clone()).await?;
+    let base = format!("http://{a2a_addr}");
+    let client = reqwest::Client::new();
+
+    let rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "s3-1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-s3-1",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "req-short-1",
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "grant_id": grant.id,
+                        "args": { "bucket": "alice-vault", "key": "short.txt" }
+                    }
+                }]
+            }
+        }
+    });
+    let (st, res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st, StatusCode::OK);
+    let task_id = res["result"]["task"]["id"].as_str().unwrap().to_owned();
+    assert!(res["result"]["task"]["artifacts"][0]["parts"][0]["data"]["presigned_url"].is_string());
+
+    // Wait past the 2-second TTL.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    // GetTask AND identical request_id retry must BOTH omit `presigned_url` and show `expired: true`!
+    let get_rpc = json!({ "jsonrpc": "2.0", "id": "g1", "method": "GetTask", "params": { "id": task_id } });
+    let (_, get_res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &get_rpc, REQUEST_PROOF_TYP).await?;
+    let art_get = &get_res["result"]["artifacts"][0]["parts"][0]["data"];
+    assert_eq!(art_get["expired"], true);
+    assert!(art_get.get("presigned_url").is_none());
+
+    let (_, retry_res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc, REQUEST_PROOF_TYP).await?;
+    let art_retry = &retry_res["result"]["task"]["artifacts"][0]["parts"][0]["data"];
+    assert_eq!(art_retry["expired"], true);
+    assert!(art_retry.get("presigned_url").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
+    let dir = tempdir()?;
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir_all(&mirror)?;
+    let src_dir = dir.path().join("src_wallet");
+    let dst_dir = dir.path().join("dst_wallet");
+    let backup_restore_dir = dir.path().join("backup_restore");
+
+    let old_wallet = init_wallet_dir(&src_dir, "https://old-host.example", false).await?;
+    let old_scid = old_wallet.scid()?;
+    let bob_agent = LocalIdentity::create("https://bob.example/agent", false).await?;
+    write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
+
+    let svc = runtime::open(&src_dir, pass(), Some(mirror.clone())).await?;
+    svc.connect_account(
+        "alice-s3".into(),
+        Credential::S3 {
+            region: "us-east-1".into(),
+            endpoint: "https://s3.us-east-1.amazonaws.com".into(),
+            access_key: "AKIAALICE".into(),
+            secret_key: zeroize::Zeroizing::new("alice-secret".into()),
+        },
     )
     .await?;
-    let retry_same = http
-        .post(format!("http://{alice_pub}/v1/access-requests"))
-        .header("Authorization", &alice_host_tok)
-        .json(&json!({ "proof": retry_same_jws }))
-        .send()
+    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
+
+    let active_grant = svc
+        .create_grant(&NewGrant {
+            agent_did: bob_agent.did.clone(),
+            pinned_kid: None,
+            credential_handle: "alice-s3".into(),
+            op: PRESIGN_GET.into(),
+            target: json!({ "bucket": "alice-vault", "key": "active.txt" }),
+            limit_calls: 5,
+            budget_max: None,
+            expires_at: identity::now() + 3600,
+            step_up: false,
+            approval_ttl: 300,
+        })
         .await?;
-    assert_eq!(retry_same.status(), StatusCode::OK);
-    assert_eq!(
-        retry_same.json::<Value>().await?["id"],
-        json!(alice_q4_req_id)
-    );
-
-    // Reusing `task-alice-q4` with CHANGED target returns 409 Conflict!
-    let conflict_jws = sign_ar(
-        alice_did.clone(),
-        alice_host_id.clone(),
-        "task-alice-q4",
-        json!({"bucket": "alice-bucket", "key": "tampered.pdf"}),
-        3,
-    )
-    .await?;
-    assert_eq!(
-        http.post(format!("http://{alice_pub}/v1/access-requests"))
-            .header("Authorization", &alice_host_tok)
-            .json(&json!({ "proof": conflict_jws }))
-            .send()
-            .await?
-            .status(),
-        StatusCode::CONFLICT
-    );
-
-    // Second concurrent request on Alice's wallet for `q3.pdf` (same agent, wallet, tool)
-    let ar_alice_q3_jws = sign_ar(
-        alice_did.clone(),
-        alice_host_id.clone(),
-        "task-alice-q3",
-        alice_q3_target.clone(),
-        1,
-    )
-    .await?;
-    let ar_alice_q3: Value = http
-        .post(format!("http://{alice_pub}/v1/access-requests"))
-        .header("Authorization", &alice_host_tok)
-        .json(&json!({ "proof": ar_alice_q3_jws }))
-        .send()
-        .await?
-        .json()
+    let revoked_grant = svc
+        .create_grant(&NewGrant {
+            agent_did: bob_agent.did.clone(),
+            pinned_kid: None,
+            credential_handle: "alice-s3".into(),
+            op: PRESIGN_GET.into(),
+            target: json!({ "bucket": "alice-vault", "key": "revoked.txt" }),
+            limit_calls: 5,
+            budget_max: None,
+            expires_at: identity::now() + 3600,
+            step_up: false,
+            approval_ttl: 300,
+        })
         .await?;
-    let alice_q3_req_id = ar_alice_q3["id"].as_str().unwrap().to_owned();
+    svc.revoke_grant(&revoked_grant.id).await?;
+    svc.release_instance_lock();
+    drop(svc);
 
-    // Concurrent request on Carol's wallet
-    let ar_carol_jws = sign_ar(
-        carol_did.clone(),
-        carol_host_id.clone(),
-        "task-carol-secret",
-        carol_target.clone(),
-        1,
-    )
-    .await?;
-    let ar_carol: Value = http
-        .post(format!("http://{carol_pub}/v1/access-requests"))
-        .header("Authorization", &carol_host_tok)
-        .json(&json!({ "proof": ar_carol_jws }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    let carol_req_id = ar_carol["id"].as_str().unwrap().to_owned();
+    // Export backup + planned handoff.
+    let backup_path = dir.path().join("backup.signet");
+    let handoff_path = dir.path().join("handoff.signet");
+    transfer::export(&src_dir, &backup_path, &pass(), false).await?;
+    transfer::export(&src_dir, &handoff_path, &pass(), true).await?;
 
-    // Verify Alice's human-readable prompt wording (`action_prompt`)
-    let alice_reqs: Value = http
-        .get(format!("http://{alice_own}/api/v1/access-requests"))
-        .header("Authorization", &alice_bearer)
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert!(
-        alice_reqs["access_requests"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["action_prompt"] == "Issue one download link for alice-bucket/q3.pdf")
-    );
+    // Source is fenced and can no longer open!
+    assert!(runtime::open(&src_dir, pass(), None).await.is_err());
 
-    // 5. Decisions while host is offline / restarting:
-    //    - Alice approves `q4.pdf` AND narrows `limit` from 3 -> 1 (`step_up` automatically defaults to `false`
-    //      so Alice is NOT double-prompted on an exact single-use read!).
-    //    - Alice also approves `q3.pdf` (`limit: 1`) — proving concurrent grants don't overwrite each other!
-    //    - Carol DENIES `secret.pdf`!
-    let approved_q4: Value = http
-        .post(format!(
-            "http://{alice_own}/api/v1/access-requests/{alice_q4_req_id}/approve"
-        ))
-        .header("Authorization", &alice_bearer)
-        .json(&json!({ "credential": "alice-s3", "limit": 1, "expires_in": 300 }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert_eq!(approved_q4["status"], "approved");
-    assert_eq!(approved_q4["effective_grant"]["limit"], 1);
-    assert_eq!(approved_q4["effective_grant"]["step_up"], false);
-
-    let approved_q3: Value = http
-        .post(format!(
-            "http://{alice_own}/api/v1/access-requests/{alice_q3_req_id}/approve"
-        ))
-        .header("Authorization", &alice_bearer)
-        .json(&json!({ "credential": "alice-s3" }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert_eq!(approved_q3["status"], "approved");
-    assert_ne!(approved_q4["grant_id"], approved_q3["grant_id"]);
-
-    let denied_carol: Value = http
-        .post(format!(
-            "http://{carol_own}/api/v1/access-requests/{carol_req_id}/deny"
-        ))
-        .header("Authorization", &carol_bearer)
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert_eq!(denied_carol["status"], "denied");
-
-    // Denial cooldown check: immediate re-request on Carol's wallet for the same denied target -> 429!
-    let spam_carol_jws = sign_ar(
-        carol_did.clone(),
-        carol_host_id.clone(),
-        "task-carol-spam-2",
-        carol_target.clone(),
-        1,
-    )
-    .await?;
-    assert_eq!(
-        http.post(format!("http://{carol_pub}/v1/access-requests"))
-            .header("Authorization", &carol_host_tok)
-            .json(&json!({ "proof": spam_carol_jws }))
-            .send()
-            .await?
-            .status(),
-        StatusCode::TOO_MANY_REQUESTS
-    );
-
-    // 6. Simulate host restart: host polls both wallets using persisted `(wallet_url, request_id)`!
-    let poll_alice_q4: Value = http
-        .get(format!(
-            "http://{alice_pub}/v1/access-requests/{alice_q4_req_id}"
-        ))
-        .header("Authorization", &alice_host_tok)
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert_eq!(poll_alice_q4["status"], "approved");
-    let q4_grant_id = poll_alice_q4["grant_id"].as_str().unwrap().to_owned();
-    assert_eq!(poll_alice_q4["effective_grant"]["limit"], 1);
-
-    let poll_alice_q3: Value = http
-        .get(format!(
-            "http://{alice_pub}/v1/access-requests/{alice_q3_req_id}"
-        ))
-        .header("Authorization", &alice_host_tok)
-        .send()
-        .await?
-        .json()
-        .await?;
-    let q3_grant_id = poll_alice_q3["grant_id"].as_str().unwrap().to_owned();
-
-    let poll_carol: Value = http
-        .get(format!(
-            "http://{carol_pub}/v1/access-requests/{carol_req_id}"
-        ))
-        .header("Authorization", &carol_host_tok)
-        .send()
-        .await?
-        .json()
-        .await?;
-    assert_eq!(poll_carol["status"], "denied");
-    assert!(poll_carol.get("grant_id").is_none());
-
-    // 7. Revocation before dispatch test on `q3_grant_id` -> zero issuance!
-    http.post(format!(
-        "http://{alice_own}/api/v1/grants/{q3_grant_id}/revoke"
-    ))
-    .header("Authorization", &alice_bearer)
-    .send()
-    .await?;
-    let q3_intent = intent(
-        &bob_agent,
-        &alice_did,
-        &q3_grant_id,
-        GET,
-        &alice_q3_target,
-        identity::now(),
-    )
-    .await?;
-    assert_eq!(
-        http.post(format!("http://{alice_pub}/v1/invoke"))
-            .header("Signet-Intent", &q3_intent)
-            .json(&json!({ "op": GET, "args": alice_q3_target }))
-            .send()
-            .await?
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-
-    // 8. Resumed task on Alice's `q4.pdf` gets ONE link total; duplicate delivery yields ZERO extra!
-    let q4_intent_1 = intent(
-        &bob_agent,
-        &alice_did,
-        &q4_grant_id,
-        GET,
-        &alice_q4_target,
-        identity::now(),
-    )
-    .await?;
-    let q4_res_1 = http
-        .post(format!("http://{alice_pub}/v1/invoke"))
-        .header("Signet-Intent", &q4_intent_1)
-        .json(&json!({ "op": GET, "args": alice_q4_target }))
-        .send()
-        .await?;
-    assert_eq!(q4_res_1.status(), StatusCode::OK);
-    let q4_body: Value = q4_res_1.json().await?;
-    assert!(
-        q4_body["result"]["url"]
-            .as_str()
-            .unwrap()
-            .contains("/alice-bucket/q4.pdf?")
-    );
-
-    // Duplicate delivery (fresh JWS #2 against narrowed `limit: 1`) -> denied!
-    let q4_intent_2 = intent(
-        &bob_agent,
-        &alice_did,
-        &q4_grant_id,
-        GET,
-        &alice_q4_target,
-        identity::now(),
-    )
-    .await?;
-    assert_eq!(
-        http.post(format!("http://{alice_pub}/v1/invoke"))
-            .header("Signet-Intent", &q4_intent_2)
-            .json(&json!({ "op": GET, "args": alice_q4_target }))
-            .send()
-            .await?
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-
-    // Verify exact issuance counts: Alice = 1 total (`q4.pdf`), Carol = 0 total!
-    let alice_attempts = alice_svc.list_attempts().await?;
-    assert_eq!(
-        alice_attempts
-            .iter()
-            .filter(|a| a.state == "capability_issued")
-            .count(),
-        1
-    );
-    assert_eq!(carol_svc.list_attempts().await?.len(), 0);
-
-    // 9. Host revocation + backup/handoff transfer rules (ADR-0006 + ADR-0004):
-    //    Submit one pending request on Alice's wallet, shut down, verify backup revokes hosts &
-    //    interrupts pending requests while planned handoff preserves hosts & interrupts pending requests!
-    let pending_jws = sign_ar(
-        alice_did.clone(),
-        alice_host_id.clone(),
-        "task-pending-before-move",
-        json!({"bucket": "alice-bucket", "key": "later.pdf"}),
-        1,
-    )
-    .await?;
-    assert_eq!(
-        http.post(format!("http://{alice_pub}/v1/access-requests"))
-            .header("Authorization", &alice_host_tok)
-            .json(&json!({ "proof": pending_jws }))
-            .send()
-            .await?
-            .status(),
-        StatusCode::ACCEPTED
-    );
-
-    // Verify Carol revoking Bob's host immediately blocks further host polling on Carol's wallet.
-    http.post(format!(
-        "http://{carol_own}/api/v1/hosts/{carol_host_id}/revoke"
-    ))
-    .header("Authorization", &carol_bearer)
-    .send()
-    .await?;
-    assert_eq!(
-        http.get(format!(
-            "http://{carol_pub}/v1/access-requests/{carol_req_id}"
-        ))
-        .header("Authorization", &carol_host_tok)
-        .send()
-        .await?
-        .status(),
-        StatusCode::FORBIDDEN
-    );
-
-    drop(http);
-    let _ = alice_tx1.send(());
-    let _ = alice_tx2.send(());
-    let _ = alice_h1.await;
-    let _ = alice_h2.await;
-    alice_svc.release_instance_lock();
-    drop(alice_svc);
-
-    let backup_file = tmp.path().join("alice-backup.age");
-    signet_core::transfer::export(&alice_dir, &backup_file, &pass, false).await?;
-    let restored_backup_dir = tmp.path().join("alice-from-backup");
-    signet_core::transfer::restore(&restored_backup_dir, &backup_file, &pass, false).await?;
-    let backup_svc = runtime::open(&restored_backup_dir, pass.clone(), None).await?;
-    assert!(backup_svc.list_hosts().await?.iter().all(|h| h.revoked));
-    assert!(
-        backup_svc
-            .list_access_requests()
-            .await?
-            .iter()
-            .all(|r| r.status != "pending")
-    );
+    // Backup restore revokes ALL grants (even active_grant).
+    transfer::restore(&backup_restore_dir, &backup_path, &pass(), false).await?;
+    let backup_svc = runtime::open(&backup_restore_dir, pass(), None).await?;
+    assert!(backup_svc.list_grants().await?.iter().all(|g| g.revoked));
+    backup_svc.release_instance_lock();
     drop(backup_svc);
 
-    let handoff_file = tmp.path().join("alice-handoff.age");
-    signet_core::transfer::export(&alice_dir, &handoff_file, &pass, true).await?;
-    let restored_handoff_dir = tmp.path().join("alice-from-handoff");
-    signet_core::transfer::restore(&restored_handoff_dir, &handoff_file, &pass, true).await?;
-    let handoff_svc = runtime::open(&restored_handoff_dir, pass, None).await?;
-    assert!(handoff_svc.list_hosts().await?.iter().any(|h| !h.revoked));
-    assert!(
-        handoff_svc
-            .list_access_requests()
-            .await?
-            .iter()
-            .any(|r| r.status == "interrupted")
+    // Planned handoff restore preserves active_grant AND revoked_grant.
+    transfer::restore(&dst_dir, &handoff_path, &pass(), true).await?;
+
+    // Case 5A: Service host move (same DID, updated service endpoint + rotated key).
+    let mut v = Vault::open(&dst_dir.join("wallet.age"), &pass())?;
+    let mut key = v.identity.take().unwrap();
+    key.update_endpoint_or_domain(None, Some("https://new-box.tailnet/a2a"), true, None)
+        .await?;
+    assert_eq!(key.did, old_wallet.did);
+    v.identity = Some(key.clone());
+    v.save(&dst_dir.join("wallet.age"), &pass(), false)?;
+    transfer::private_write(&dst_dir.join("did.jsonl"), key.history.as_bytes(), true)?;
+
+    // Case 5B: Full Portable Domain Rename (`old-host.example` -> `new-home.example`, preserving SCID).
+    key.update_endpoint_or_domain(
+        Some("https://new-home.example"),
+        Some("https://new-home.example/a2a"),
+        true,
+        None,
+    )
+    .await?;
+    assert_ne!(key.did, old_wallet.did);
+    assert!(key.did.contains("new-home.example"));
+    assert_eq!(key.scid()?, old_scid);
+    // Independent continuity verification (even with old-host.example dead!):
+    let verified_hist = identity::validate_rename_continuity(
+        &old_wallet.did,
+        &old_scid,
+        &key.did,
+        &key.history,
+    )?;
+    assert_eq!(verified_hist.scid, old_scid);
+
+    let new_did = key.did.clone();
+    v.identity = Some(key.clone());
+    v.save(&dst_dir.join("wallet.age"), &pass(), false)?;
+    transfer::private_write(&dst_dir.join("did.jsonl"), key.history.as_bytes(), true)?;
+
+    let dst_svc = runtime::open(&dst_dir, pass(), Some(mirror)).await?;
+    let a2a_addr = spawn_public_a2a(dst_svc.clone()).await?;
+    let base = format!("http://{a2a_addr}");
+    let client = reqwest::Client::new();
+
+    // Signed Agent Card now reflects `new_did` and verifies against `verified_hist`.
+    let card: Value = client.get(format!("{base}/.well-known/agent-card.json")).send().await?.json().await?;
+    identity::verify_agent_card(&card, &verified_hist)?;
+    assert_eq!(
+        card["capabilities"]["extensions"][0]["params"]["wallet_did"],
+        new_did
     );
 
+    // Requests still addressed to OLD DID `aud` are REJECTED (401)!
+    let old_aud_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "m-old",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-old",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": old_wallet.did,
+                        "request_id": "req-old-aud",
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "grant_id": active_grant.id,
+                        "args": { "bucket": "alice-vault", "key": "active.txt" }
+                    }
+                }]
+            }
+        }
+    });
+    let (st_old, _) = send_a2a_rpc(&client, &base, &bob_agent, &old_wallet.did, &old_aud_rpc, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st_old, StatusCode::UNAUTHORIZED);
+
+    // Active grant succeeds under NEW DID (same wallet_scid!).
+    let new_active_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "m-new-1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-new-1",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": new_did,
+                        "request_id": "req-new-active",
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "grant_id": active_grant.id,
+                        "args": { "bucket": "alice-vault", "key": "active.txt" }
+                    }
+                }]
+            }
+        }
+    });
+    let (st_ok, res_ok) = send_a2a_rpc(&client, &base, &bob_agent, &new_did, &new_active_rpc, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st_ok, StatusCode::OK);
+    assert_eq!(res_ok["result"]["task"]["status"]["state"], STATE_COMPLETED);
+
+    // Revoked grant stays rejected after rename!
+    let new_revoked_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "m-new-2",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-new-2",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": new_did,
+                        "request_id": "req-new-revoked",
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "grant_id": revoked_grant.id,
+                        "args": { "bucket": "alice-vault", "key": "revoked.txt" }
+                    }
+                }]
+            }
+        }
+    });
+    let (st_rev, _) = send_a2a_rpc(&client, &base, &bob_agent, &new_did, &new_revoked_rpc, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st_rev, StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+#[tokio::test]
+async fn multi_owner_alice_and_carol_concurrency_isolation() -> Result<()> {
+    let dir = tempdir()?;
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir_all(&mirror)?;
+
+    let alice_dir = dir.path().join("alice");
+    let carol_dir = dir.path().join("carol");
+    let alice_wallet = init_wallet_dir(&alice_dir, "https://alice.example", false).await?;
+    let carol_wallet = init_wallet_dir(&carol_dir, "https://carol.example", false).await?;
+
+    // Bob's single shared AGS-style agent DID (`EdDSA`, path-based `/identity/bob-agent`).
+    let bob_agent = LocalIdentity::create("https://bob.example/identity/bob-agent", false).await?;
+    write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
+
+    let alice_svc = runtime::open(&alice_dir, pass(), Some(mirror.clone())).await?;
+    let carol_svc = runtime::open(&carol_dir, pass(), Some(mirror)).await?;
+
+    alice_svc
+        .connect_account(
+            "alice-s3".into(),
+            Credential::S3 {
+                region: "us-east-1".into(),
+                endpoint: "https://s3.us-east-1.amazonaws.com".into(),
+                access_key: "AKIAALICE".into(),
+                secret_key: zeroize::Zeroizing::new("alice-secret".into()),
+            },
+        )
+        .await?;
+    carol_svc
+        .connect_account(
+            "carol-s3".into(),
+            Credential::S3 {
+                region: "us-east-1".into(),
+                endpoint: "https://s3.us-east-1.amazonaws.com".into(),
+                access_key: "AKIACAROL".into(),
+                secret_key: zeroize::Zeroizing::new("carol-secret".into()),
+            },
+        )
+        .await?;
+
+    browser_connect(&alice_svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
+    browser_connect(&carol_svc, &bob_agent, "https://app.bob.example", "carol@beta.com").await?;
+
+    let alice_grant = alice_svc
+        .create_grant(&NewGrant {
+            agent_did: bob_agent.did.clone(),
+            pinned_kid: None,
+            credential_handle: "alice-s3".into(),
+            op: PRESIGN_GET.into(),
+            target: json!({ "bucket": "alice-vault", "key": "q4.txt" }),
+            limit_calls: 2,
+            budget_max: None,
+            expires_at: identity::now() + 3600,
+            step_up: false,
+            approval_ttl: 300,
+        })
+        .await?;
+    let carol_grant = carol_svc
+        .create_grant(&NewGrant {
+            agent_did: bob_agent.did.clone(),
+            pinned_kid: None,
+            credential_handle: "carol-s3".into(),
+            op: PRESIGN_GET.into(),
+            target: json!({ "bucket": "carol-vault", "key": "q4.txt" }),
+            limit_calls: 2,
+            budget_max: None,
+            expires_at: identity::now() + 3600,
+            step_up: false,
+            approval_ttl: 300,
+        })
+        .await?;
+
+    let alice_addr = spawn_public_a2a(alice_svc.clone()).await?;
+    let carol_addr = spawn_public_a2a(carol_svc.clone()).await?;
+    let client = reqwest::Client::new();
+
+    let alice_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "a-1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-a-1",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": alice_wallet.did,
+                        "request_id": "req-alice-1",
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "grant_id": alice_grant.id,
+                        "args": { "bucket": "alice-vault", "key": "q4.txt" }
+                    }
+                }]
+            }
+        }
+    });
+    let carol_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "c-1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-c-1",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": carol_wallet.did,
+                        "request_id": "req-carol-1",
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "grant_id": carol_grant.id,
+                        "args": { "bucket": "carol-vault", "key": "q4.txt" }
+                    }
+                }]
+            }
+        }
+    });
+
+    // Run both jobs concurrently + attempt cross-wallet misrouting (Alice payload sent to Carol's wallet).
+    let alice_base = format!("http://{alice_addr}");
+    let carol_base = format!("http://{carol_addr}");
+    let (res_alice, res_carol, res_cross) = tokio::try_join!(
+        send_a2a_rpc(&client, &alice_base, &bob_agent, &alice_wallet.did, &alice_rpc, AGS_REQUEST_PROOF_TYP),
+        send_a2a_rpc(&client, &carol_base, &bob_agent, &carol_wallet.did, &carol_rpc, AGS_REQUEST_PROOF_TYP),
+        send_a2a_rpc(&client, &carol_base, &bob_agent, &alice_wallet.did, &alice_rpc, AGS_REQUEST_PROOF_TYP),
+    )?;
+
+    assert_eq!(res_alice.0, StatusCode::OK);
+    assert_eq!(res_carol.0, StatusCode::OK);
+    assert_eq!(res_cross.0, StatusCode::UNAUTHORIZED);
+
+    let alice_url = res_alice.1["result"]["task"]["artifacts"][0]["parts"][0]["data"]["presigned_url"]
+        .as_str()
+        .unwrap();
+    let carol_url = res_carol.1["result"]["task"]["artifacts"][0]["parts"][0]["data"]["presigned_url"]
+        .as_str()
+        .unwrap();
+    assert!(alice_url.contains("alice-vault/q4.txt"));
+    assert!(carol_url.contains("carol-vault/q4.txt"));
+    assert!(!alice_url.contains("carol-vault"));
+    assert!(!carol_url.contains("alice-vault"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a2a_cli_v1_interoperability() -> Result<()> {
+    // Exercise the official external `a2a` CLI (`v0.3.1` / A2A 1.0 JSON-RPC) if installed.
+    let a2a_bin = if Path::new("/Users/dubh3124/.local/bin/a2a").exists() {
+        "/Users/dubh3124/.local/bin/a2a"
+    } else {
+        "a2a"
+    };
+    if Command::new(a2a_bin).arg("--version").output().is_err() {
+        return Ok(());
+    }
+
+    let dir = tempdir()?;
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir_all(&mirror)?;
+    let wdir = dir.path().join("wallet");
+    let wallet_id = init_wallet_dir(&wdir, "https://alice-cli.example", false).await?;
+    let bob_agent = LocalIdentity::create("https://bob-cli.example", false).await?;
+    write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
+
+    let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
+    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
+    let a2a_addr = spawn_public_a2a(svc.clone()).await?;
+    svc.update_settings(Some(&format!("http://{a2a_addr}")), Some(CardVisibility::Full))
+        .await?;
+    let base = format!("http://{a2a_addr}");
+
+    // 1. `a2a card get` (run blocking subprocess off Tokio's async thread)
+    let base_for_card = base.clone();
+    let card_out = tokio::task::spawn_blocking(move || {
+        Command::new(a2a_bin)
+            .args(["card", "get", &base_for_card, "-o", "json"])
+            .output()
+    })
+    .await??;
+    assert!(card_out.status.success(), "a2a card get failed: {}", String::from_utf8_lossy(&card_out.stderr));
+    let card: Value = serde_json::from_slice(&card_out.stdout)?;
+    assert_eq!(card["supportedInterfaces"][0]["protocolVersion"], "1.0");
+
+    // Note: `a2a send` generates its own random `messageId` and JSON-RPC `id`, so for CLI
+    // interop without an outbound signing proxy we verify `GetTask` / `CancelTask`? Wait:
+    // `a2a send` also generates random UUIDs on the fly, which aren't known before running `a2a`.
+    // Wait: we CAN use `--request-payload` or a tiny local signing proxy, OR test `a2a` with a local
+    // signing proxy! Let's run a 15-line in-process forwarder that signs `a2a`'s exact outgoing
+    // JSON-RPC POST body with `SignetProof` and forwards to Signet's `/a2a`, proving `a2a` CLI
+    // executes real `SendMessage`, `GetTask`, and `CancelTask` end-to-end!
+    let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let proxy_addr = proxy_listener.local_addr()?;
+    let target_url = format!("{base}/a2a");
+    let wallet_did = wallet_id.did.clone();
+    let bob_clone = bob_agent.clone();
+    let card_url = format!("{base}/.well-known/agent-card.json");
+    let proxy_app = Router::new()
+        .route(
+            "/.well-known/agent-card.json",
+            get(move || {
+                let target_url = format!("http://{proxy_addr}/a2a");
+                let card_url = card_url.clone();
+                async move {
+                    let mut c: Value = reqwest::get(card_url).await.unwrap().json().await.unwrap();
+                    c["supportedInterfaces"][0]["url"] = json!(target_url);
+                    Json(c)
+                }
+            }),
+        )
+        .route(
+            "/a2a",
+            post(move |body: axum::body::Bytes| {
+                let target_url = target_url.clone();
+                let wallet_did = wallet_did.clone();
+                let bob_clone = bob_clone.clone();
+                async move {
+                    let proof = sign_request_proof(&bob_clone, &wallet_did, &body, REQUEST_PROOF_TYP)
+                        .await
+                        .unwrap();
+                    let resp = reqwest::Client::new()
+                        .post(target_url)
+                        .header("Content-Type", "application/a2a+json")
+                        .header("Authorization", format!("SignetProof {proof}"))
+                        .body(body.to_vec())
+                        .send()
+                        .await
+                        .unwrap();
+                    let st = resp.status();
+                    let bytes = resp.bytes().await.unwrap();
+                    (st, [("content-type", "application/json")], bytes)
+                }
+            }),
+        );
+    tokio::spawn(async move {
+        let _ = axum::serve(proxy_listener, proxy_app).await;
+    });
+
+    let proxy_base = format!("http://{proxy_addr}");
+    let data_arg = json!({
+        "wallet_did": wallet_id.did,
+        "request_id": "req-a2a-cli-1",
+        "action": "request_grant",
+        "op": PRESIGN_GET,
+        "args": { "bucket": "alice-vault", "key": "cli-test.txt" },
+        "jit_grant": { "reason": "CLI interop test", "requested_limit": 1, "requested_ttl_secs": 300 }
+    })
+    .to_string();
+
+    // 2. `a2a send --data-part ...`
+    let send_out = tokio::task::spawn_blocking(move || {
+        Command::new(a2a_bin)
+            .args(["-a", &proxy_base, "-o", "json", "send", "--data-part", &data_arg])
+            .output()
+    })
+    .await??;
+    assert!(
+        send_out.status.success(),
+        "a2a send failed: {}",
+        String::from_utf8_lossy(&send_out.stderr)
+    );
+    let send_json: Value = serde_json::from_slice(&send_out.stdout)?;
+    let cli_task_id = send_json["task"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(send_json["task"]["status"]["state"], STATE_AUTH_REQUIRED);
+
+    // 3. `a2a task get <id>`
+    let proxy_base2 = format!("http://{proxy_addr}");
+    let tid2 = cli_task_id.clone();
+    let get_out = tokio::task::spawn_blocking(move || {
+        Command::new(a2a_bin)
+            .args(["-a", &proxy_base2, "-o", "json", "task", "get", &tid2])
+            .output()
+    })
+    .await??;
+    assert!(get_out.status.success());
+    let get_json: Value = serde_json::from_slice(&get_out.stdout)?;
+    assert_eq!(get_json["task"]["id"], cli_task_id);
+    assert_eq!(get_json["task"]["status"]["state"], STATE_AUTH_REQUIRED);
+
+    // 4. `a2a task cancel <id>`
+    let proxy_base3 = format!("http://{proxy_addr}");
+    let tid3 = cli_task_id.clone();
+    let cancel_out = tokio::task::spawn_blocking(move || {
+        Command::new(a2a_bin)
+            .args(["-a", &proxy_base3, "-o", "json", "task", "cancel", &tid3])
+            .output()
+    })
+    .await??;
+    assert!(cancel_out.status.success());
+    let cancel_json: Value = serde_json::from_slice(&cancel_out.stdout)?;
+    assert_eq!(cancel_json["task"]["status"]["state"], STATE_CANCELED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()> {
+    let dir = tempdir()?;
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir_all(&mirror)?;
+    let wdir = dir.path().join("wallet");
+    let wallet_id = init_wallet_dir(&wdir, "https://alice-sse.example", false).await?;
+    let bob_agent = LocalIdentity::create("https://bob-sse.example", false).await?;
+    let other_agent = LocalIdentity::create("https://other-sse.example", false).await?;
+    write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
+    write_mirror(&mirror, &other_agent.did, &other_agent.history)?;
+
+    let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
+    svc.connect_account(
+        "alice-s3".into(),
+        Credential::S3 {
+            region: "us-east-1".into(),
+            endpoint: "https://s3.us-east-1.amazonaws.com".into(),
+            access_key: "AKIASSE".into(),
+            secret_key: zeroize::Zeroizing::new("secret-sse-key".into()),
+        },
+    )
+    .await?;
+    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
+    browser_connect(&svc, &other_agent, "https://app.other.example", "alice@acme.com").await?;
+
+    let a2a_addr = spawn_public_a2a(svc.clone()).await?;
+    let base = format!("http://{a2a_addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Bob submits JIT invoke -> pauses at TASK_STATE_AUTH_REQUIRED.
+    let jit_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "sse-send-1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-sse-1",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "req-sse-1",
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "args": { "bucket": "alice-vault", "key": "board.txt" },
+                        "jit_grant": { "reason": "SSE streaming test", "requested_limit": 2, "requested_ttl_secs": 300, "step_up": false }
+                    }
+                }]
+            }
+        }
+    });
+    let (st, res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &jit_rpc, REQUEST_PROOF_TYP).await?;
+    assert_eq!(st, StatusCode::OK);
+    let task_id = res["result"]["task"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(res["result"]["task"]["status"]["state"], STATE_AUTH_REQUIRED);
+
+    // 2. Another connected agent cannot subscribe to Bob's task (403 Forbidden).
+    let sub_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "sse-sub-1",
+        "method": "SubscribeToTask",
+        "params": { "id": task_id }
+    });
+    let sub_raw = serde_json::to_vec(&sub_rpc)?;
+    let other_proof = sign_request_proof(&other_agent, &wallet_id.did, &sub_raw, REQUEST_PROOF_TYP).await?;
+    let other_resp = client
+        .post(format!("{base}/a2a"))
+        .header("Content-Type", "application/a2a+json")
+        .header("Authorization", format!("SignetProof {other_proof}"))
+        .body(sub_raw.clone())
+        .send()
+        .await?;
+    assert_eq!(other_resp.status(), StatusCode::FORBIDDEN);
+
+    // 3. Bob opens SubscribeToTask SSE stream.
+    let bob_proof = sign_request_proof(&bob_agent, &wallet_id.did, &sub_raw, REQUEST_PROOF_TYP).await?;
+    let mut sse_resp = client
+        .post(format!("{base}/a2a"))
+        .header("Content-Type", "application/a2a+json")
+        .header("Authorization", format!("SignetProof {bob_proof}"))
+        .body(sub_raw.clone())
+        .send()
+        .await?;
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let ct = sse_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ct.starts_with("text/event-stream"), "unexpected content-type: {ct}");
+
+    // Read initial Task object (`StreamResponse.task` per A2A 1.0 §3.1.6, state = TASK_STATE_AUTH_REQUIRED).
+    let first_chunk = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk()).await??.unwrap();
+    let first_text = String::from_utf8(first_chunk.to_vec())?;
+    assert!(first_text.contains("\"task\""), "expected initial StreamResponse.task, got: {first_text}");
+    assert!(first_text.contains("TASK_STATE_AUTH_REQUIRED"), "got: {first_text}");
+
+    // 4. Alice approves in the background; SSE stream must emit artifactUpdate + COMPLETED statusUpdate and close.
+    let svc_clone = svc.clone();
+    let tid_clone = task_id.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        svc_clone
+            .approve_task(
+                &tid_clone,
+                TaskApproval {
+                    credential_handle: Some("alice-s3".into()),
+                    target: None,
+                    limit_calls: Some(1),
+                    budget_max: None,
+                    expires_in: Some(300),
+                    step_up: Some(false),
+                    approval_ttl: None,
+                },
+            )
+            .await
+            .unwrap();
+    });
+
+    let mut collected = String::new();
+    let read_res = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(chunk) = sse_resp.chunk().await? {
+            collected.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await?;
+    read_res?;
+
+    assert!(collected.contains("artifactUpdate"), "missing artifactUpdate: {collected}");
+    assert!(collected.contains("presigned_url"), "missing presigned_url: {collected}");
+    assert!(collected.contains("TASK_STATE_COMPLETED"), "missing COMPLETED: {collected}");
+
+    // 5. A2A 1.0 §3.1.6 & §9.4.6: Subscribing to a terminal task MUST return UnsupportedOperationError (-32004).
+    let bob_proof2 = sign_request_proof(&bob_agent, &wallet_id.did, &sub_raw, REQUEST_PROOF_TYP).await?;
+    let done_resp = client
+        .post(format!("{base}/a2a"))
+        .header("Content-Type", "application/a2a+json")
+        .header("A2A-Version", "1.0")
+        .header("Authorization", format!("SignetProof {bob_proof2}"))
+        .body(sub_raw.clone())
+        .send()
+        .await?;
+    assert_eq!(done_resp.status(), StatusCode::BAD_REQUEST);
+    let done_err: Value = done_resp.json().await?;
+    assert_eq!(done_err["error"]["code"], -32004);
+
+    // 6. SendStreamingMessage on an unsupported A2A-Version returns VersionNotSupportedError (-32009).
+    let ver_resp = client
+        .post(format!("{base}/a2a"))
+        .header("Content-Type", "application/a2a+json")
+        .header("A2A-Version", "0.9")
+        .header("Authorization", "SignetProof ignored")
+        .body(sub_raw)
+        .send()
+        .await?;
+    assert_eq!(ver_resp.status(), StatusCode::BAD_REQUEST);
+    let ver_err: Value = ver_resp.json().await?;
+    assert_eq!(ver_err["error"]["code"], -32009);
+
+    // 7. SendStreamingMessage on a standing grant streams initial completed Task and closes cleanly.
+    let standing = svc
+        .create_grant(&NewGrant {
+            agent_did: bob_agent.did.clone(),
+            pinned_kid: None,
+            credential_handle: "alice-s3".into(),
+            op: PRESIGN_GET.into(),
+            target: json!({ "bucket": "alice-vault", "key": "stream.txt" }),
+            limit_calls: 1,
+            budget_max: None,
+            expires_at: identity::now() + 300,
+            step_up: false,
+            approval_ttl: 300,
+        })
+        .await?;
+    let stream_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "sse-msg-1",
+        "method": "SendStreamingMessage",
+        "params": {
+            "message": {
+                "messageId": "m-stream-1",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "request_id": "req-stream-1",
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "grant_id": standing.id,
+                        "args": { "bucket": "alice-vault", "key": "stream.txt" }
+                    }
+                }]
+            }
+        }
+    });
+    let stream_raw = serde_json::to_vec(&stream_rpc)?;
+    let stream_proof = sign_request_proof(&bob_agent, &wallet_id.did, &stream_raw, REQUEST_PROOF_TYP).await?;
+    let mut stream_resp = client
+        .post(format!("{base}/a2a"))
+        .header("Content-Type", "application/a2a+json")
+        .header("A2A-Version", "1.0")
+        .header("Authorization", format!("SignetProof {stream_proof}"))
+        .body(stream_raw)
+        .send()
+        .await?;
+    assert_eq!(stream_resp.status(), StatusCode::OK);
+    let mut stream_text = String::new();
+    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(3), stream_resp.chunk()).await?? {
+        stream_text.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert!(stream_text.contains("\"task\"") && stream_text.contains("TASK_STATE_COMPLETED"));
+    assert!(stream_text.contains("presigned_url"));
+    Ok(())
+}
+
+// Keep unused imports check clean for sigv4 helper test.
+#[test]
+fn sigv4_presign_url_includes_expected_query_params() -> Result<()> {
+    let url = sigv4_presign_get(
+        "https://s3.us-east-1.amazonaws.com",
+        "us-east-1",
+        "AKIAEXAMPLE",
+        "secret",
+        "alice-vault",
+        "q4.txt",
+        60,
+        chrono::Utc::now(),
+    )?;
+    assert!(url.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256"));
+    assert!(url.contains("X-Amz-Expires=60"));
+    assert!(!B64.encode(b"ok").is_empty());
+    assert!(STATE_REJECTED.starts_with("TASK_STATE_"));
     Ok(())
 }

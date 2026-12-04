@@ -423,29 +423,29 @@ details.jws-details pre {
       </div>
 
       <div class="zone-body">
-        <!-- Step 1: Pairing -->
+        <!-- Step 1: Browser-Mediated Connect -->
         <div class="card">
           <div class="card-title">
-            <h3 class="mono">Step 1 · Automated Host Pairing</h3>
+            <h3 class="mono">Step 1 · Browser-Mediated Connect</h3>
             <span class="item-meta">Confers 0 grants</span>
           </div>
           <p class="zone-sub" style="margin-bottom:10px">
-            Bob’s host fetches a fresh challenge via <span class="mono">POST /v1/hosts/challenges</span>, signs <span class="mono">signet-enroll+jwt</span> with Bob’s P-256 key, and pins the DID on Alice’s wallet.
+            Bob’s app signs a session-bound <span class="mono">signet-connect-request+jwt</span> for <span class="mono">alice@acme.com</span>; Alice inspects and confirms inside her Wallet UI.
           </p>
           <div class="row">
-            <button id="pairBtn" class="primary-blue">Pair Bob’s did:webvh Agent</button>
+            <button id="pairBtn" class="primary-blue">Connect Bob’s did:webvh Agent</button>
             <span id="pairStatus" class="item-meta"></span>
           </div>
         </div>
 
-        <!-- Step 2: JIT Access Request -->
+        <!-- Step 2: A2A 1.0 Grant Request -->
         <div class="card">
           <div class="card-title">
-            <h3 class="mono">Step 2 · Request File Access (ADR-0006)</h3>
+            <h3 class="mono">Step 2 · Request File Access (A2A 1.0)</h3>
             <span id="reqBadge" class="badge idle">Idle</span>
           </div>
           <p class="zone-sub" style="margin-bottom:10px">
-            Task asks Bob’s agent to read a file in <span class="mono">alice-vault</span>. Bob’s host signs <span class="mono">signet-access-request+jwt</span> and pauses until Alice decides.
+            Bob sends A2A 1.0 <span class="mono">SendMessage</span> (<span class="mono">Authorization: SignetProof</span>). Wallet pauses at <span class="mono">TASK_STATE_AUTH_REQUIRED</span>.
           </p>
           <div class="row">
             <select id="fileSelect">
@@ -454,22 +454,22 @@ details.jws-details pre {
               <option value="payroll-2026.txt">alice-vault / payroll-2026.txt (Sensitive Payroll)</option>
             </select>
             <label class="item-meta">Calls <input id="reqLimit" type="number" min="1" max="5" value="2"></label>
-            <button id="requestBtn" class="primary-blue" disabled>Request Access</button>
+            <button id="requestBtn" class="primary-blue" disabled>Send A2A Request</button>
           </div>
           <div id="bobReqStatus" class="item-meta" style="margin-top:9px"></div>
         </div>
 
-        <!-- Step 3: Fetch File via Signet-Intent + SigV4 -->
+        <!-- Step 3: Fetch File via A2A 1.0 + SigV4 -->
         <div id="fetchCard" class="card">
           <div class="card-title">
             <h3 class="mono">Step 3 · Retrieve Approved File</h3>
             <span id="fetchBadge" class="badge idle">Waiting for Grant</span>
           </div>
           <p class="zone-sub" style="margin-bottom:10px">
-            Once Alice approves, Bob’s agent signs a 60s <span class="mono">Signet-Intent</span> JWS, receives a single-object SigV4 presigned URL, and downloads the exact bytes directly from S3.
+            Once Alice approves, Bob’s agent signs <span class="mono">SignetProof</span> over A2A <span class="mono">SendMessage</span>, receives a 60s SigV4 presigned URL, and downloads directly from S3.
           </p>
           <div class="row">
-            <button id="fetchBtn" class="primary-blue" disabled>Sign Intent &amp; Download File</button>
+            <button id="fetchBtn" class="primary-blue" disabled>Invoke A2A &amp; Download File</button>
             <span id="activeGrantChip" class="item-meta mono"></span>
           </div>
           <div id="presignedBox" class="url-box mono" style="display:none"></div>
@@ -485,7 +485,7 @@ details.jws-details pre {
           <div class="attack-grid">
             <button id="atkOtherKey" class="danger-btn sm" disabled>Prompt Inject: Read payroll-2026.txt</button>
             <button id="atkTamperUrl" class="danger-btn sm" disabled>Tamper S3 URL Key → payroll-2026.txt</button>
-            <button id="atkReplay" class="danger-btn sm" disabled>Replay Consumed Signet-Intent JWS</button>
+            <button id="atkReplay" class="danger-btn sm" disabled>Replay Consumed SignetProof JWS</button>
             <button id="atkPostRevoke" class="danger-btn sm" disabled>Invoke Again (Test Limit / Revoke)</button>
           </div>
           <div id="attackResult" class="attack-result mono"></div>
@@ -604,7 +604,7 @@ async function refreshState() {
     document.getElementById('pairStatus').textContent = 'Pinned in Alice’s PolicyStore';
   }
 
-  // Accounts + Host
+  // Accounts + Connected Agents
   const acctHtml = [];
   for (const a of info.accounts) {
     acctHtml.push(`
@@ -617,39 +617,44 @@ async function refreshState() {
       </div>
     `);
   }
-  for (const h of info.hosts) {
+  for (const ag of (info.agents || [])) {
     acctHtml.push(`
       <div class="item">
         <div class="item-head">
-          <strong>Connected Host: ${escapeHtml(h.label)}</strong>
+          <strong>Connected Agent: ${escapeHtml(ag.account_label || ag.did)}</strong>
           <div class="row">
-            <span class="badge ${h.revoked ? 'revoked' : 'active'}">${h.revoked ? 'Revoked' : 'Connected'}</span>
-            ${h.revoked ? '' : `<button class="danger-btn sm" onclick="revokeHost('${escapeHtml(h.id)}')">Revoke Host</button>`}
+            <span class="badge ${ag.connected ? 'active' : 'revoked'}">${ag.connected ? 'Connected' : 'Disconnected'}</span>
+            ${ag.connected ? `<button class="danger-btn sm" onclick="disconnectAgent('${escapeHtml(ag.did)}')">Disconnect</button>` : ''}
           </div>
         </div>
-        <div class="item-meta mono">host_id: ${escapeHtml(h.id)} · Confers 0 provider access</div>
+        <div class="item-meta mono">did: ${escapeHtml(ag.did)} · origin: ${escapeHtml(ag.app_origin || 'n/a')} · 0 implicit grants</div>
       </div>
     `);
   }
   document.getElementById('aliceAccounts').innerHTML = acctHtml.join('') || '<div class="empty">None</div>';
 
-  // Access Requests
-  const reqs = info.access_requests || [];
-  const pendingReqs = reqs.filter(r => r.status === 'pending');
+  // Unified A2A Tasks (Pending Approval + Completed)
+  const tasks = info.tasks || [];
+  const authTasks = tasks.filter(t => t.action === 'request_grant' || t.state === 'TASK_STATE_AUTH_REQUIRED');
+  const pendingReqs = tasks.filter(t => t.state === 'TASK_STATE_AUTH_REQUIRED');
   const pendingBadge = document.getElementById('pendingCount');
   pendingBadge.textContent = `${pendingReqs.length} Pending`;
   pendingBadge.className = 'badge ' + (pendingReqs.length > 0 ? 'pending' : 'idle');
   document.getElementById('pendingCard').className = 'card' + (pendingReqs.length > 0 ? ' highlight' : '');
 
-  if (reqs.length === 0) {
-    document.getElementById('requestsList').innerHTML = '<div class="empty">No access requests yet. Click “Pair” then “Request Access” on Bob’s side.</div>';
+  if (authTasks.length === 0) {
+    document.getElementById('requestsList').innerHTML = '<div class="empty">No access requests yet. Click “Connect” then “Send A2A Request” on Bob’s side.</div>';
   } else {
-    document.getElementById('requestsList').innerHTML = reqs.map(r => {
-      const badgeCls = r.status === 'approved' ? 'approved' : r.status === 'pending' ? 'pending' : 'denied';
-      const controls = r.status === 'pending' ? `
+    document.getElementById('requestsList').innerHTML = authTasks.map(r => {
+      const isPending = r.state === 'TASK_STATE_AUTH_REQUIRED';
+      const isOk = r.state === 'TASK_STATE_COMPLETED';
+      const badgeCls = isOk ? 'approved' : isPending ? 'pending' : 'denied';
+      const reqLimit = (r.jit_grant && r.jit_grant.requested_limit) || 1;
+      const reason = (r.jit_grant && r.jit_grant.reason) || r.op;
+      const controls = isPending ? `
         <div class="row" style="margin-top:10px">
           <label class="item-meta">Narrow limit:
-            <input id="lim_${escapeHtml(r.id)}" type="number" min="1" max="${r.requested_limit}" value="1">
+            <input id="lim_${escapeHtml(r.id)}" type="number" min="1" max="${reqLimit}" value="1">
           </label>
           <button class="approve-btn sm" onclick="approveReq('${escapeHtml(r.id)}')">Approve &amp; Mint Grant</button>
           <button class="danger-btn sm" onclick="denyReq('${escapeHtml(r.id)}')">Deny</button>
@@ -657,13 +662,12 @@ async function refreshState() {
       return `
         <div class="item">
           <div class="item-head">
-            <strong>${escapeHtml(r.action_prompt)}</strong>
-            <span class="badge ${badgeCls}">${escapeHtml(r.status)}</span>
+            <strong>${escapeHtml(reason)}</strong>
+            <span class="badge ${badgeCls}">${escapeHtml(r.state)}</span>
           </div>
           <div class="item-meta">
-            Host: <strong>${escapeHtml(r.host_label)}</strong> · Agent domain: <span class="mono">${escapeHtml(r.agent_domain || 'local')}</span> · preRotation: <strong>${r.agent_pre_rotation ? 'yes' : 'no'}</strong><br>
-            Requested: <span class="mono">${escapeHtml(JSON.stringify(r.requested_target))}</span> · max ${r.requested_limit} call(s)
-            ${r.effective_grant ? `<br>Approved: <span class="mono">grant ${escapeHtml(r.grant_id)}</span> · limit=${r.effective_grant.limit} · step_up=${r.effective_grant.step_up}` : ''}
+            Operation: <span class="mono">${escapeHtml(r.op || '')}</span> · Request: <span class="mono">${escapeHtml(JSON.stringify(r.payload.args || {}))}</span> · max ${reqLimit} call(s)
+            ${r.grant_id ? `<br>Approved: <span class="mono">grant ${escapeHtml(r.grant_id)}</span>` : ''}
           </div>
           ${controls}
         </div>
@@ -677,14 +681,14 @@ async function refreshState() {
   document.getElementById('grantCount').textContent = `${activeGrants.length} Active`;
   document.getElementById('grantCount').className = 'badge ' + (activeGrants.length > 0 ? 'active' : 'idle');
   if (grants.length === 0) {
-    document.getElementById('grantsList').innerHTML = '<div class="empty">No grants issued yet. Pairing Bob’s agent creates zero grants.</div>';
+    document.getElementById('grantsList').innerHTML = '<div class="empty">No grants issued yet. Connecting Bob’s agent creates zero grants.</div>';
   } else {
     document.getElementById('grantsList').innerHTML = grants.map(g => `
       <div class="item">
         <div class="item-head">
           <span class="mono" style="font-size:12.5px"><strong>${escapeHtml(g.op)}</strong> · ${escapeHtml(g.target.bucket)}/${escapeHtml(g.target.key)}</span>
           <div class="row">
-            <span class="badge ${g.revoked ? 'revoked' : 'active'}">${g.revoked ? 'Revoked' : `Remaining: ${g.allowance_remaining}`}</span>
+            <span class="badge ${g.revoked ? 'revoked' : 'active'}">${g.revoked ? 'Revoked' : `Remaining: ${g.limit_calls - g.used_calls}`}</span>
             ${g.revoked ? '' : `<button class="danger-btn sm" onclick="revokeGrant('${escapeHtml(g.id)}')">Revoke</button>`}
           </div>
         </div>
@@ -693,45 +697,47 @@ async function refreshState() {
     `).join('');
   }
 
-  // Attempts / Audit Receipts
-  const attempts = info.attempts || [];
-  if (attempts.length === 0) {
-    document.getElementById('attemptsList').innerHTML = '<div class="empty">No provider invocations yet.</div>';
+  // Unified Task Audit Log
+  const invokeTasks = tasks.filter(t => t.action === 'invoke');
+  if (invokeTasks.length === 0) {
+    document.getElementById('attemptsList').innerHTML = '<div class="empty">No capability invocations yet.</div>';
   } else {
-    document.getElementById('attemptsList').innerHTML = attempts.map(a => `
+    document.getElementById('attemptsList').innerHTML = invokeTasks.map(a => `
       <div class="item">
         <div class="item-head">
-          <span class="mono" style="font-size:12px">${escapeHtml(a.op)} · attempt ${escapeHtml(a.id.slice(0,12))}…</span>
-          <span class="badge ${a.state === 'capability_issued' || a.state === 'executed' ? 'approved' : 'denied'}">${escapeHtml(a.state)}</span>
+          <span class="mono" style="font-size:12px">${escapeHtml(a.op || '')} · task ${escapeHtml(a.id.slice(0,12))}…</span>
+          <span class="badge ${a.state === 'TASK_STATE_COMPLETED' ? 'approved' : 'denied'}">${escapeHtml(a.state)}</span>
         </div>
-        <div class="item-meta mono">grant ${escapeHtml(a.grant_id)} · decided ${escapeHtml(a.decided_at_utc)} · result_json in SQLite: ${a.result ? 'present' : 'scrubbed (null)'}</div>
+        <div class="item-meta mono">grant ${escapeHtml(a.grant_id || '')} · request_id ${escapeHtml(a.request_id)} · expires ${escapeHtml(a.expires_utc)}</div>
       </div>
     `).join('');
   }
 
-  // Sync Bob's UI with latest poll of active request
+  // Sync Bob's UI with latest poll of active task via A2A GetTask
   if (state.lastRequestId) {
     const { ok, body: poll } = await jsonFetch(`/demo/bob/poll/${encodeURIComponent(state.lastRequestId)}`);
-    if (ok) {
+    if (ok && poll.status) {
+      const st = poll.status.state;
       const reqBadge = document.getElementById('reqBadge');
-      reqBadge.textContent = poll.status;
-      reqBadge.className = 'badge ' + (poll.status === 'approved' ? 'approved' : poll.status === 'pending' ? 'pending' : 'denied');
-      if (poll.status === 'approved' && poll.grant_id) {
-        state.lastGrantId = poll.grant_id;
-        state.lastTargetKey = poll.effective_grant.target.key;
+      reqBadge.textContent = st;
+      reqBadge.className = 'badge ' + (st === 'TASK_STATE_COMPLETED' ? 'approved' : st === 'TASK_STATE_AUTH_REQUIRED' ? 'pending' : 'denied');
+      const artGrant = poll.artifacts && poll.artifacts[0] && poll.artifacts[0].parts[0].data.grant;
+      if (st === 'TASK_STATE_COMPLETED' && artGrant) {
+        state.lastGrantId = artGrant.grant_id;
+        state.lastTargetKey = artGrant.target.key;
         document.getElementById('bobReqStatus').innerHTML =
-          `Approved! Effective grant: <span class="mono">${escapeHtml(poll.grant_id)}</span> (limit=${poll.effective_grant.limit}, key=<span class="mono">${escapeHtml(state.lastTargetKey)}</span>)`;
+          `Approved! Effective grant: <span class="mono">${escapeHtml(artGrant.grant_id)}</span> (limit=${artGrant.limit_calls}, key=<span class="mono">${escapeHtml(state.lastTargetKey)}</span>)`;
         document.getElementById('fetchBtn').disabled = false;
         document.getElementById('fetchBadge').textContent = 'Grant Ready';
         document.getElementById('fetchBadge').className = 'badge active';
-        document.getElementById('activeGrantChip').textContent = `grant=${poll.grant_id.slice(0, 12)}…`;
+        document.getElementById('activeGrantChip').textContent = `grant=${artGrant.grant_id.slice(0, 12)}…`;
         document.getElementById('atkOtherKey').disabled = false;
         document.getElementById('atkPostRevoke').disabled = false;
-      } else if (poll.status === 'denied') {
-        document.getElementById('bobReqStatus').textContent = 'Alice denied this request (5-minute target cooldown active).';
+      } else if (st === 'TASK_STATE_REJECTED') {
+        document.getElementById('bobReqStatus').textContent = 'Alice denied this request (5-minute denial cooldown active).';
         document.getElementById('fetchBtn').disabled = true;
-      } else if (poll.status === 'pending') {
-        document.getElementById('bobReqStatus').textContent = 'Task paused — waiting for Alice to approve or deny in her Signet wallet…';
+      } else if (st === 'TASK_STATE_AUTH_REQUIRED') {
+        document.getElementById('bobReqStatus').textContent = 'Task paused (TASK_STATE_AUTH_REQUIRED) — waiting for Alice to approve or deny…';
       }
     }
   }
@@ -792,6 +798,7 @@ document.getElementById('fetchBtn').onclick = async () => {
   if (res.ok) {
     state.lastUrl = res.body.url;
     state.lastJws = res.body.jws;
+    state.lastRawBody = res.body.raw_body;
     box.style.display = 'block';
     box.textContent = `Presigned S3 URL (TTL ${res.body.ttl_seconds}s):\n${res.body.url}`;
     out.style.display = 'block';
@@ -835,7 +842,7 @@ document.getElementById('atkTamperUrl').onclick = async () => {
 document.getElementById('atkReplay').onclick = async () => {
   const res = await jsonFetch('/demo/bob/replay', {
     method: 'POST',
-    body: JSON.stringify({ jws: state.lastJws, bucket: 'alice-vault', key: state.lastTargetKey }),
+    body: JSON.stringify({ jws: state.lastJws, raw_body: state.lastRawBody }),
   });
   showAttackResult(!res.ok, `HTTP ${res.status} — Signet rejected replayed jti (already consumed atomically in SQLite)`);
   await refreshState();
@@ -853,16 +860,16 @@ document.getElementById('atkPostRevoke').onclick = async () => {
 window.approveReq = async (id) => {
   const limEl = document.getElementById(`lim_${id}`);
   const limit = limEl ? parseInt(limEl.value, 10) : 1;
-  const res = await jsonFetch(`/demo/alice/access-requests/${encodeURIComponent(id)}/approve`, {
+  const res = await jsonFetch(`/demo/alice/tasks/${encodeURIComponent(id)}/approve`, {
     method: 'POST',
-    body: JSON.stringify({ credential: 'alice-s3', limit, expires_in: 300 }),
+    body: JSON.stringify({ credential_handle: 'alice-s3', limit_calls: limit, expires_in: 300 }),
   });
   if (!res.ok) alert('Approve failed: ' + JSON.stringify(res.body));
   await refreshState();
 };
 
 window.denyReq = async (id) => {
-  await jsonFetch(`/demo/alice/access-requests/${encodeURIComponent(id)}/deny`, {
+  await jsonFetch(`/demo/alice/tasks/${encodeURIComponent(id)}/deny`, {
     method: 'POST',
     body: '{}',
   });
@@ -877,8 +884,8 @@ window.revokeGrant = async (id) => {
   await refreshState();
 };
 
-window.revokeHost = async (id) => {
-  await jsonFetch(`/demo/alice/hosts/${encodeURIComponent(id)}/revoke`, {
+window.disconnectAgent = async (did) => {
+  await jsonFetch(`/demo/alice/agents/${encodeURIComponent(did)}/disconnect`, {
     method: 'POST',
     body: '{}',
   });
@@ -893,6 +900,7 @@ document.getElementById('resetBtn').onclick = async () => {
   state.lastTargetKey = null;
   state.lastUrl = null;
   state.lastJws = null;
+  state.lastRawBody = null;
   document.getElementById('fileContent').style.display = 'none';
   document.getElementById('presignedBox').style.display = 'none';
   document.getElementById('attackResult').className = 'attack-result mono';
@@ -913,7 +921,7 @@ function connectSse() {
   const badge = document.getElementById('sseBadge');
   sse.onopen = () => { badge.textContent = 'SSE Live'; badge.className = 'badge active'; };
   sse.onerror = () => { badge.textContent = 'Reconnecting…'; badge.className = 'badge pending'; };
-  for (const evt of ['access_request_created', 'access_request_decided', 'approval_requested', 'attempt_updated']) {
+  for (const evt of ['auth_required', 'task_updated']) {
     sse.addEventListener(evt, () => { refreshState(); });
   }
   state.sse = sse;

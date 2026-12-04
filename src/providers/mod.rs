@@ -1,23 +1,23 @@
-//! Self-contained provider adapters (`ProviderAdapter` + `ProviderRegistry`) and the shared
-//! hardened Mode A `EgressClient`.
+//! Self-contained capability adapters (`CapabilityAdapter` + `CapabilityRegistry`) and the
+//! shared hardened `EgressClient` (ADR-0007).
 //!
-//! Adding a provider requires only implementing `ProviderAdapter` and registering it in
-//! `ProviderRegistry::default_registry()`—without modifying `CustodyBackend`, `PolicyStore`,
-//! MCP transport, or Owner Control API handlers.
+//! Adding a capability requires only implementing `CapabilityAdapter` and registering it in
+//! `CapabilityRegistry::default_registry()`—without modifying `CustodyBackend`, `PolicyStore`,
+//! A2A transport, or Owner Control API handlers.
 
 pub mod github;
 pub mod s3;
 pub mod stripe;
 
 pub use github::{COMMENT, Comment};
-pub use s3::{GET, Object};
+pub use s3::{PRESIGN_GET, S3Object};
 pub use stripe::{STRIPE_REFUND, StripeRefund};
 
 use crate::custody::CustodyBackend;
 use anyhow::{Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     sync::{Arc, OnceLock},
@@ -35,40 +35,53 @@ impl std::fmt::Display for ProviderStatus {
 }
 impl std::error::Error for ProviderStatus {}
 
+/// Universal enforcement boundary declaring where approved grant limits are enforced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecutionKind {
-    ModeAEgress,
-    ModeBCapability,
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EnforcementBoundary {
+    /// Signet executes the bounded upstream call itself; secrets never leave the wallet.
+    WalletExecuted,
+    /// Signet issues a short-lived cryptographic artifact (signed URL, scoped token,
+    /// verifiable presentation, or payment mandate) enforced by the downstream target/verifier.
+    /// Issued artifacts remain active until `max_ttl_secs` expires and cannot be revoked mid-TTL.
+    TargetEnforced { max_ttl_secs: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AdapterMeta {
+    pub boundary: EnforcementBoundary,
+    pub supports_idempotency_key: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_field: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct OperationSpec {
     pub operation: String,
     pub provider: String,
-    pub mode: ExecutionKind,
+    pub meta: AdapterMeta,
     pub description: String,
-    pub args_schema: Value,
+    pub input_schema: Value,
     pub grant_target_schema: Value,
+    pub output_schema: Value,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct PolicyDecision {
     pub dynamic_step_up: bool,
-    pub idempotency_key: Option<String>,
-    pub resource_key: Option<String>,
-    pub amount_minor: Option<i64>,
-    pub max_resource_minor: Option<i64>,
+    /// Optional cumulative budget amount consumed by this call (in the adapter's `budget_field` units).
+    pub budget_amount: i64,
 }
 
 #[derive(Debug, Clone)]
 pub struct DispatchResult {
     pub payload: Value,
     pub provider_status: Option<u16>,
+    pub artifact_expires_at: Option<i64>,
 }
 
-/// Shared, hardened Mode A HTTP egress client:
-/// - `.no_proxy()` prevents credential exfiltration via `HTTPS_PROXY` / `ALL_PROXY` (M1)
+/// Shared, hardened HTTP egress client for `WalletExecuted` adapters:
+/// - `.no_proxy()` prevents credential exfiltration via `HTTPS_PROXY` / `ALL_PROXY`
 /// - `.https_only(true)` by default (loopback HTTP override available strictly for isolated unit tests)
 /// - `.redirect(Policy::none())` prevents cross-origin auth-header forwarding
 /// - `guarded_dns_resolver()` blocks loopback/private/link-local/metadata IP resolution on public runs
@@ -100,7 +113,7 @@ impl EgressClient {
         })
     }
 
-    /// Test-only constructor binding Mode A egress to a local loopback mock server while keeping
+    /// Test-only constructor binding egress to a local loopback mock server while keeping
     /// `.no_proxy()`, `redirect(Policy::none())`, and path/query confinement active.
     pub fn loopback_for_test(origin: &str) -> Result<Self> {
         let parsed = Url::parse(origin)?;
@@ -138,25 +151,21 @@ impl EgressClient {
     }
 }
 
-/// Kept as a public helper for compatibility with existing request-binding unit tests.
-pub fn github_client() -> Result<reqwest::Client> {
-    Ok(EgressClient::hardened()?.client)
-}
-
 #[async_trait]
-pub trait ProviderAdapter: Send + Sync {
+pub trait CapabilityAdapter: Send + Sync {
     fn operation(&self) -> &'static str;
     fn provider_kind(&self) -> &'static str;
-    fn mode(&self) -> ExecutionKind;
+    fn meta(&self) -> AdapterMeta;
     fn description(&self) -> &'static str;
-    fn args_schema(&self) -> Value;
+    fn input_schema(&self) -> Value;
     fn grant_target_schema(&self) -> Value;
+    fn output_schema(&self) -> Value;
 
     fn validate_args(&self, args: &Value) -> Result<()>;
     fn validate_grant_target(&self, target: &Value) -> Result<()>;
 
-    /// Check whether validated call `args` satisfy `grant_target`, returning dynamic step-up,
-    /// optional caller idempotency key, and optional cumulative resource/amount accounting bounds.
+    /// Check whether validated call `args` satisfy `grant_target`, returning dynamic step-up
+    /// and any cumulative budget amount to reserve atomically before dispatch.
     fn evaluate_grant(&self, grant_target: &Value, args: &Value) -> Result<PolicyDecision>;
 
     fn summarize_args(&self, args: &Value) -> Result<Value>;
@@ -167,7 +176,7 @@ pub trait ProviderAdapter: Send + Sync {
         custody: &dyn CustodyBackend,
         egress: &EgressClient,
         handle: &str,
-        attempt_id: &str,
+        idempotency_key: Option<&str>,
         grant_target: &Value,
         args: &Value,
         remaining_seconds: u64,
@@ -175,23 +184,23 @@ pub trait ProviderAdapter: Send + Sync {
 }
 
 #[derive(Clone)]
-pub struct ProviderRegistry {
-    adapters: Arc<BTreeMap<String, Arc<dyn ProviderAdapter>>>,
+pub struct CapabilityRegistry {
+    adapters: Arc<BTreeMap<String, Arc<dyn CapabilityAdapter>>>,
 }
 
-impl Default for ProviderRegistry {
+impl Default for CapabilityRegistry {
     fn default() -> Self {
         Self::default_registry()
     }
 }
 
-impl ProviderRegistry {
+impl CapabilityRegistry {
     pub fn default_registry() -> Self {
-        let mut map: BTreeMap<String, Arc<dyn ProviderAdapter>> = BTreeMap::new();
+        let mut map: BTreeMap<String, Arc<dyn CapabilityAdapter>> = BTreeMap::new();
         for adapter in [
-            Arc::new(stripe::StripeRefundAdapter) as Arc<dyn ProviderAdapter>,
-            Arc::new(github::GithubCommentAdapter) as Arc<dyn ProviderAdapter>,
-            Arc::new(s3::S3GetObjectAdapter) as Arc<dyn ProviderAdapter>,
+            Arc::new(stripe::StripeRefundAdapter) as Arc<dyn CapabilityAdapter>,
+            Arc::new(github::GithubCommentAdapter) as Arc<dyn CapabilityAdapter>,
+            Arc::new(s3::S3PresignGetAdapter) as Arc<dyn CapabilityAdapter>,
         ] {
             map.insert(adapter.operation().to_owned(), adapter);
         }
@@ -200,11 +209,25 @@ impl ProviderRegistry {
         }
     }
 
-    pub fn get(&self, op: &str) -> Result<Arc<dyn ProviderAdapter>> {
+    pub fn get(&self, operation: &str) -> Result<&Arc<dyn CapabilityAdapter>> {
         self.adapters
-            .get(op)
-            .cloned()
-            .ok_or_else(|| anyhow!("unknown operation"))
+            .get(operation)
+            .ok_or_else(|| anyhow!("unsupported operation: {operation}"))
+    }
+
+    pub fn specs(&self) -> Vec<OperationSpec> {
+        self.adapters
+            .values()
+            .map(|a| OperationSpec {
+                operation: a.operation().to_owned(),
+                provider: a.provider_kind().to_owned(),
+                meta: a.meta(),
+                description: a.description().to_owned(),
+                input_schema: a.input_schema(),
+                grant_target_schema: a.grant_target_schema(),
+                output_schema: a.output_schema(),
+            })
+            .collect()
     }
 
     pub fn operations_for_provider(&self, provider: &str) -> Vec<String> {
@@ -215,46 +238,37 @@ impl ProviderRegistry {
             .collect()
     }
 
-    pub fn specs(&self) -> Vec<OperationSpec> {
-        self.adapters
-            .values()
-            .map(|a| OperationSpec {
-                operation: a.operation().to_owned(),
-                provider: a.provider_kind().to_owned(),
-                mode: a.mode(),
-                description: a.description().to_owned(),
-                args_schema: a.args_schema(),
-                grant_target_schema: a.grant_target_schema(),
-            })
-            .collect()
+    pub fn is_valid_operation(&self, op: &str) -> bool {
+        self.adapters.contains_key(op)
+    }
+
+    pub fn validate_args(&self, op: &str, args: &Value) -> Result<()> {
+        self.get(op)?.validate_args(args)
+    }
+
+    pub fn validate_grant_target(&self, op: &str, target: &Value) -> Result<()> {
+        self.get(op)?.validate_grant_target(target)
+    }
+
+    pub fn evaluate_grant(
+        &self,
+        op: &str,
+        grant_target: &Value,
+        args: &Value,
+    ) -> Result<PolicyDecision> {
+        self.get(op)?.evaluate_grant(grant_target, args)
     }
 }
 
-/// Typed convenience enum retained for CLI argument validation and existing unit tests.
-pub enum Operation {
-    StripeRefund(StripeRefund),
-    Comment(Comment),
-    Get(Object),
-}
-
-impl Operation {
-    pub fn parse(op: &str, args: Value) -> Result<Self> {
-        match op {
-            STRIPE_REFUND => Ok(Self::StripeRefund(StripeRefund::parse(args)?)),
-            COMMENT => Ok(Self::Comment(Comment::parse(args)?)),
-            GET => Ok(Self::Get(Object::parse(args)?)),
-            _ => bail!("unknown operation"),
-        }
+/// Helper verifying that `provider` matches an adapter when creating grants.
+pub fn validate_provider_operation(
+    registry: &CapabilityRegistry,
+    provider: &str,
+    op: &str,
+) -> Result<()> {
+    let adapter = registry.get(op)?;
+    if adapter.provider_kind() != provider {
+        bail!("credential provider mismatch for operation");
     }
-
-    pub fn target(&self) -> Value {
-        match self {
-            Self::StripeRefund(r) => json!({
-                "currency": r.currency,
-                "max_amount_cents": r.amount_cents,
-            }),
-            Self::Comment(c) => json!({"owner": c.owner, "repo": c.repo, "issue": c.issue}),
-            Self::Get(o) => json!({"bucket": o.bucket, "key": o.key}),
-        }
-    }
+    Ok(())
 }

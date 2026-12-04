@@ -1,78 +1,89 @@
-CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- Signet v3 5-table SQLite schema (`settings`, `agents`, `grants`, `tasks`, `nonces`)
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS agents (
-  did TEXT PRIMARY KEY,
-  history TEXT NOT NULL,
-  refreshed INTEGER NOT NULL,
-  version_id TEXT NOT NULL DEFAULT '',
-  auth_keys TEXT NOT NULL DEFAULT '{}',
-  deactivated INTEGER NOT NULL DEFAULT 0,
-  pre_rotation INTEGER NOT NULL DEFAULT 0,
-  portable INTEGER NOT NULL DEFAULT 0
+    did TEXT PRIMARY KEY,
+    scid TEXT NOT NULL,
+    domain TEXT,
+    history TEXT NOT NULL,
+    projection_json TEXT NOT NULL,
+    pre_rotation INTEGER NOT NULL DEFAULT 0,
+    portable INTEGER NOT NULL DEFAULT 0,
+    deactivated INTEGER NOT NULL DEFAULT 0,
+    refreshed INTEGER NOT NULL DEFAULT 0,
+    connected INTEGER NOT NULL DEFAULT 0,
+    app_origin TEXT,
+    account_label TEXT,
+    denial_count INTEGER NOT NULL DEFAULT 0,
+    cooldown_until INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS challenges (nonce TEXT PRIMARY KEY, did TEXT NOT NULL, expires INTEGER NOT NULL);
+
 CREATE TABLE IF NOT EXISTS grants (
-  id TEXT PRIMARY KEY,
-  agent TEXT NOT NULL REFERENCES agents(did),
-  credential TEXT NOT NULL,
-  op TEXT NOT NULL,
-  target TEXT NOT NULL,
-  expires INTEGER NOT NULL,
-  step INTEGER NOT NULL,
-  approval_ttl INTEGER NOT NULL DEFAULT 300,
-  allowance INTEGER NOT NULL CHECK(allowance>=0),
-  daily_limit INTEGER,
-  revoked INTEGER NOT NULL DEFAULT 0,
-  version INTEGER NOT NULL DEFAULT 1
+    id TEXT PRIMARY KEY,
+    wallet_scid TEXT NOT NULL,
+    agent_did TEXT NOT NULL,
+    pinned_kid TEXT,
+    credential_handle TEXT NOT NULL,
+    op TEXT NOT NULL,
+    target_json TEXT NOT NULL,
+    limit_calls INTEGER NOT NULL,
+    used_calls INTEGER NOT NULL DEFAULT 0,
+    budget_max INTEGER,
+    budget_spent INTEGER NOT NULL DEFAULT 0,
+    step_up INTEGER NOT NULL DEFAULT 0,
+    approval_ttl INTEGER NOT NULL DEFAULT 300,
+    expires_at INTEGER NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS attempts (
-  id TEXT PRIMARY KEY,
-  agent TEXT NOT NULL,
-  jti TEXT NOT NULL,
-  grant_id TEXT NOT NULL REFERENCES grants(id),
-  version INTEGER NOT NULL,
-  expires INTEGER NOT NULL,
-  state TEXT NOT NULL,
-  pending_args TEXT,
-  result_json TEXT,
-  idempotency_key TEXT,
-  resource_key TEXT,
-  amount_minor INTEGER,
-  created_day INTEGER NOT NULL DEFAULT 0,
-  UNIQUE(agent,jti),
-  UNIQUE(grant_id,idempotency_key)
+
+CREATE INDEX IF NOT EXISTS idx_grants_scid_agent_op
+    ON grants (wallet_scid, agent_did, op, revoked);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    context_id TEXT NOT NULL,
+    iss TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    canonical_request_digest TEXT NOT NULL,
+    wallet_scid TEXT NOT NULL,
+    state TEXT NOT NULL,
+    action TEXT NOT NULL,
+    op TEXT,
+    payload_json TEXT NOT NULL,
+    jit_grant_json TEXT,
+    grant_id TEXT,
+    credential_handle TEXT,
+    budget_reserved INTEGER NOT NULL DEFAULT 0,
+    artifact_json TEXT,
+    artifact_expires_at INTEGER,
+    error TEXT,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (iss, request_id)
 );
-CREATE TABLE IF NOT EXISTS attempt_evidence (
-  attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
-  identity_version TEXT NOT NULL,
-  decided_at INTEGER NOT NULL,
-  approved_at INTEGER,
-  provider_status INTEGER
+
+CREATE INDEX IF NOT EXISTS idx_tasks_state_expires
+    ON tasks (state, expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_iss_state
+    ON tasks (iss, state);
+
+CREATE TABLE IF NOT EXISTS nonces (
+    iss TEXT NOT NULL,
+    jti TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (iss, jti)
 );
-CREATE TABLE IF NOT EXISTS hosts (
-  id TEXT PRIMARY KEY,
-  label TEXT NOT NULL,
-  token_hash TEXT NOT NULL UNIQUE,
-  created_at INTEGER NOT NULL,
-  revoked INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS access_requests (
-  id TEXT PRIMARY KEY,
-  host_id TEXT NOT NULL REFERENCES hosts(id),
-  client_request_id TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
-  agent TEXT NOT NULL REFERENCES agents(did),
-  op TEXT NOT NULL,
-  requested_target TEXT NOT NULL,
-  target_hash TEXT NOT NULL,
-  requested_limit INTEGER NOT NULL,
-  requested_daily_limit INTEGER,
-  requested_expires_in INTEGER NOT NULL,
-  requested_step_up INTEGER,
-  status TEXT NOT NULL,
-  grant_id TEXT REFERENCES grants(id),
-  effective_grant TEXT,
-  created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL,
-  decided_at INTEGER,
-  UNIQUE(host_id, client_request_id)
-);
+
+CREATE INDEX IF NOT EXISTS idx_nonces_expires
+    ON nonces (expires_at);
