@@ -7,7 +7,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from governed import EXTENSION, governed_wallet_task, wallet_result
 from jobs import Jobs
-from protocol import ReviewFailed, analyze
+from protocol import RemoteError, ReviewFailed, analyze
 
 
 class GovernedReview(unittest.TestCase):
@@ -70,6 +70,12 @@ class GovernedReview(unittest.TestCase):
         parent["artifacts"][0]["parts"].insert(0, {"text": "Here is a second result:"})
         with self.assertRaises(ReviewFailed):
             wallet_result(parent)
+
+    def test_accepts_a_wrapped_peer_refusal(self):
+        parent = {"artifacts": [{"parts": [{"text": '{"task":{"error":"access_denied"}}'}]}]}
+        with self.assertRaises(RemoteError) as denied:
+            wallet_result(parent)
+        self.assertEqual((denied.exception.code, denied.exception.reason), (403, "access_denied"))
 
     @patch("protocol.call", return_value={"message": {"parts": [{"text": "Receivables"}]}})
     def test_analysis_delivery_id_is_stable_and_fits_the_staging_contract(self, rpc):
