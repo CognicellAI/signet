@@ -1,83 +1,58 @@
 ---
-title: "PRD Distillate for Signet"
+title: "PRD Distillate for Signet (v3)"
 type: llm-distillate
 source: "prfaq-signet.md"
 created: "2026-12-02"
+updated: "2026-12-04"
 ---
 
-# Signet · PRD Distillate
+# Signet · PRD Distillate (v3 · A2A 1.0 Wallet Agent)
 
 ## Verdict and Readiness
 
-- **Readiness verdict:** `needs-heat` *(headless core + Stripe mock flow implemented; live Stripe Test Mode + first Alice–Bob trial remain before `forged`)*.
-- **Headline hook:** *"Let an outside AI agent refund up to $50 on Stripe—never $5,000—without ever handing it your Stripe API key."*
-- **Most important unresolved decision:** Whether **one outside owner (Alice)** and **one external agent operator (Bob)** will complete a real compound workflow where manual execution breaks down (e.g., autonomous bounded S3 receipt read + bounded/step-up Stripe refund)—and whether Alice chooses Signet again unprompted over her existing workflow.
+- **Readiness verdict:** `needs-heat` *(v3 A2A 1.0 core + AGS zero-coupling integration implemented and tested; FinBrief two-customer demo + live Stripe Test Mode + first independent Alice–Bob trial remain before `forged`)*.
+- **One-line technical definition:** *"Signet is an owner-controlled Wallet Agent: a portable, hardware-ready `did:webvh` credential vault fused with a bounded API execution proxy that external agents negotiate with over A2A 1.0."*
+- **Headline hook:** *"Let outside AI agents run bounded actions across your accounts and data—with hard limits, one-tap approval, and instant revocation—without ever handing over your keys."*
+- **Most important unresolved decision:** Whether **one outside owner (Alice)** and **one external agent operator (Bob)** complete a recurring or compound workflow (e.g., FinBrief scheduled weekly close review or S3 receipt + bounded Stripe refund) and Alice chooses Signet again unprompted over manual workarounds.
 
 ## Target Concept, Niche, and Positioning
 
-- **Concept type (confirmed):** Apache-2.0 open-source single-binary portable credential wallet (`signet-core`, Rust + SQLite + local encrypted custody) and open `did:webvh` delegated-use contract. **Hosted Signet Cloud SaaS is explicitly deferred to long-term**, gated strictly on organic B2B team pull after open-source adoption is proven.
-- **Flagship Mode A showcase (updated from GitHub to Stripe):** **Alice owns the Stripe and S3 accounts; Bob operates an external support/dispute agent.** Alice grants Bob’s confirmed `did:webvh` agent bounded autonomous S3 receipt reads (`auto`, Mode B) and Stripe refunds (`stripe.refund.create.v1`, Mode A) capped at **$50 USD**, **max 3/day**, with **`auto` up to $25** and **one-tap `step_up` above $25**, plus Stripe’s native `Idempotency-Key` bound to Signet’s attempt ID.
-  - *Why Stripe beats GitHub as flagship:* Stripe restricted keys (`Refunds: Write`) cannot enforce dollar limits, daily caps, or approval thresholds; prompt-injection financial risk is viscerally obvious across industries (finance, e-commerce, support, SaaS); and free **Stripe Test Mode** enables safe live verification with zero OAuth app review overhead.
-- **Cross-industry expansion wedge (post-Milestone 1):** Finance/billing (Stripe, QuickBooks), scoped outbound email (Resend/Postmark domain allowlists), cloud/SecOps (Cloudflare DNS/WAF), e-commerce (Shopify bounded discounts/returns), regulated data rooms (S3/FHIR), and local hardware/IoT BYOW.
-- **Precise DID value proposition (confirmed):** A DID alone does not prove Bob owns the agent initially or that Bob’s runtime is behaving safely. Once Alice confirms through a trusted channel that an enrolled agent belongs to Bob, `did:webvh` lets her wallet cryptographically verify that the exact enrolled agent signed every subsequent request across key rotations—without a shared corporate IdP or post-pairing DNS trust.
-- **Precise revocation semantics (confirmed):** Revoking a grant stops the wallet from authorizing the next call (including any action still waiting for approval). Already-settled Stripe refunds remain settled on Stripe, and already-issued S3 presigned URLs remain usable until their short TTL expires.
-- **Competitive positioning (verified against 2026 landscape):** Auth0 for AI Agents (Token Vault, GA Nov 2025, MCP May 2026), Arcade, Composio, and Descope are **agent-vendor-owned** cloud vaults; Okta Cross App Access (XAA) / MCP Enterprise-Managed Authorization (EMA, Nov 2025) is **single-enterprise-IdP-owned**. Signet owns the **open-source, self-hosted, user-owned custody** niche across organizational boundaries.
-- **Explicit non-goals for Milestones 1–2:** No multi-tenant hosted SaaS billing, no consumer travel/shopping wallet marketing, no competing with Okta XAA/Arcade for internal enterprise SSO, and no large multi-provider SaaS catalog before Milestone 1 proves repeat use.
+- **Concept type:** Apache-2.0 open-source single-binary deterministic Wallet Agent (`signet-core`, `8.7 MB` stripped Rust binary, SQLite + local `age` custody, zero LLM in trust path, zero `rmcp`) speaking strict **A2A `v1.0.0` JSON-RPC** and **`did:webvh`**. Hosted Signet Cloud SaaS remains explicitly deferred to long-term.
+- **Category shift (not Composio-shaped):** Auth0 Token Vault, Arcade, and Composio are *agent-vendor-owned* MCP/tool hubs; Okta Cross App Access (XAA) is *single-enterprise-IdP-owned*. Signet is an **owner-controlled, cross-org A2A 1.0 Wallet Agent**—enabling 1 external agent to serve 10,000 independent customer wallets without mounting per-customer MCP servers or centralizing customer secrets.
+- **Flagship showcases:**
+  1. **FinBrief recurring weekly close review (`s3.presign.get.v1`, `TargetEnforced`):** Alice connects her wallet to FinBrief via browser-mediated Connect, approves 4 weekly downloads over 30 days, signs out while Bob’s KennelAMS + AGS agent runs scheduled reviews, and cuts off Alice’s next run with one click while Carol’s authorized run keeps succeeding.
+  2. **Stripe bounded refunds (`stripe.refund.create.v1`, `WalletExecuted`):** Per-call `$50` cap, cumulative `budget_max`, `auto <= $25`, `TASK_STATE_AUTH_REQUIRED` step-up above `$25`, pre-flight charge currency/refund verification, deterministic `Idempotency-Key` from `SHA-256(wallet_scid || iss || request_id)`, and PII-stripped output allowlist.
+- **Zero host coupling:** **KennelAMS requires 0 changes** (App-Orchestrated Outbound today; future direct mid-run Agentgateway outbound A2A captured in `docs/experimental/kennelams-direct-outbound-a2a.md`). **AGS requires 0 Signet-specific code**—only generic `purpose: "request-integrity"` (`ags-request-proof+jwt`) and policy-scoped `did:webvh:*` grants.
 
-## Key Decisions and Rejected Alternatives
+## Key Architecture Decisions (ADR-0007 · `v3-a2a`)
 
-- **Accepted — Stripe bounded refunds (`stripe.refund.create.v1`) as flagship Mode A integration:** Replaces GitHub issue comments as the primary showcase (existing offline-tested GitHub adapter remains as a secondary dev example).
-- **Accepted — Open-Source First:** Focus initial milestones strictly on the open-source single binary, wire contract, and real cross-org adoption; defer Signet Cloud SaaS to long-term.
-- **Accepted — Compound Alice+Bob story over single-shot manual approval:** Single manually approved text actions lose to copy-paste/dashboard clicks; compound (`auto` S3 read + `auto <= $25` / `step_up <= $50` Stripe refund) demonstrates clear ergonomic and security wins.
-- **Accepted — Option A launch scope:** Target `did:webvh`-enabled external agents explicitly (KennelAMS shared-dev integration, standalone Signet signers, plus a 10-minute open-source MCP signing wrapper) rather than over-claiming compatibility with "any outside agent."
-- **Accepted — Hybrid Mode A + Mode B under one contract:** Mode A (secret-injecting egress proxy inside the wallet boundary) handles coarse API-key and OAuth2 SaaS APIs; Mode B (bounded capability minting) handles S3 presigning and future holder-bound VC presentations.
-- **Accepted — `did:webvh` specifically:** Avoids generic DID fragmentation and ledger infrastructure while delivering SCID genesis binding, DNS/CA-hijack resistance, verifiable key rotation, and `portable: true` host migration.
+- **Strict A2A `v1.0.0` JSON-RPC primary surface (`src/a2a.rs`):** `/.well-known/did.json`, `/.well-known/did.jsonl`, DID-signed `/.well-known/agent-card.json` (`supportedInterfaces`, `capabilities.extensions`, `httpAuthSecurityScheme`, `securityRequirements`, `typ: "JOSE"`, configurable `agent_card_visibility: "minimal" | "full"`), and `POST /a2a` (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask` SSE).
+- **MCP deferred out of v3 core:** Removed `src/mcp.rs` and `rmcp`; Layer 2 (`WalletService`) stays transport-agnostic so a local `signet-mcp-bridge` stdio CLI can be added later without changing `signet-core`.
+- **One Signet-agnostic proof contract (`Authorization: SignetProof <jws>`):** Accepts `request-proof+jwt` and `ags-request-proof+jwt` (`EdDSA` + `ES256`, `purpose: "request-integrity"`, `content_sha256` over exact raw HTTP request body bytes), binding all A2A 1.0 methods identically while staying immune to reverse-proxy/tunnel header rewriting.
+- **Browser-mediated, account-bound Connect:** Initiated from Alice’s authenticated browser session in Bob’s app, confirmed inside Alice’s authenticated Owner UI (`/api/v1/connect/inspect` → `/api/v1/connect/confirm`) showing verified `app_origin`, `agent_did`, and `account_label`; unconnected `/a2a` callers fail `403` with zero queue spam.
+- **Unified `TaskEngine` + 5-table SQLite (`settings`, `agents`, `grants`, `tasks`, `nonces`):** Replaces v2’s dual `attempts` + `access_requests` lifecycles and 30-method store with a 14-method `PolicyStore`, `UNIQUE(iss, request_id)` business idempotency, reserve-before-dispatch quota + cumulative `budget_max`, and expired `TargetEnforced` artifact redaction (`expired: true`, URL omitted).
+- **Universal `CapabilityAdapter` (retiring Mode A / Mode B):** Single trait declaring `EnforcementBoundary::WalletExecuted` vs. `EnforcementBoundary::TargetEnforced { max_ttl_secs }`, `supports_idempotency_key`, optional `budget_field`, strict input JSON Schemas, and strict output allowlist projection.
+- **Two-case `did:webvh` portability:** `portable: true` + `nextKeyHashes` pre-rotation, grants bound to immutable `wallet_scid`, supporting both **Case 5A** (Service Host Move, same DID) and **Case 5B** (Portable Domain Rename, new DID, same SCID, dead-host continuity verification, old-DID `aud` rejection).
 
-## Scope, Milestones, and Candidate Requirements Signals
+## Verified Evidence & Next Milestones
 
-### Already verified in codebase (exact boundaries)
-- Headless, API-driven single-binary Rust wallet (`signet-core`, [ADR-0005](../decisions/0005-api-driven-headless-architecture.md); ~9.9 MB stripped macOS arm64 release binary vs. earlier 33.6 MB Linux arm64 artifact before dropping `aws-sdk-s3` and `askama`) with `PolicyStore` (SQLite), pure-crypto `CustodyBackend` (`age` vault with `Zeroizing<String>` secrets), and `ProviderAdapter`/`ProviderRegistry` + hardened `EgressClient` (`.no_proxy()`, `https_only`, `redirect(none)`, `guarded_dns_resolver`).
-- Direct Ed25519 (`verify_strict`) and P-256 (`ES256`) Compact JWS verification, `did:webvh` `preRotation` (`nextKeyHashes`) generation, host-neutral `signet-enroll+jwt` (plus legacy `ags-` alias), cached verified DID projections, singleflight `did.jsonl` refresh with failure backoff, monotonic re-enrollment continuity, and independent Python verification (`scripts/verify-wire.py`).
-- **Mode A Stripe (`stripe.refund.create.v1`) implemented and verified locally against a mock Stripe server (`tests/wallet.rs`):** Pre-flight `GET /v1/charges/{charge}` currency and `amount_refunded` verification before mutation, cumulative per-charge $50 cap, UTC `daily_limit` + lifetime `limit`, `step_up_above_cents` hybrid `202 pending` + SSE/webhook + delayed-approval DID refresh, deterministic `(iss, jti)` `attempt_id` + `idempotency_key` lost-response recovery, and non-blocking revocation during slow provider HTTP. **Live Stripe Test Mode (`scripts/accept-stripe.py`) remains open.**
-- **Live Mode B S3 GET previously verified (`docs/operations/acceptance.md`):** Standalone P-256 CLI + disposable MinIO, and **shared-dev** KennelAMS + Cognition + Agentgateway 1.4.0 + AGS managed signing + disposable MinIO, including post-revocation denial. Synchronous S3 delivery scrubs bearer URLs from SQLite (`tests/wallet.rs`).
-- **Mode A GitHub verified offline:** Request construction verified against origin, method, path, header, and body.
-- **Portability & isolation:** Disconnecting an account handle atomically revokes its grants; `runtime::open_with_config` enforces single-instance locking and `handed-off` source fencing for embedded callers as well as CLI; legacy vaults with invalid credentials still open for repair/export; 10-minute external MCP signing wrapper (`scripts/mcp-signing-proxy.py`) verified locally.
-- **OpenVTC status:** Uses `didwebvh-rs` library inside Signet; **no OpenVTC VTA or OpenVTC agent run is recorded yet** (Gate 3).
+### Already verified (`v3-a2a` `56b4917` + AGS `feat/request-integrity-proof` `d5c52ee`)
+- `signet-core` (`8.7 MB` release binary, `0` clippy warnings): 10/10 Rust integration tests passing (`tests/wallet.rs`), including `a2a` CLI (`v0.3.1`) interop, `SubscribeToTask` / `SendStreamingMessage` SSE, Stripe idempotency + cumulative budget + PII projection, S3 expired-artifact redaction, Case 5A + Case 5B portability, simultaneous Alice/Mallory Connect CSRF test, and concurrent Alice/Carol isolation.
+- `scripts/verify-wire.py`: Independent Python verification of Ed25519, P-256, and AGS `request-proof+jwt` fixtures.
+- `AgentGovernanceSystem` (`d5c52ee`): 178/178 tests passing, clean `rustfmt`/`clippy`, plus live cross-process AGS HTTP API (`did:webvh:*` + `request-integrity`) ↔ Signet v3 A2A `1.0` end-to-end verification.
 
-### Milestone 1 · Remaining Live Validation (1–2 weeks, candidate PRD P0)
-- Run `scripts/accept-stripe.py` against live **Stripe Test Mode** (`sk_test_...`) and record observed evidence.
-- **Milestone 1 exit gate:** One outside owner (**Alice**) + one external operator (**Bob**) complete a real compound workflow (S3 + Stripe bounded refund), answering what Alice would otherwise have done, whether Signet saved real work, and whether Alice chooses Signet again unprompted.
+[FinBrief](../../examples/finbrief/README.md) passed the two-customer dev run with real AGS and KennelAMS. [Live acceptance](../operations/acceptance.md)
 
-### Milestone 2 · Public Open-Source v0.1 Launch (+2–3 engineering weeks after Milestone 1 passes, candidate PRD P1)
-- Incorporate UX and onboarding fixes surfaced during Milestone 1.
-- Validate 3–5 total cross-org workflows (KennelAMS + outside owners/builders).
-- Publish polished public docs, the $50 vs. $5,000 Stripe+S3 prompt-injection demo, and reproducible CI.
+### Milestone 1 · Remaining Live Validation (1–3 weeks, P0)
 
-### Post-v0.1 Follow-ups (Gate 3–4, candidate PRD P2)
-- Broader cross-industry adapter catalog (Resend domain-scoped email, Cloudflare DNS/WAF, Shopify bounded discounts/returns, Slack, Linear/OAuth2 refresh) once repeat cross-org usage is confirmed.
-- OpenVTC VTA pluggable `CustodyBackend` (VC presentations + hosted/enterprise custody) and optional upstream OAuth/HTTP-execute drivers.
-- Secret-blind community WASM adapter sandbox (`Wasmtime`/`Extism`) with declared egress host allowlists.
-- Hardware BYOW profiles: Apple Secure Enclave / Android StrongBox / TPM 2.0 `ES256` custody, untrusted outbound encrypted relay for NAT traversal, physical tap step-up, and Tier-2 constrained hardware signers.
-- Cross-domain `did:webvh` wallet rotation (Gate 4) and audit/replay pruning beyond the 32 MiB SQLite bundle cap.
-- Third-party VC attestation trust lists for domainless personal agents.
-- **Long-term (gated on organic OSS pull):** Hosted Signet Cloud SaaS for B2B cross-org teams (24/7 `did:webvh` hosting, pre-verified OAuth apps, multi-approver quorums, compliance retention).
+Run live **Stripe Test Mode** acceptance (`sk_test_...`) and complete **one independent Alice–Bob trial**.
 
-## Constraints, Dependencies, and Traceable Evidence
+### Milestone 2 · Public Open-Source v0.1 Launch (+2–3 weeks after Milestone 1)
+- Incorporate Milestone 1 UX fixes, validate 3–5 cross-org workflows, publish FinBrief + Stripe demos and reproducible CI.
 
-- **Core repo evidence:** `README.md` (v2 proposal & gates), `AGENTS.md` (north star), `delegated-use.md` (contract), `docs/contracts/mvp-v1.md` (v1 wire profile), `docs/operations/acceptance.md` (2 Dec 2026 shared-dev KennelAMS/AGS/MinIO/handoff/offline-GitHub evidence), `docs/first-principles-evaluation.md`, and `src/*.rs` security review findings.
-- **External dependencies:** `didwebvh-rs` (`=0.7.0`), `rmcp`, Stripe REST API (`https://api.stripe.com/v1/refunds`, free Test Mode for live verification), KennelAMS/AGS integration branch (`codex/signet-mvp` revisions tracked in `docs/operations/acceptance.md`), OpenVTC VTA (`VTI-Fig-R1`, Apache-2.0) for Gate 3.
-- **Governance & neutrality constraint:** Core repo, fixtures, and conformance suite stay Apache-2.0 and fully runnable without KennelAMS or OpenVTC infrastructure.
-
-## Resource and Timing Assumptions
-
-- **Milestone 1 (Remaining Live Validation) estimate (assumption):** 1–2 weeks for live Stripe Test Mode acceptance (`scripts/accept-stripe.py`) and executing the first outside Alice+Bob trial.
-- **Milestone 2 (Public OSS v0.1 Launch) estimate (assumption):** +2–3 engineering weeks after Milestone 1 passes (trial fixes, 3–5 total workflows, polished docs/demo/CI).
-- **Hosted SaaS cost explicitly avoided in Milestones 1–2:** $0 spent on multi-tenant billing, SOC 2, or Google CASA audits until OSS adoption produces recurring B2B team pull.
-
-## Open Decisions and Validation Steps
-
-1. **Milestone 1 · First independent Alice+Bob trial (Highest priority):** One outside owner (**Alice**) + one external agent operator (**Bob**) run a real compound workflow (bounded S3 read + Stripe bounded refund). Explicitly record: (a) what Alice would otherwise have done, (b) whether Signet saved real work or unlocked previously blocked automation, and (c) whether Alice chooses Signet again unprompted. *Pivot trigger:* if Bob won’t integrate the wrapper or Alice won’t reuse Signet, keep Signet scoped as an internal KennelAMS/OpenVTC governance component.
-2. **External developer friction test:** Time 1–2 outside engineers (unfamiliar with Signet or DIDs) wrapping an existing MCP agent with `did:webvh` + `Signet-Intent` to execute a Stripe Test Mode refund. *Target:* < 20–30 minutes end-to-end.
-3. **Milestone 2 · Public OSS v0.1 validation:** Expand to 3–5 real cross-org workflows after Milestone 1 passes before publishing v0.1 widely.
-4. **6-month proof-of-thesis bar (post-Milestone 2):** >= 3 independent `did:webvh` agent implementations passing conformance (including >= 1 seamless live key rotation without re-enrollment), >= 10 external self-hosted wallets in repeat real use, and >= 2 community/partner adapters (e.g., Resend, Cloudflare, Shopify) or custody backends (OpenVTC VTA or hardware enclave).
-5. **Long-term SaaS graduation gate:** Only evaluate building Signet Cloud if >= 3–5 B2B teams organically request hosted cross-org team governance (24/7 endpoints, pre-verified OAuth apps, multi-approver quorums, audit retention) and are willing to commit to paid pilots.
+### Gate 3–4 (Post-v0.1, P2)
+- Declarative JSON REST `CapabilityAdapter` engine (~300 LOC, zero Rust recompile for Slack/Resend/Cloudflare/Shopify/Linear).
+- `TargetEnforced` Verifiable Presentations (SD-JWT) and payment mandates (AP2).
+- Optional standalone `signet-mcp-bridge` stdio CLI for local personal coding agents.
+- OpenVTC VTA & hardware Secure Enclave/TPM `CustodyBackend`s + NAT-traversed outbound relay.
+- Long-term (gated on >= 3–5 B2B teams committing to paid pilots): hosted Signet Cloud.

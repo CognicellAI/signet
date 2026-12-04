@@ -6,6 +6,7 @@
 //! constant time.
 
 use crate::{
+    identity::SignedConnectRequest,
     policy::{CardVisibility, NewGrant, TaskApproval, TaskFilter},
     runtime::WalletService,
     vault::Credential,
@@ -48,12 +49,6 @@ struct UpdateSettingsRequest {
     public_base_url: Option<String>,
     #[serde(default)]
     agent_card_visibility: Option<CardVisibility>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ConnectJwtRequest {
-    connect_request: String,
 }
 
 fn ct_matches(a: &str, b: &str) -> bool {
@@ -182,9 +177,9 @@ async fn disconnect_agent(State(st): State<OwnerState>, Path(did): Path<String>)
 
 async fn inspect_connect(
     State(st): State<OwnerState>,
-    Json(req): Json<ConnectJwtRequest>,
+    Json(req): Json<SignedConnectRequest>,
 ) -> Response {
-    match st.service.inspect_connect_request(&req.connect_request).await {
+    match st.service.inspect_connect_request(&req).await {
         Ok(inspected) => Json(inspected).into_response(),
         Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid connect request"),
     }
@@ -192,9 +187,9 @@ async fn inspect_connect(
 
 async fn confirm_connect(
     State(st): State<OwnerState>,
-    Json(req): Json<ConnectJwtRequest>,
+    Json(req): Json<SignedConnectRequest>,
 ) -> Response {
-    match st.service.confirm_connect(&req.connect_request).await {
+    match st.service.confirm_connect(&req).await {
         Ok(confirmed) => (StatusCode::CREATED, Json(confirmed)).into_response(),
         Err(_) => api_error(StatusCode::BAD_REQUEST, "connect confirmation failed"),
     }

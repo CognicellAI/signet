@@ -22,6 +22,7 @@ All Signet wallets and external agents identify themselves using **`did:webvh`**
 2. **Browser-mediated, account-bound Connect:**
    - Initiated from the caller’s authenticated browser session in the third-party application (e.g. `alice@acme.com` on `https://app.bob.example`).
    - Caller resolves the wallet’s `did:webvh` and verifies the DID-signed A2A 1.0 Agent Card (`/.well-known/agent-card.json`).
+   - Connect uses the same exact-byte request-integrity proof as A2A. Inspection verifies without writing. Confirmation atomically consumes both agent-scoped nonces and pins the agent.
    - Owner reviews verified `app_origin`, `agent_did`, and exact `account_label` in their authenticated Signet Wallet UI (`/api/v1/connect/inspect` → `/api/v1/connect/confirm`), pinning `agent_did` and returning a short-lived `connect_proof` back through the initiating browser session.
    - Unconnected callers on public `/a2a` are rejected immediately with `403` and never create approval queue spam.
 3. **Grants (`PolicyStore`):** Grants are bound to `(wallet_scid, agent_did, credential_handle, op, target_json)`, enforcing call limits (`limit_calls`), optional cumulative spend caps (`budget_max`), expiry (`expires_at`), optional `pinned_kid`, and `step_up` (`auto` vs. interactive approval).

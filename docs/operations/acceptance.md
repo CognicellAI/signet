@@ -1,59 +1,52 @@
-# Signet MVP acceptance · 2 December 2026
+# Signet Acceptance Evidence
 
-The development milestone exercises one owner-operated software wallet, two signature algorithms, two provider modes and two agent hosts. The wallet and the Kennel integration are versioned independently. [Goal](../goals/mvp.md) · [Runbook](mvp.md) · [Wire profile](../contracts/mvp-v1.md)
+## 1. Signet v3 · A2A 1.0 Deterministic Wallet Agent (`v3-a2a` · 4 December 2026)
+
+Verifies [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) and [`docs/v3-a2a-wallet-agent-proposal.md`](../v3-a2a-wallet-agent-proposal.md) on `signet` branch **`v3-a2a`** (`56b4917`) and `AgentGovernanceSystem` branch **`feat/request-integrity-proof`** (`d5c52ee`), with **zero changes to KennelAMS**. [A2A Wire Contract](../contracts/a2a-v1.md) · [Runbook](mvp.md)
 
 | Check | Observed evidence |
 |---|---|
-| Standalone host | The P-256 CLI signer enrolled using a fresh nonce. The real MCP client initialized, discovered tools, sent a signed S3 call, and redeemed the resulting SigV4 URL against disposable MinIO. The returned bytes matched. A changed object key received HTTP 403. Replaying the proof and using a revoked grant both failed. |
-| Interoperability | Rust validated published Ed25519 and ES256 Compact JWS fixtures and altered audience, operation, arguments, time and signature cases. Python cryptography independently verified both signatures against the corresponding DID authentication keys. |
-| Grant and approval | Rust integration tests checked a sibling agent, target substitution, expiration, an exhausted allowance, concurrent submission of the same nonce, approval gating, revocation while pending, and persistence after reopening SQLite. |
-| Portability | The same software-wallet identity moved from native macOS to the arm64 Linux image. The source refused to serve after handoff. The destination rejected the revoked grant and used intent, accepted the active grant and returned a redeemable capability. Disaster recovery invalidated imported active grants. |
-| Mode A GitHub | Offline request validation checked the exact origin, method, issue, credential header and body. The owner deferred the live issue comment. |
-| AGS | The management lifecycle test signed a committed admission with the actual managed software key and verified the signature against the published DID document. Tampering, expired admissions, revision mismatch and duplicate issuance failed. The workspace suite reported 184 passed and two ignored. |
-| KennelAMS | The controller build and 17 targeted gateway and admission tests passed. In shared dev, Signet verified real AGS enrollment proofs from a previous fixture and a newly provisioned tool-enabled agent. The disposable connection and A2A client were created through the product APIs. |
-| AGS through released Agentgateway | An isolated Agentgateway 1.4.0 called the production AGS outbound processor. Enforcement committed its allow, Management signed with the enrolled agent’s custody key, and the gateway forwarded the proof to Signet. MinIO returned the expected bytes. Changed arguments and revocation were denied after signing, direct replay failed at the wallet, and stopping the signer prevented dispatch. SQLite recorded exactly one issued capability. |
-| Governed live MCP | A real KennelAMS A2A caller requested a single S3 GET. Cognition used the bound MCP route, AGS admitted and signed the call, and Signet issued a 60-second SigV4 URL. The requesting host redeemed it against disposable MinIO and verified the exact object bytes. After the owner revoked the wallet grant, a fresh A2A request reached the tool and returned a wallet denial. |
+| Single-binary footprint & lint | `cargo build --release --locked` produced an **`8.7 MB`** stripped macOS arm64 binary (`rmcp` removed; zero LLMs). `cargo clippy --locked --all-targets -- -D warnings` passed with `0` warnings. |
+| Strict A2A `v1.0.0` & `a2a` CLI interop | Official external `/Users/dubh3124/.local/bin/a2a` (`v0.3.1`) executed `a2a card get`, `a2a send`, `a2a task get`, and `a2a task cancel` against `POST /a2a` and `/.well-known/agent-card.json` (`supportedInterfaces`, `httpAuthSecurityScheme`, `securityRequirements`, `typ: "JOSE"`). `SubscribeToTask` and `SendStreamingMessage` SSE verified emitting initial `StreamResponse.task`, live `artifactUpdate` + `TASK_STATE_COMPLETED`, `-32004` on terminal subscribe, and `-32009` on unsupported `A2A-Version: 0.9` (`tests/wallet.rs`). |
+| `EdDSA` + `ES256` & generic proof interop | `request-proof+jwt` and `ags-request-proof+jwt` (`purpose: "request-integrity"`, `content_sha256` over raw request bytes) verified for both Ed25519 (`#authentication`, path-based `did:webvh`) and P-256 keys; raw-body tamper rejected, `jti` replay rejected, forward key rotation succeeded, and `did.jsonl` rollback rejected. Independent Python verification (`scripts/verify-wire.py`) passed all 3 v3 fixtures (`tests/fixtures/requests-v3.json`). |
+| Browser Connect CSRF & spam defense | Simultaneous Alice (`alice@acme.com`) vs. Mallory (`mallory@evil.com`) Connect requests proved distinct verified `account_label` / `account_id_hash` binding and single-use challenge consumption; unconnected callers hitting public `/a2a` failed `403` with zero pending tasks created. |
+| Business idempotency, cumulative budget & PII stripping | Retrying a lost Stripe response with a fresh `jti` and identical `request_id` recovered the original task with `refund_posts == 1`; mutated retry under same `request_id` failed `409 Conflict` (`-32010`); cumulative `budget_max` blocked over-budget split refunds; Stripe PII (`receipt_email`, `metadata`) stripped by output projection (`tests/wallet.rs`). |
+| `TargetEnforced` S3 expiry redaction | After a 2-second grant/URL TTL expired, both `GetTask` and identical `request_id` retries returned `{ "expired": true }` with `presigned_url` omitted and zero silent re-minting. |
+| Two-case `did:webvh` portability | Backup restore revoked all grants; `--resume-handoff` preserved active & revoked grants and fenced source. Case 5A (Service Host Move, same DID + rotated key) and Case 5B (Portable Domain Rename `old-host.example` → `new-home.example`, immutable `wallet_scid`, `validate_rename_continuity`, old DID `aud` rejected `401`, active grant succeeded & revoked grant rejected under new DID) all passed. |
+| Multi-owner concurrency isolation | Concurrent Alice and Carol S3 invocations against Bob’s shared AGS-style `did:webvh` agent DID succeeded independently while cross-wallet misrouting failed `401`. |
+| AGS zero-coupling + live cross-process E2E | `AgentGovernanceSystem` (`feat/request-integrity-proof`, `d5c52ee`) passed `cargo fmt --check`, `cargo clippy -D warnings`, and **178/178** workspace tests with zero Signet code (`purpose: "request-integrity"` + `did:webvh:*` policy grant + `identity_proof_audit`). Live cross-process test booted `ags-management` HTTP API + `target/release/signet-core`, obtained real `ags-request-proof+jwt` over HTTP for a previously unseen wallet, rejected a 1-byte tampered body with `401`, approved via Owner API, and retrieved a SigV4 S3 URL via signed `GetTask`. |
+| Live split-screen A2A GUI demo | Automated E2E run against `scripts/demo-gui.py --binary target/release/signet-core` verified browser Connect (`201`) → A2A `request_grant` (`TASK_STATE_AUTH_REQUIRED`) → narrow (`2 -> 1`) & approve (`TASK_STATE_COMPLETED`) → A2A `invoke` + live SigV4 S3 download → prompt injection (`403`) → tampered S3 URL (`403`) → `SignetProof` replay (`401`). |
 
-## Shared-dev evidence
+### FinBrief two-customer live run · December 4, 2026
 
-- **Route authorization.** Cognition initially rejected configuration projection with HTTP 403. Keeping the released image, we temporarily added two entries for the same internal gateway URI, organization, tenant and agent. One selected discovery at grant version 0. The other selected the active A2A client at version 1. KennelAMS then reconciled the configuration and reported the binding ready with a successful use at 13:59:07 UTC.
-- **Two authorization decisions.** AGS recorded two receipts for `s3.object.get.v1`, two allowed action decisions and two action results. Signet recorded exactly one `capability_issued` for the enrolled DID and grant. The first A2A artifact yielded the expected object. The second call, after owner revocation, yielded a wallet denial and zero additional capabilities.
-- **Deployment coverage.** The test used the real dev A2A gateway through a loopback port-forward, released Cognition, temporary AGS builds and a temporary HTTPS tunnel to Signet. The owner interface stayed on loopback. We applied the integration branch’s signing profile to the disposable gateway backend and policy directly. Automatic projection by a deployed KennelAMS controller remains a release check. Its projection code has branch-level tests.
-- **A2A response handling.** Cognition returned the URL in four consecutive text parts of one artifact. The acceptance runner now joins those parts, checks the exact destination and signature lifetime, and compares the downloaded digest. Regression cases cover multipart output, artifact boundaries and excluding caller history.
+FinBrief used one [Pilot Lab agent](https://app-dev.kennelams.com/organizations/22222222-2222-4222-8222-222222222222/agents/c412680a-fef3-42d9-8404-0a302f5248bb) created under `pilot-builder`. Cognition received a new A2A message containing only the current customer’s CSV for each review. The scoped dev model route used a real DeepSeek model through OpenRouter. Shared dev AGS management ran the generic signer from `d5c52ee` applied to the existing dev revision `9a55b7e`.
 
-The arm64 release executable measured 33,620,408 bytes in the local OCI image. The image measured 182,215,214 bytes uncompressed. The build uses the pinned Cargo lockfile and bundles the TLS CA file.
+| Browser acceptance checkpoint | Observed result |
+|---|---|
+| Connect and first approval | Two separate browser sessions, two wallets, one agent DID. Each owner approved four issuances over 30 days with automatic background runs. The pending invocation supplied link 1/4. |
+| Independent reviews | FinBrief retrieved each CSV from the local SigV4-verifying S3-compatible fixture. Kennel returned Acme Receivables at −$18,400 and Beta Inventory at +$7,300. |
+| Signed-out runs and revocation | Both wallets reached 2/4 after FinBrief sign-out. Alice revoked. Her next request yielded zero fresh links. Carol’s wallet independently reached 3/4. |
+| Generic Connect proof | A separate fresh-wallet test obtained a real AGS HTTP proof, rejected modified bytes, allowed repeated inspection, verified the signed callback, rejected a re-signed challenge, and observed zero grants after Connect. |
 
-## Integration revisions
+The portable local-signer/analyzer mode also passed the two-customer browser test. The [FinBrief guide](../../examples/finbrief/README.md) includes commands for both paths and the independent Connect test.
 
-| Repository | Local branch | Implementation |
-|---|---|---|
-| KennelAMS | `codex/signet-mvp` | `8789c629042b2e43246e3a0b6838115c23335b21` |
-| Agent Governance System | `codex/signet-mvp` | `a407ed1978bcd64b6bde9e857e1d6a49b04ffd2d` |
-| Cognition | Shared dev release `v0.17.3` | Image digest `sha256:6e79e153f6095432032688cff1a247a2a7f5741dd74b3c5c3696e55e4996b9b6`. The wallet uses the existing runtime MCP transport. |
+### v3 Revisions
 
-## Repeat the local gateway check
+| Repository | Branch | Commit | Verification |
+|---|---|---|---|
+| Signet | `v3-a2a` | `56b4917` | `cargo test --locked` (10/10), `cargo clippy -D warnings`, `8.7 MB` release build, `verify-wire.py`, live `demo-gui.py` |
+| Agent Governance System | `feat/request-integrity-proof` | `d5c52ee` | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace --locked` (178/178), live cross-process Signet E2E |
+| KennelAMS | *(unchanged)* | *(0 changes required)* | App-Orchestrated Outbound uses KennelAMS’s existing A2A 1.0 interface unmodified |
 
-Use the AGS checkout at the revision above, a Signet checkout, the AWS CLI, uv and Docker Desktop with host services reachable through `host.docker.internal`. Set `AGS_CHECKOUT` to the AGS checkout’s absolute path. The runner uses ephemeral keys, a new wallet and disposable MinIO storage. It binds published ports to loopback and removes its temporary containers and state.
+---
 
-```sh
-cargo build --locked
-cargo build --locked --manifest-path "$AGS_CHECKOUT/Cargo.toml" -p ags-enforcement
-cargo build --locked --manifest-path "$AGS_CHECKOUT/Cargo.toml" -p ags-management --example wallet_interop_fixture
-uv run scripts/accept-ags.py --ags-checkout "$AGS_CHECKOUT"
-```
+## 2. Historical v2 MVP Acceptance · 2 December 2026 (`main`)
 
-The runner pins the tested Agentgateway and MinIO images by digest. If MinIO is available only from a local cache or an internal registry, supply its image reference via `--storage-image`. To verify the captured AGS signature without Docker, run `cargo test --locked public_wire_vectors` and `python3 scripts/verify-wire.py`. The public vector contains a disposable synthetic identity, its history, the captured Compact JWS and the verification time. [AGS signature fixture](../../tests/fixtures/ags-intent-v1.json)
+*Preserved for historical traceability of the earlier v2 MCP + ADR-0005/0006 milestone on `main` (`df9d943` / `8d3b6e9`).*
 
-## Dev cleanup
-
-Cognition and both AGS deployments returned to their original pod templates with one ready replica each. We compared the original Cognition route secret against its pre-run checksum. The temporary route secrets, signing configuration, gateway resources, tunnel, wallet process and MinIO namespace were removed. KennelAMS completed agent deletion and revocation of all three disposable callers. The owner account, its organization’s identity assignment and the fixture OAuth client were disabled. The empty product workspace, its organization-scoped AGS administrator assignment for the platform operator, and lifecycle audit history remain in dev.
-
-## Repeat the live Kennel check
-
-1. Use a disposable dev agent whose instructions permit tools. Resolve its DID from the Agent Card, authorize the wallet-specific enrollment challenge, enroll it, remove the temporary enrollment authority, then create an exact S3 grant in Signet.
-2. Create the disposable A2A client before binding the tool. Poll client status until active. KennelAMS reveals its secret once, so preserve that reveal for the token exchange. Create the remote MCP Connection, authorize the exact gateway URI for the agent’s discovery and active caller scopes in Cognition, and then bind the S3 tool. Check configuration reconciliation before sending an A2A request.
-3. Configure the reconciler's `AGS_INTENT_MCP_PROFILES` with agent, connection ID, configuration version, normalized endpoint, native tool, and profile name. Configure AGS Management with that profile, the exact live gateway binding revision, wallet DID and owner grant ID. Enforcement and Management share the private admission key. The processor uses the private admitted-intent signer. [Decision and trust boundaries](../decisions/0002-first-kennelams-mcp-integration.md)
-4. With a short-lived A2A access token in `SIGNET_A2A_BEARER`, invoke `python3 scripts/accept-kennel.py --agent-url "$A2A_ENDPOINT" --object-url "$EXACT_S3_OBJECT_URL" --bucket "$BUCKET" --key "$KEY" --sha256 "$EXPECTED_SHA256"`. Supply the unsigned object URL and a known non-sensitive fixture. The command validates the returned destination and TTL, reads the object, and compares its digest.
-5. Confirm the wallet recorded capability issuance and AGS recorded the admitted tool attempt. Revoke the disposable grant, A2A caller and binding, remove the disposable connection, and restore temporary rollout configuration. A provider read-back proves redemption. Issuance alone proves only that the wallet minted the capability.
-
-Hosted release admission, hardware custody, OpenVTC VTA, community WASM adapters, and cross-domain DID rotation are subsequent gates. Gate 2 uses software keys and compiled adapters.
+| Check | Observed evidence (v2 · `main`) |
+|---|---|
+| Standalone host (v2 MCP) | P-256 CLI signer enrolled via challenge, invoked S3 GET over MCP, redeemed SigV4 URL against disposable MinIO, and failed on altered key, replay, and revoked grant. |
+| Portability (v2) | Same software-wallet identity moved from native macOS to arm64 Linux OCI image (`33.6 MB` binary prior to dropping `aws-sdk-s3` and `askama`); source fenced after handoff. |
+| Shared-dev KennelAMS + AGS + Agentgateway 1.4.0 | Real KennelAMS A2A caller invoked Cognition → Agentgateway 1.4.0 → AGS managed signing → Signet v2 MCP → disposable MinIO; post-revocation A2A request returned wallet denial and zero additional capabilities. |
+| Historical integration revisions | KennelAMS `codex/signet-mvp` (`8789c629`), AGS `codex/signet-mvp` (`a407ed19`), Cognition `v0.17.3`. |

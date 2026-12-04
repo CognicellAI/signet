@@ -8,72 +8,72 @@ header { border-bottom: 1px solid #bfc0c0; padding-bottom: 18px; } header small,
 header small { color: #4f5d75; text-transform: uppercase; } h1 { font: 400 clamp(36px,4.5vw,64px)/1 'Instrument Serif',Georgia,serif; margin: 12px 0; } header p { margin: 0; font-size: 16px; line-height: 1.5; }
 .diagram-container { width: 100%; overflow-x: auto; } svg { display: block; width: 100%; min-width: 1280px; } .name { font-size: 19px; font-weight: 600; } .body { font-size: 14px; } .callout { font: italic 25px 'Instrument Serif',Georgia,serif; }
 @media print { main { padding: 0; } svg { min-width: 0; } .diagram-container { overflow: visible; } }
-</style></head><body><main><header><small>Signet portable wallet · C4 · System context · API-driven headless (ADR-0005)</small><h1>Delegated credential use</h1><p>One headless did:webvh wallet exposes a loopback Owner Control API for any future interface and a public Agent API / MCP surface supporting Mode A egress proxying and Mode B capability minting.</p></header>
+</style></head><body><main><header><small>Signet v3 · C4 · System context · A2A 1.0 Deterministic Wallet Agent (ADR-0007)</small><h1>Delegated credential use</h1><p>One deterministic did:webvh Wallet Agent (zero LLM) exposes a loopback Owner Control API for any Wallet UI and a public A2A 1.0 JSON-RPC surface executing WalletExecuted and TargetEnforced capability adapters.</p></header>
 <div class="diagram-container" tabindex="0" role="region" aria-label="Scrollable diagram"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="c4-context-title c4-context-desc">
-<title id="c4-context-title">Signet headless API-driven system context</title><desc id="c4-context-desc">Owner interfaces manage grants and step-up approvals over the loopback Owner Control API. Agent hosts send signed did:webvh intents directly for Mode A secret-injected SaaS execution or through optional Mode B connectors for capability-native providers and VC verifiers.</desc>
+<title id="c4-context-title">Signet v3 A2A 1.0 Wallet Agent system context</title><desc id="c4-context-desc">Owner Wallet UIs manage accounts, browser-mediated Connect, and approvals over loopback /api/v1. External agent apps obtain generic request-integrity proofs (e.g. from AGS) and negotiate with Signet over A2A 1.0 JSON-RPC for WalletExecuted SaaS calls or TargetEnforced cryptographic artifacts.</desc>
 <defs><marker id="blue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1L7 4L0 7Z" fill="#2e5aa8"/></marker><marker id="muted" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1L7 4L0 7Z" fill="#4f5d75"/></marker><marker id="accent" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1L7 4L0 7Z" fill="#bf4520"/></marker></defs>
 <rect width="1280" height="720" fill="#f5f5f5"/>
 <path d="M320 160H496" fill="none" stroke="#4f5d75" stroke-width="1.8" marker-end="url(#muted)"/>
 <rect x="330" y="136" width="156" height="14" fill="#f5f5f5"/>
 <text class="tag" x="408" y="147" text-anchor="middle" fill="#4f5d75">OWNER API (/API/V1 + SSE)</text>
 <path d="M788 160H964" fill="none" stroke="#bf4520" stroke-width="1.8" marker-end="url(#accent)"/>
-<rect x="802" y="136" width="148" height="14" fill="#f5f5f5"/>
-<text class="tag" x="876" y="147" text-anchor="middle" fill="#4f5d75">MODE A · EGRESS PROXY</text>
+<rect x="796" y="136" width="160" height="14" fill="#f5f5f5"/>
+<text class="tag" x="876" y="147" text-anchor="middle" fill="#4f5d75">WALLET-EXECUTED EGRESS</text>
 <path d="M188 356V278Q188 270 196 270H576Q584 270 584 262V212" fill="none" stroke="#2e5aa8" stroke-width="1.8" marker-end="url(#blue)"/>
-<rect x="242" y="246" width="286" height="14" fill="#f5f5f5"/>
-<text class="tag" x="385" y="257" text-anchor="middle" fill="#4f5d75">POST /V1/INVOKE · /MCP · RELAY</text>
+<rect x="236" y="246" width="298" height="14" fill="#f5f5f5"/>
+<text class="tag" x="385" y="257" text-anchor="middle" fill="#4f5d75">POST /A2A · SIGNETPROOF (CONTENT_SHA256)</text>
 <path d="M320 408H496" fill="none" stroke="#2e5aa8" stroke-width="1.8" marker-end="url(#blue)"/>
-<rect x="338" y="384" width="140" height="14" fill="#f5f5f5"/>
-<text class="tag" x="408" y="395" text-anchor="middle" fill="#4f5d75">TOOL CALL + INTENT</text>
+<rect x="334" y="384" width="148" height="14" fill="#f5f5f5"/>
+<text class="tag" x="408" y="395" text-anchor="middle" fill="#4f5d75">REQUEST-INTEGRITY JWS</text>
 <path d="M684 356V212" fill="none" stroke="#bf4520" stroke-width="1.8" marker-end="url(#accent)"/>
-<rect x="606" y="280" width="156" height="14" fill="#f5f5f5"/>
-<text class="tag" x="684" y="291" text-anchor="middle" fill="#4f5d75">MODE B · MINT CAPABILITY</text>
+<rect x="602" y="280" width="164" height="14" fill="#f5f5f5"/>
+<text class="tag" x="684" y="291" text-anchor="middle" fill="#4f5d75">DID:WEBVH VERIFICATION</text>
 <path d="M788 408H964" fill="none" stroke="#2e5aa8" stroke-width="1.8" marker-end="url(#blue)"/>
-<rect x="806" y="384" width="140" height="14" fill="#f5f5f5"/>
-<text class="tag" x="876" y="395" text-anchor="middle" fill="#4f5d75">EXERCISE CAPABILITY</text>
+<rect x="802" y="384" width="148" height="14" fill="#f5f5f5"/>
+<text class="tag" x="876" y="395" text-anchor="middle" fill="#4f5d75">REDEEM ARTIFACT</text>
 <g>
 <rect x="56" y="108" width="264" height="104" rx="6" fill="#f5f5f5" stroke="#4f5d75" stroke-width="1.4"/>
 <text class="tag" x="72" y="131" text-anchor="start" fill="#4f5d75">PERSON &amp; INTERFACES</text>
-<text class="name" x="72" y="161" text-anchor="start" fill="#2d3142">Owner &amp; UI clients</text>
-<text class="body" x="72" y="187" text-anchor="start" fill="#4f5d75">CLI, Web/Mobile UI, hardware tap</text>
+<text class="name" x="72" y="161" text-anchor="start" fill="#2d3142">Owner &amp; Wallet UI</text>
+<text class="body" x="72" y="187" text-anchor="start" fill="#4f5d75">Connect, approve, narrow, revoke</text>
 </g>
 <g>
 <rect x="496" y="108" width="292" height="104" rx="6" fill="#f8eae5" stroke="#bf4520" stroke-width="2"/>
-<text class="tag" x="512" y="131" text-anchor="start" fill="#bf4520">HEADLESS API-DRIVEN SYSTEM</text>
+<text class="tag" x="512" y="131" text-anchor="start" fill="#bf4520">DETERMINISTIC WALLET AGENT</text>
 <text class="name" x="512" y="161" text-anchor="start" fill="#2d3142">Signet wallet (did:webvh)</text>
-<text class="body" x="512" y="187" text-anchor="start" fill="#4f5d75">Owner JSON API + Agent API / MCP</text>
+<text class="body" x="512" y="187" text-anchor="start" fill="#4f5d75">A2A 1.0 JSON-RPC + Owner /api/v1</text>
 </g>
 <g>
 <rect x="964" y="108" width="264" height="104" rx="6" fill="#f5f5f5" stroke="#4f5d75" stroke-width="1.4" stroke-dasharray="5 3"/>
 <text class="tag" x="980" y="131" text-anchor="start" fill="#4f5d75">EXTERNAL SYSTEM</text>
 <text class="name" x="980" y="161" text-anchor="start" fill="#2d3142">SaaS / REST provider</text>
-<text class="body" x="980" y="187" text-anchor="start" fill="#4f5d75">Mode A: Stripe, GitHub, API keys</text>
+<text class="body" x="980" y="187" text-anchor="start" fill="#4f5d75">WalletExecuted: Stripe, GitHub</text>
 </g>
 <g>
 <rect x="56" y="356" width="264" height="104" rx="6" fill="#f5f5f5" stroke="#4f5d75" stroke-width="1.4" stroke-dasharray="5 3"/>
 <text class="tag" x="72" y="379" text-anchor="start" fill="#4f5d75">EXTERNAL SYSTEM</text>
-<text class="name" x="72" y="409" text-anchor="start" fill="#2d3142">Agent host (did:webvh)</text>
-<text class="body" x="72" y="435" text-anchor="start" fill="#4f5d75">Own or third-party agent signer</text>
+<text class="name" x="72" y="409" text-anchor="start" fill="#2d3142">Agent App (A2A client)</text>
+<text class="body" x="72" y="435" text-anchor="start" fill="#4f5d75">e.g. FinBrief / KennelAMS caller</text>
 </g>
 <g>
 <rect x="496" y="356" width="292" height="104" rx="6" fill="#f5f5f5" stroke="#4f5d75" stroke-width="1.4" stroke-dasharray="5 3"/>
-<text class="tag" x="512" y="379" text-anchor="start" fill="#4f5d75">OPTIONAL EXTERNAL SYSTEM</text>
-<text class="name" x="512" y="409" text-anchor="start" fill="#2d3142">Mode B connector</text>
-<text class="body" x="512" y="435" text-anchor="start" fill="#4f5d75">MCP or capability-consuming service</text>
+<text class="tag" x="512" y="379" text-anchor="start" fill="#4f5d75">OPTIONAL SIGNING AUTHORITY</text>
+<text class="name" x="512" y="409" text-anchor="start" fill="#2d3142">AGS (did:webvh custody)</text>
+<text class="body" x="512" y="435" text-anchor="start" fill="#4f5d75">Generic request-integrity JWS (0% Signet)</text>
 </g>
 <g>
 <rect x="964" y="356" width="264" height="104" rx="6" fill="#f5f5f5" stroke="#4f5d75" stroke-width="1.4" stroke-dasharray="5 3"/>
 <text class="tag" x="980" y="379" text-anchor="start" fill="#4f5d75">EXTERNAL SYSTEM</text>
-<text class="name" x="980" y="409" text-anchor="start" fill="#2d3142">Provider or verifier</text>
-<text class="body" x="980" y="435" text-anchor="start" fill="#4f5d75">Mode B: S3 presign &amp; VC verifiers</text>
+<text class="name" x="980" y="409" text-anchor="start" fill="#2d3142">Target or verifier</text>
+<text class="body" x="980" y="435" text-anchor="start" fill="#4f5d75">TargetEnforced: S3 60s links, VPs</text>
 </g>
-<text class="callout" x="56" y="534" text-anchor="start" fill="#2d3142">API-driven core, replaceable interfaces</text>
-<text class="body" x="56" y="564" text-anchor="start" fill="#4f5d75">Future web, mobile, CLI, and hardware UIs consume the loopback Owner Control API, while agents call one transport-agnostic contract across Mode A and Mode B.</text>
+<text class="callout" x="56" y="534" text-anchor="start" fill="#2d3142">Zero LLM in the trust path, zero host lock-in</text>
+<text class="body" x="56" y="564" text-anchor="start" fill="#4f5d75">External agent apps speak A2A 1.0 + did:webvh + generic content_sha256 proofs; Signet enforces limits deterministically across WalletExecuted and TargetEnforced adapters.</text>
 <line x1="48" x2="1232" y1="650" y2="650" stroke="#bfc0c0"/>
 <line x1="56" x2="86" y1="682" y2="682" stroke="#2e5aa8" stroke-width="2"/>
-<text class="body" x="99" y="687" text-anchor="start" fill="#4f5d75">Signed intents &amp; tool calls</text>
+<text class="body" x="99" y="687" text-anchor="start" fill="#4f5d75">A2A 1.0 requests &amp; redeemed artifacts</text>
 <line x1="438" x2="468" y1="682" y2="682" stroke="#bf4520" stroke-width="2"/>
-<text class="body" x="481" y="687" text-anchor="start" fill="#4f5d75">Mode A egress &amp; Mode B minting</text>
+<text class="body" x="481" y="687" text-anchor="start" fill="#4f5d75">WalletExecuted egress &amp; DID verification</text>
 <line x1="822" x2="852" y1="682" y2="682" stroke="#4f5d75" stroke-width="2"/>
 <text class="body" x="865" y="687" text-anchor="start" fill="#4f5d75">Owner Control API &amp; SSE events</text>
 </svg></div></main></body></html>

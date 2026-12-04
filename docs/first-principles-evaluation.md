@@ -1,6 +1,8 @@
 # First-Principles Evaluation of Signet
 
-**Architecture and product review · 1 December 2026 · Evaluation of the archived v1 proposal and contract, incorporating `did:webvh`, OpenVTC VTA tradeoffs, and hardware/BYOW constraints.** [Archived v1 proposal](../archive/v1/README.md) · [Archived v1 contract](../archive/v1/delegated-use.md) · [Revised Signet proposal](../README.md)
+> **Historical note (`v3-a2a`):** This 1 December 2026 review evaluated the archived v1 proposal and led to v2’s hybrid execution proxy and subsequently to **Signet v3** ([v3 A2A Wallet Agent Proposal](v3-a2a-wallet-agent-proposal.md) · [ADR-0007](decisions/0007-a2a-wallet-agent-architecture.md)), which replaced opaque Mode A/B labels with the universal `CapabilityAdapter` seam (`WalletExecuted` / `TargetEnforced`) and moved the primary wire protocol to strict A2A 1.0 JSON-RPC.
+
+**Architecture and product review · 1 December 2026 · Evaluation of the archived v1 proposal and contract, incorporating `did:webvh`, OpenVTC VTA tradeoffs, and hardware/BYOW constraints.** [Archived v1 proposal](../archive/v1/README.md) · [Archived v1 contract](../archive/v1/delegated-use.md) · [Current Signet README](../README.md)
 
 ## Executive summary
 

@@ -1,6 +1,9 @@
-# Signet MVP & Milestone 1 interoperability profile
+# Signet MVP & Milestone 1 interoperability profile (v2 · Superseded)
 
-This is the v1 wire and headless API profile implemented by `signet-core` ([ADR-0005](../decisions/0005-api-driven-headless-architecture.md)). Use the [public vectors](../../tests/fixtures/intents-v1.json), the [Rust conformance tests](../../tests/wallet.rs), the [captured AGS signature](../../tests/fixtures/ags-intent-v1.json), and the [independent signature verifier](../../scripts/verify-wire.py) to check another host. The [delegated-use proposal](../../delegated-use.md) describes the broader protocol.
+> **Superseded on `v3-a2a` by [`docs/contracts/a2a-v1.md`](a2a-v1.md) ([ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md)).**  
+> *This document is retained for reference against the v2 MCP / ADR-0005 / ADR-0006 implementation on `main`.*
+
+This is the v1 wire and headless API profile implemented by `signet-core` on `main` ([ADR-0005](../decisions/0005-api-driven-headless-architecture.md)).
 
 ## Headless Owner Control API (`127.0.0.1:8091/api/v1`)
 
