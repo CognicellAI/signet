@@ -1,4 +1,7 @@
-use super::{DispatchResult, EgressClient, ExecutionKind, ProviderAdapter, ProviderStatus};
+use super::{
+    AdapterMeta, CapabilityAdapter, DispatchResult, EgressClient, EnforcementBoundary,
+    PolicyDecision, ProviderStatus,
+};
 use crate::custody::CustodyBackend;
 use anyhow::{Result, anyhow, ensure};
 use async_trait::async_trait;
@@ -78,26 +81,12 @@ impl Comment {
             .json(&json!({"body": self.body}))
             .build()?)
     }
-
-    pub fn authorized_request(
-        &self,
-        client: &reqwest::Client,
-        token: &str,
-    ) -> Result<reqwest::Request> {
-        let origin = url::Url::parse(GITHUB_ORIGIN)?;
-        let mut req = self.unauthenticated_request(client, &origin)?;
-        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))?;
-        value.set_sensitive(true);
-        req.headers_mut()
-            .insert(reqwest::header::AUTHORIZATION, value);
-        Ok(req)
-    }
 }
 
 pub struct GithubCommentAdapter;
 
 #[async_trait]
-impl ProviderAdapter for GithubCommentAdapter {
+impl CapabilityAdapter for GithubCommentAdapter {
     fn operation(&self) -> &'static str {
         COMMENT
     }
@@ -106,15 +95,19 @@ impl ProviderAdapter for GithubCommentAdapter {
         "github"
     }
 
-    fn mode(&self) -> ExecutionKind {
-        ExecutionKind::ModeAEgress
+    fn meta(&self) -> AdapterMeta {
+        AdapterMeta {
+            boundary: EnforcementBoundary::WalletExecuted,
+            supports_idempotency_key: false,
+            budget_field: None,
+        }
     }
 
     fn description(&self) -> &'static str {
         "Post an owner-authorized issue comment"
     }
 
-    fn args_schema(&self) -> Value {
+    fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "additionalProperties": false,
@@ -141,6 +134,17 @@ impl ProviderAdapter for GithubCommentAdapter {
         })
     }
 
+    fn output_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "comment_id": { "type": "integer" }
+            },
+            "required": ["comment_id"]
+        })
+    }
+
     fn validate_args(&self, args: &Value) -> Result<()> {
         Comment::parse(args.clone()).map(|_| ())
     }
@@ -153,14 +157,14 @@ impl ProviderAdapter for GithubCommentAdapter {
         Ok(())
     }
 
-    fn evaluate_grant(&self, grant_target: &Value, args: &Value) -> Result<super::PolicyDecision> {
+    fn evaluate_grant(&self, grant_target: &Value, args: &Value) -> Result<PolicyDecision> {
         let t: CommentGrantTarget = serde_json::from_value(grant_target.clone())?;
         let c = Comment::parse(args.clone())?;
         ensure!(
             c.owner == t.owner && c.repo == t.repo && c.issue == t.issue,
             "target outside grant"
         );
-        Ok(super::PolicyDecision::default())
+        Ok(PolicyDecision::default())
     }
 
     fn summarize_args(&self, args: &Value) -> Result<Value> {
@@ -178,7 +182,7 @@ impl ProviderAdapter for GithubCommentAdapter {
         custody: &dyn CustodyBackend,
         egress: &EgressClient,
         handle: &str,
-        _attempt_id: &str,
+        _idempotency_key: Option<&str>,
         _grant_target: &Value,
         args: &Value,
         _remaining_seconds: u64,
@@ -204,6 +208,7 @@ impl ProviderAdapter for GithubCommentAdapter {
         Ok(DispatchResult {
             payload: json!({"comment_id": comment_id}),
             provider_status: Some(status),
+            artifact_expires_at: None,
         })
     }
 }

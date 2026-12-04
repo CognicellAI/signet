@@ -1,0 +1,89 @@
+# Signet v3 · A2A 1.0 Wire, Connect & Portability Contract (`a2a-v1`)
+
+> **Status:** Normative (`v3-a2a` branch)  
+> **Implements:** [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [v3 Proposal](../v3-a2a-wallet-agent-proposal.md)
+
+---
+
+## 1. Public Endpoints (`:8090`)
+
+| Method & Path | Content-Type | Description |
+|---|---|---|
+| `GET /.well-known/did.json` | `application/did+json` | Active `did:webvh` DID Document (with A2A `service` endpoint) |
+| `GET /.well-known/did.jsonl` | `application/jsonl` | Complete `did:webvh` verifiable log history (also served at path-scoped publication path if configured) |
+| `GET /.well-known/agent-card.json` | `application/json` | DID-signed A2A 1.0 Agent Card (`supportedInterfaces`, `capabilities.extensions`, `securitySchemes`, `skills`, `signatures`) |
+| `POST /a2a` | `application/json` or `application/a2a+json` | Strict A2A 1.0 JSON-RPC (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask` SSE) |
+
+Body limit on `POST /a2a`: **64 KiB**. Unauthenticated or unconnected callers on `POST /a2a` are rejected before creating any task or owner notification.
+
+---
+
+## 2. DID-Signed A2A 1.0 Agent Card
+
+- **`supportedInterfaces[0]`:** `{ "url": "<public_base_url>/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }`
+- **`capabilities.extensions`:** Includes `{ "uri": "urn:signet:protocol:v1", "required": true, "params": { "wallet_did", "wallet_scid", "proof_header": "Authorization", "proof_scheme": "SignetProof", "proof_profiles": ["request-proof+jwt", "ags-request-proof+jwt"], "supported_algs": ["EdDSA", "ES256"] } }`.
+- **`securitySchemes` & `securityRequirements`:** `{ "signetProof": { "httpAuthSecurityScheme": { "scheme": "SignetProof", "bearerFormat": "request-proof+jwt" } } }` and `[{ "schemes": { "signetProof": { "list": [] } } }]`.
+- **`skills` visibility (`agent_card_visibility`):**
+  - `minimal` (default): `signet.grant.request.v1` only.
+  - `full`: `signet.grant.request.v1` + all registered `CapabilityAdapter` operations.
+- **`signatures[0]`:** `{ "protected": "<b64url JWS header {alg, typ: \"JOSE\", kid}>", "signature": "<b64url signature over RFC 8785 JCS canonical JSON of card without signatures>" }`.
+
+---
+
+## 3. Header Authentication (`Authorization: SignetProof <jws>`)
+
+Every `POST /a2a` call MUST include `Authorization: SignetProof <compact_jws>`:
+
+- **Header:** `{ "alg": "EdDSA" | "ES256", "typ": "request-proof+jwt" | "ags-request-proof+jwt", "kid": "<iss>#<fragment>" }`
+- **Claims (strict `deny_unknown_fields`, zero Signet-specific claims):**
+  - `iss`: Caller `did:webvh` (must be connected in `agents`)
+  - `aud`: Exact active `wallet_did` of this wallet
+  - `purpose`: Must equal `"request-integrity"`
+  - `content_sha256`: Lowercase 64-char hex SHA-256 of the exact raw HTTP request body bytes
+  - `jti`: Unique per-transmission nonce (`16..=128` URL-safe chars)
+  - `iat`, `exp`: `exp - iat <= 120s`, `iat <= now + 30s`, `exp > now - 30s`
+
+---
+
+## 4. A2A 1.0 JSON-RPC Methods
+
+### 4.1 `SendMessage`
+
+`params.message` has `role: "ROLE_USER"` and one JSON `Part` (`data`, optional `mediaType: "application/json"`):
+
+```json
+{
+  "wallet_did": "did:webvh:QmAlice...:alice-wallet.example",
+  "request_id": "req-01J...",
+  "action": "invoke",
+  "op": "stripe.refund.create.v1",
+  "grant_id": "grt_01J...",
+  "args": { "charge": "ch_3Qx99", "amount_cents": 2500, "currency": "usd", "reason": "duplicate" },
+  "jit_grant": {
+    "reason": "Refund duplicate charge ch_3Qx99",
+    "requested_limit": 1,
+    "requested_budget_max": 2500,
+    "requested_ttl_secs": 3600
+  }
+}
+```
+
+- `action`: `"request_grant"` or `"invoke"`.
+- Returns JSON-RPC `result: { "task": <A2aTask> }`.
+- Retrying an identical `(iss, request_id)` returns the existing `<A2aTask>`. Mutating payload under an existing `(iss, request_id)` returns JSON-RPC error `-32010` (HTTP `409 Conflict`).
+
+### 4.2 `GetTask` / `CancelTask` / `SubscribeToTask`
+
+- `params`: `{ "id": "<task_id>" }`
+- `GetTask` / `CancelTask` return JSON-RPC `result: <A2aTask>` (only if `task.iss == iss`).
+- `SubscribeToTask` returns `text/event-stream` beginning with `StreamResponse.task` (`{ "task": <A2aTask> }`), followed by `statusUpdate` and `artifactUpdate` until terminal state; calling `SubscribeToTask` on a terminal task returns `UnsupportedOperationError` (`-32004`).
+- For `TargetEnforced` artifacts, once `now >= artifact_expires_at`, `GetTask` and retries return the completed task with `{ "expired": true, "expired_at": ... }` and omit the expired URL/capability.
+
+---
+
+## 5. Browser-Mediated Connect (`Owner Control API :8091`)
+
+1. Caller web app creates a session-bound `connect_request` JWT (`typ: "signet-connect-request+jwt"`) with `{ iss: bob_agent_did, app_origin, account_label, account_id_hash, challenge, callback_url, iat, exp }`.
+2. Owner UI calls `POST /api/v1/connect/inspect` to resolve & verify Bob’s `did:webvh` and display `(app_origin, bob_agent_did, account_label)`.
+3. On owner tap, Owner UI calls `POST /api/v1/connect/confirm`, pinning Bob’s `did:webvh` with `(app_origin, account_label)` and returning `connect_proof` (`typ: "signet-connect-proof+jwt"`) signed by the wallet over `(iss: wallet_did, wallet_scid, aud: bob_agent_did, app_origin, account_id_hash, challenge, card_sha256, iat, exp)`.
+4. Browser submits `connect_proof` back to the initiating app session.

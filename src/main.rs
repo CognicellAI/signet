@@ -1,15 +1,16 @@
 use age::secrecy::SecretString;
 use anyhow::{Context, Result, ensure};
-use axum::{Router, routing::get};
+use axum::routing::get;
 use clap::{Parser, Subcommand};
-use serde_json::{Value, json};
+use serde_json::Value;
 use signet_core::{
+    a2a,
     identity::{
-        self, ACCESS_REQUEST_TYP, AccessRequestClaims, AttemptQuery, ENROLL_TYP, INTENT_TYP,
-        Intent, LocalIdentity, RESULT_TYP,
+        self, AGS_REQUEST_PROOF_TYP, CONNECT_REQUEST_TYP, ConnectRequestClaims, LocalIdentity,
+        REQUEST_INTEGRITY_PURPOSE, REQUEST_PROOF_TYP, RequestProofClaims,
     },
-    mcp, owner,
-    providers::ProviderRegistry,
+    owner,
+    policy::{CardVisibility, PolicyStore, SqlitePolicyStore},
     runtime::{self, RuntimeConfig},
     transfer::{self, private_write},
     vault::{Vault, ensure_owner_only_dir},
@@ -19,14 +20,13 @@ use std::{
     io::Read,
     net::SocketAddr,
     path::{Path, PathBuf},
-    time::Duration,
 };
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
     version,
-    about = "Portable headless agent wallet and standalone signer"
+    about = "Portable headless A2A 1.0 wallet agent and standalone signer"
 )]
 struct Cli {
     #[arg(long)]
@@ -40,14 +40,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create a wallet or standalone signing identity and write its public DID history.
+    /// Create a portable wallet or standalone signing identity and write its public DID history.
     Init {
         #[arg(long)]
         address: String,
         #[arg(long)]
+        service_url: Option<String>,
+        #[arg(long)]
         p256: bool,
     },
-    /// Run the headless wallet (loopback Owner Control API + public Agent API / MCP).
+    /// Run the headless wallet (loopback Owner Control API + public A2A 1.0 Agent Surface).
     Serve {
         #[arg(long, default_value = "127.0.0.1:8091")]
         owner: SocketAddr,
@@ -55,64 +57,63 @@ enum Command {
         listen: SocketAddr,
         #[arg(long, default_value = "localhost,127.0.0.1", value_delimiter = ',')]
         allowed_host: Vec<String>,
+        /// Public base URL advertised in the signed Agent Card (e.g. https://alice-wallet.example).
+        #[arg(long)]
+        public_url: Option<String>,
+        /// Agent Card skill visibility: `minimal` (privacy default) or `full`.
+        #[arg(long, default_value = "minimal")]
+        visibility: String,
         /// Owner-controlled offline mirror of DID histories, named by DID hash.
         #[arg(long)]
         history_dir: Option<PathBuf>,
-        /// Optional outbound webhook URL receiving JSON step-up approval events.
+        /// Optional outbound webhook URL receiving JSON task approval events.
         #[arg(long)]
         approval_webhook: Option<url::Url>,
-        /// Maximum synchronous wait (milliseconds) on step-up calls before returning 202 pending.
-        #[arg(long, default_value_t = runtime::DEFAULT_STEP_UP_WAIT_MS)]
-        step_up_wait_ms: u64,
     },
-    /// Standalone signer: answer the wallet's fresh enrollment challenge (`signet-enroll+jwt`).
-    EnrollProof {
+    /// Standalone signer: read exact JSON-RPC POST body from stdin and output `request-proof+jwt`.
+    SignRequest {
         #[arg(long)]
         wallet: String,
+        #[arg(long)]
+        ags_typ: bool,
+    },
+    /// Standalone signer: create a browser-mediated `signet-connect-request+jwt` for Connect Signet.
+    SignConnect {
+        #[arg(long)]
+        wallet: String,
+        #[arg(long)]
+        app_origin: String,
+        #[arg(long)]
+        account_label: String,
         #[arg(long)]
         challenge: String,
+        #[arg(long)]
+        callback_url: String,
     },
-    /// Standalone signer: read the tool arguments as JSON from stdin (`signet-intent+jwt`).
-    Sign {
+    /// Case 5A: Update wallet service endpoint (and optionally rotate authentication key) under same DID.
+    MigrateService {
         #[arg(long)]
-        wallet: String,
+        service_url: String,
         #[arg(long)]
-        grant: String,
-        #[arg(long)]
-        op: String,
+        rotate_key: bool,
     },
-    /// Standalone signer: sign an async attempt result query (`signet-attempt-query+jwt`).
-    SignAttemptQuery {
+    /// Case 5B: Portable domain rename (`did:webvh` migration preserving SCID and grants).
+    MigrateDomain {
         #[arg(long)]
-        wallet: String,
+        new_address: String,
         #[arg(long)]
-        attempt_id: String,
+        service_url: String,
+        #[arg(long)]
+        rotate_key: bool,
     },
-    /// Standalone signer: sign a JIT wallet access request (`signet-access-request+jwt`); reads target JSON from stdin.
-    SignAccessRequest {
+    /// Print this wallet's signed A2A 1.0 Agent Card JSON.
+    AgentCard {
         #[arg(long)]
-        wallet: String,
-        #[arg(long)]
-        host_id: String,
-        #[arg(long)]
-        request_id: String,
-        #[arg(long)]
-        op: String,
-        #[arg(long, default_value_t = 1)]
-        limit: i64,
-        #[arg(long)]
-        daily_limit: Option<i64>,
-        #[arg(long, default_value_t = 900)]
-        expires_in: i64,
-        #[arg(long)]
-        step_up: Option<bool>,
+        public_url: Option<String>,
+        #[arg(long, default_value = "minimal")]
+        visibility: String,
     },
-    /// Standalone signer: compute deterministic `attempt_id` from a signed intent's `jti` for lost-response recovery.
-    AttemptId {
-        #[arg(long)]
-        jti: String,
-    },
-    /// Create an encrypted offline backup. With --handoff, retire this source before publishing the bundle.
+    /// Create an encrypted offline backup. With --handoff, retire this source before publishing.
     Export {
         output: PathBuf,
         #[arg(long)]
@@ -160,7 +161,11 @@ async fn main() -> Result<()> {
     }
     let pass = read_pass(c.passphrase_file.as_deref())?;
     match c.cmd {
-        Command::Init { address, p256 } => {
+        Command::Init {
+            address,
+            service_url,
+            p256,
+        } => {
             ensure!(!c.dir.join("wallet.age").exists(), "wallet already exists");
             if !c.dir.exists() {
                 let mut builder = fs::DirBuilder::new();
@@ -172,7 +177,13 @@ async fn main() -> Result<()> {
                 builder.create(&c.dir)?;
             }
             ensure_owner_only_dir(&c.dir)?;
-            let key = LocalIdentity::create(&address, p256).await?;
+            let key = LocalIdentity::create_with_service(
+                &address,
+                p256,
+                service_url.as_deref(),
+                None,
+            )
+            .await?;
             let did = key.did.clone();
             let history = key.history.clone();
             Vault {
@@ -187,35 +198,42 @@ async fn main() -> Result<()> {
             owner: addr,
             listen,
             allowed_host,
+            public_url,
+            visibility,
             history_dir,
             approval_webhook,
-            step_up_wait_ms,
         } => {
             ensure!(addr.ip().is_loopback(), "owner interface requires loopback");
+            let vis = CardVisibility::parse(&visibility)?;
             let cfg = RuntimeConfig {
+                public_base_url: public_url,
+                visibility: Some(vis),
                 history_dir,
                 approval_webhook,
-                step_up_wait: Duration::from_millis(step_up_wait_ms),
                 ..RuntimeConfig::default()
             };
             let w = runtime::open_with_config(&c.dir, pass, cfg).await?;
             private_write(&c.dir.join("owner.token"), w.owner_token.as_bytes(), true)?;
-            let public_history = w.public_history.clone();
-            let id = didwebvh_rs::url::WebVHURL::parse_did_url(w.store.wallet_did())?;
+            let wallet_did = w.store.wallet_did();
+            let id = didwebvh_rs::url::WebVHURL::parse_did_url(&wallet_did)?;
             let publication =
                 id.get_fetch_url("did.jsonl", didwebvh_rs::prelude::HostPolicy::PublicOnly)?;
-            let public =
-                mcp::router(w.clone(), allowed_host).merge(Router::new().route(
-                    publication.path(),
+            let pub_path = publication.path().to_owned();
+            let w_for_hist = w.clone();
+            let mut public = a2a::router(w.clone(), allowed_host);
+            if pub_path != "/.well-known/did.jsonl" {
+                public = public.route(
+                    &pub_path,
                     get(move || async move {
-                        ([("content-type", "application/jsonl")], public_history)
+                        ([("content-type", "application/jsonl")], w_for_hist.current_history())
                     }),
-                ));
+                );
+            }
             let owner_listener = tokio::net::TcpListener::bind(addr).await?;
             let bound_owner = owner_listener.local_addr()?;
             let public_listener = tokio::net::TcpListener::bind(listen).await?;
             eprintln!(
-                "Owner Control API at http://{bound_owner}/api/v1 · Bearer token in owner.token · Agent API & MCP at {listen}"
+                "Owner Control API at http://{bound_owner}/api/v1 · Bearer token in owner.token · A2A 1.0 Wallet Agent at {listen}"
             );
             tokio::try_join!(
                 axum::serve(owner_listener, owner::router(w, bound_owner)),
@@ -225,126 +243,137 @@ async fn main() -> Result<()> {
                 )
             )?;
         }
-        Command::EnrollProof { wallet, challenge } => {
-            // L1 + M3 fix: acquire directory lock and verify 0700 directory permissions.
+        Command::SignRequest { wallet, ags_typ } => {
             let _lock = transfer::lock(&c.dir)?;
             transfer::active(&c.dir)?;
-            let v = Vault::open(&c.dir.join("wallet.age"), &pass)?;
-            let key = v.identity.context("missing signing identity")?;
-            let now = identity::now();
-            let claims = json!({
-                "iss": key.did,
-                "aud": wallet,
-                "nonce": challenge,
-                "purpose": "agent-authentication",
-                "iat": now,
-                "exp": now + 120
-            });
-            println!("{}", key.sign(ENROLL_TYP, &claims).await?);
-        }
-        Command::Sign { wallet, grant, op } => {
-            let _lock = transfer::lock(&c.dir)?;
-            transfer::active(&c.dir)?;
-            let mut body = String::new();
-            std::io::stdin().take(4097).read_to_string(&mut body)?;
-            ensure!(body.len() <= 4096, "argument envelope too large");
-            let args: Value = serde_json::from_str(&body)?;
-            ProviderRegistry::default_registry()
-                .get(&op)?
-                .validate_args(&args)?;
+            let mut body = Vec::new();
+            std::io::stdin().take(65_537).read_to_end(&mut body)?;
+            ensure!(body.len() <= 65_536, "request body exceeds 64 KiB cap");
             let key = Vault::open(&c.dir.join("wallet.age"), &pass)?
                 .identity
                 .context("missing signing identity")?;
             let t = identity::now();
-            let intent = Intent {
-                ver: 1,
+            let claims = RequestProofClaims {
                 iss: key.did.clone(),
                 aud: wallet,
-                sub: grant,
-                op,
-                args,
+                purpose: REQUEST_INTEGRITY_PURPOSE.to_owned(),
+                content_sha256: identity::sha256_hex(&body),
+                jti: identity::nonce(),
                 iat: t,
                 exp: t + 60,
-                jti: identity::nonce(),
             };
-            let signed = key.sign(INTENT_TYP, &serde_json::to_value(intent)?).await?;
-            ensure!(signed.len() <= 6144, "intent exceeds transport size");
+            let typ = if ags_typ {
+                AGS_REQUEST_PROOF_TYP
+            } else {
+                REQUEST_PROOF_TYP
+            };
+            let signed = key.sign(typ, &serde_json::to_value(claims)?).await?;
             println!("{signed}");
         }
-        Command::AttemptId { jti } => {
-            let _lock = transfer::lock(&c.dir)?;
-            transfer::active(&c.dir)?;
-            let key = Vault::open(&c.dir.join("wallet.age"), &pass)?
-                .identity
-                .context("missing signing identity")?;
-            println!("{}", identity::attempt_id_for(&key.did, &jti));
-        }
-        Command::SignAttemptQuery { wallet, attempt_id } => {
-            let _lock = transfer::lock(&c.dir)?;
-            transfer::active(&c.dir)?;
-            let key = Vault::open(&c.dir.join("wallet.age"), &pass)?
-                .identity
-                .context("missing signing identity")?;
-            let t = identity::now();
-            let query = AttemptQuery {
-                ver: 1,
-                iss: key.did.clone(),
-                aud: wallet,
-                attempt_id,
-                iat: t,
-                exp: t + 60,
-                jti: identity::nonce(),
-            };
-            let signed = key.sign(RESULT_TYP, &serde_json::to_value(query)?).await?;
-            println!("{signed}");
-        }
-        Command::SignAccessRequest {
+        Command::SignConnect {
             wallet,
-            host_id,
-            request_id,
-            op,
-            limit,
-            daily_limit,
-            expires_in,
-            step_up,
+            app_origin,
+            account_label,
+            challenge,
+            callback_url,
         } => {
             let _lock = transfer::lock(&c.dir)?;
             transfer::active(&c.dir)?;
-            let mut body = String::new();
-            std::io::stdin().take(4097).read_to_string(&mut body)?;
-            ensure!(body.len() <= 4096, "target envelope too large");
-            let target: Value = serde_json::from_str(&body)?;
-            ProviderRegistry::default_registry()
-                .get(&op)?
-                .validate_grant_target(&target)?;
             let key = Vault::open(&c.dir.join("wallet.age"), &pass)?
                 .identity
                 .context("missing signing identity")?;
             let t = identity::now();
-            let req = AccessRequestClaims {
-                ver: 1,
+            let claims = ConnectRequestClaims {
                 iss: key.did.clone(),
                 aud: wallet,
-                host_id,
-                request_id,
-                op,
-                target,
-                limit,
-                daily_limit,
-                expires_in,
-                step_up,
+                app_origin,
+                account_label: account_label.clone(),
+                account_id_hash: identity::sha256_hex(account_label.as_bytes()),
+                challenge,
+                callback_url,
                 iat: t,
-                exp: t + 60,
-                jti: identity::nonce(),
+                exp: t + 300,
             };
             let signed = key
-                .sign(ACCESS_REQUEST_TYP, &serde_json::to_value(req)?)
+                .sign(CONNECT_REQUEST_TYP, &serde_json::to_value(claims)?)
                 .await?;
-            ensure!(
-                signed.len() <= 6144,
-                "access request exceeds transport size"
-            );
             println!("{signed}");
+        }
+        Command::MigrateService {
+            service_url,
+            rotate_key,
+        } => {
+            let _lock = transfer::lock(&c.dir)?;
+            transfer::active(&c.dir)?;
+            let mut v = Vault::open(&c.dir.join("wallet.age"), &pass)?;
+            let mut key = v.identity.take().context("missing identity")?;
+            key.update_endpoint_or_domain(None, Some(&service_url), rotate_key, None)
+                .await?;
+            let did = key.did.clone();
+            let history = key.history.clone();
+            v.identity = Some(key);
+            v.save(&c.dir.join("wallet.age"), &pass, false)?;
+            private_write(&c.dir.join("did.jsonl"), history.as_bytes(), true)?;
+            if c.dir.join("policy.sqlite").exists() {
+                let scid = identity::validate_history(&did, &history)?.scid;
+                let store = SqlitePolicyStore::open(
+                    &c.dir.join("policy.sqlite"),
+                    did.clone(),
+                    scid,
+                    Some(service_url.trim_end_matches("/a2a")),
+                )
+                .await?;
+                store.pool.close().await;
+            }
+            println!("{did}");
+        }
+        Command::MigrateDomain {
+            new_address,
+            service_url,
+            rotate_key,
+        } => {
+            let _lock = transfer::lock(&c.dir)?;
+            transfer::active(&c.dir)?;
+            let mut v = Vault::open(&c.dir.join("wallet.age"), &pass)?;
+            let mut key = v.identity.take().context("missing identity")?;
+            let old_scid = key.scid()?;
+            key.update_endpoint_or_domain(
+                Some(&new_address),
+                Some(&service_url),
+                rotate_key,
+                None,
+            )
+            .await?;
+            let new_did = key.did.clone();
+            let new_history = key.history.clone();
+            v.identity = Some(key);
+            v.save(&c.dir.join("wallet.age"), &pass, false)?;
+            private_write(&c.dir.join("did.jsonl"), new_history.as_bytes(), true)?;
+            if c.dir.join("policy.sqlite").exists() {
+                let store = SqlitePolicyStore::open(
+                    &c.dir.join("policy.sqlite"),
+                    new_did.clone(),
+                    old_scid,
+                    Some(service_url.trim_end_matches("/a2a")),
+                )
+                .await?;
+                store.update_wallet_did(&new_did).await?;
+                store.pool.close().await;
+            }
+            println!("{new_did}");
+        }
+        Command::AgentCard {
+            public_url,
+            visibility,
+        } => {
+            let cfg = RuntimeConfig {
+                public_base_url: public_url,
+                visibility: Some(CardVisibility::parse(&visibility)?),
+                ..RuntimeConfig::default()
+            };
+            let w = runtime::open_with_config(&c.dir, pass, cfg).await?;
+            let card: Value = w.build_signed_agent_card().await?;
+            println!("{}", serde_json::to_string_pretty(&card)?);
         }
         Command::Export { output, handoff } => {
             transfer::export(&c.dir, &output, &pass, handoff).await?

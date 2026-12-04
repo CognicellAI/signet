@@ -1,20 +1,24 @@
-use super::{DispatchResult, EgressClient, ExecutionKind, ProviderAdapter};
+use super::{
+    AdapterMeta, CapabilityAdapter, DispatchResult, EgressClient, EnforcementBoundary,
+    PolicyDecision,
+};
 use crate::custody::CustodyBackend;
 use anyhow::{Result, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub const GET: &str = "s3.object.get.v1";
+pub const PRESIGN_GET: &str = "s3.presign.get.v1";
+pub const MAX_PRESIGN_TTL_SECS: u64 = 60;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct Object {
+pub struct S3Object {
     pub bucket: String,
     pub key: String,
 }
 
-impl Object {
+impl S3Object {
     pub fn parse(args: Value) -> Result<Self> {
         let o: Self = serde_json::from_value(args)?;
         ensure!(
@@ -27,7 +31,7 @@ impl Object {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.".contains(&b)),
             "invalid bucket"
         );
-        // M6 hardening: reject leading '/', NUL bytes, ASCII control chars, and '.' / '..' segments.
+        // Reject leading '/', NUL bytes, ASCII control chars, and '.' / '..' segments.
         ensure!(
             !o.key.is_empty()
                 && o.key.len() <= 1024
@@ -43,27 +47,33 @@ impl Object {
     }
 }
 
-pub struct S3GetObjectAdapter;
+pub struct S3PresignGetAdapter;
 
 #[async_trait]
-impl ProviderAdapter for S3GetObjectAdapter {
+impl CapabilityAdapter for S3PresignGetAdapter {
     fn operation(&self) -> &'static str {
-        GET
+        PRESIGN_GET
     }
 
     fn provider_kind(&self) -> &'static str {
         "s3"
     }
 
-    fn mode(&self) -> ExecutionKind {
-        ExecutionKind::ModeBCapability
+    fn meta(&self) -> AdapterMeta {
+        AdapterMeta {
+            boundary: EnforcementBoundary::TargetEnforced {
+                max_ttl_secs: MAX_PRESIGN_TTL_SECS,
+            },
+            supports_idempotency_key: false,
+            budget_field: None,
+        }
     }
 
     fn description(&self) -> &'static str {
-        "Issue a short-lived URL for an approved object"
+        "Issue a short-lived SigV4 presigned GET URL for one approved S3 object (active until expiry)"
     }
 
-    fn args_schema(&self) -> Value {
+    fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "additionalProperties": false,
@@ -76,28 +86,42 @@ impl ProviderAdapter for S3GetObjectAdapter {
     }
 
     fn grant_target_schema(&self) -> Value {
-        self.args_schema()
+        self.input_schema()
+    }
+
+    fn output_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "method": { "type": "string" },
+                "presigned_url": { "type": "string" },
+                "ttl_seconds": { "type": "integer" },
+                "expires_at": { "type": "integer" }
+            },
+            "required": ["method", "presigned_url", "ttl_seconds", "expires_at"]
+        })
     }
 
     fn validate_args(&self, args: &Value) -> Result<()> {
-        Object::parse(args.clone()).map(|_| ())
+        S3Object::parse(args.clone()).map(|_| ())
     }
 
     fn validate_grant_target(&self, target: &Value) -> Result<()> {
-        Object::parse(target.clone()).map(|_| ())
+        S3Object::parse(target.clone()).map(|_| ())
     }
 
-    fn evaluate_grant(&self, grant_target: &Value, args: &Value) -> Result<super::PolicyDecision> {
-        let granted = Object::parse(grant_target.clone())?;
-        let requested = Object::parse(args.clone())?;
+    fn evaluate_grant(&self, grant_target: &Value, args: &Value) -> Result<PolicyDecision> {
+        let granted = S3Object::parse(grant_target.clone())?;
+        let requested = S3Object::parse(args.clone())?;
         ensure!(granted == requested, "target outside grant");
-        Ok(super::PolicyDecision::default())
+        Ok(PolicyDecision::default())
     }
 
     fn summarize_args(&self, args: &Value) -> Result<Value> {
-        let o = Object::parse(args.clone())?;
+        let o = S3Object::parse(args.clone())?;
         Ok(json!({
-            "operation": GET,
+            "operation": PRESIGN_GET,
             "bucket": o.bucket,
             "key": o.key,
         }))
@@ -108,13 +132,13 @@ impl ProviderAdapter for S3GetObjectAdapter {
         custody: &dyn CustodyBackend,
         _egress: &EgressClient,
         handle: &str,
-        _attempt_id: &str,
+        _idempotency_key: Option<&str>,
         _grant_target: &Value,
         args: &Value,
         remaining_seconds: u64,
     ) -> Result<DispatchResult> {
-        let o = Object::parse(args.clone())?;
-        let ttl = remaining_seconds.min(60);
+        let o = S3Object::parse(args.clone())?;
+        let ttl = remaining_seconds.min(MAX_PRESIGN_TTL_SECS);
         ensure!(ttl > 0, "expired grant");
         let cap = custody
             .presign_s3_get(handle, &o.bucket, &o.key, ttl)
@@ -122,10 +146,12 @@ impl ProviderAdapter for S3GetObjectAdapter {
         Ok(DispatchResult {
             payload: json!({
                 "method": cap.method,
-                "url": cap.url,
+                "presigned_url": cap.url,
                 "ttl_seconds": cap.ttl_seconds,
+                "expires_at": cap.expires_at,
             }),
             provider_status: None,
+            artifact_expires_at: Some(cap.expires_at),
         })
     }
 }

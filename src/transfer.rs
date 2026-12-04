@@ -1,4 +1,6 @@
-//! Single-owner, same-DID offline transfer. The source and destination must not serve concurrently.
+//! Single-owner offline transfer (`backup` & planned `handoff`, ADR-0004 / ADR-0007).
+//! Source and destination must never serve concurrently.
+
 use crate::{
     identity,
     policy::SqlitePolicyStore,
@@ -20,6 +22,7 @@ struct Bundle {
     version: u8,
     kind: String,
     wallet: String,
+    wallet_scid: String,
     policy_sqlite: String,
     wallet_age: String,
 }
@@ -89,7 +92,10 @@ pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: boo
     let key = Vault::open(&dir.join("wallet.age"), pass)?
         .identity
         .context("missing identity")?;
-    let store = SqlitePolicyStore::open(&dir.join("policy.sqlite"), key.did.clone()).await?;
+    let scid = key.scid()?;
+    let store =
+        SqlitePolicyStore::open(&dir.join("policy.sqlite"), key.did.clone(), scid.clone(), None)
+            .await?;
     check(&store.pool).await?;
     let temp = tempfile::tempdir_in(dir)?;
     let db = temp.path().join("snapshot.sqlite");
@@ -101,12 +107,13 @@ pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: boo
     store.pool.close().await;
     ensure!(
         fs::metadata(&db)?.len() + fs::metadata(dir.join("wallet.age"))?.len() < LIMIT / 2,
-        "wallet exceeds v1 bundle size limit"
+        "wallet exceeds v3 bundle size limit"
     );
     let bundle = Bundle {
-        version: 1,
+        version: 3,
         kind: if handoff { "handoff" } else { "backup" }.into(),
         wallet: key.did,
+        wallet_scid: scid,
         policy_sqlite: STANDARD.encode(fs::read(db)?),
         wallet_age: STANDARD.encode(fs::read(dir.join("wallet.age"))?),
     };
@@ -117,8 +124,7 @@ pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: boo
     })
     .await??;
 
-    // Publish a handoff only after the source is durably fenced. Keep the staged
-    // bundle beside the marker if publishing fails (e.g. destination disk full).
+    // Publish a handoff only after the source is durably fenced.
     if handoff {
         private_write(&dir.join("handed-off"), &encrypted, false)?;
     }
@@ -140,7 +146,7 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     .await??;
     let b: Bundle = serde_json::from_slice(&plain)?;
     ensure!(
-        b.version == 1 && matches!(b.kind.as_str(), "backup" | "handoff"),
+        b.version == 3 && matches!(b.kind.as_str(), "backup" | "handoff"),
         "unsupported transfer format"
     );
     ensure!(
@@ -162,39 +168,39 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
         .identity
         .context("missing identity")?;
     ensure!(key.did == b.wallet, "bundle identity mismatch");
-    identity::validate_history(&key.did, &key.history)?;
+    let hist = identity::validate_history(&key.did, &key.history)?;
+    ensure!(hist.scid == b.wallet_scid, "bundle SCID mismatch");
     private_write(&path.join("did.jsonl"), key.history.as_bytes(), false)?;
     private_write(
         &path.join("policy.sqlite"),
         &STANDARD.decode(b.policy_sqlite)?,
         false,
     )?;
-    let store = SqlitePolicyStore::open(&path.join("policy.sqlite"), key.did).await?;
+    let store =
+        SqlitePolicyStore::open(&path.join("policy.sqlite"), key.did, hist.scid, None).await?;
     check(&store.pool).await?;
+    let now = identity::now();
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::query("DELETE FROM challenges")
-        .execute(&mut *tx)
-        .await?;
     sqlx::query("UPDATE agents SET refreshed=0")
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "UPDATE attempts SET state=CASE WHEN state='dispatching' THEN 'uncertain' ELSE 'interrupted' END, pending_args=NULL
-         WHERE state IN ('pending','ready','dispatching')",
+        "UPDATE tasks SET state='TASK_STATE_FAILED', error='interrupted', updated_at=?1
+         WHERE state='TASK_STATE_WORKING'",
     )
+    .bind(now)
     .execute(&mut *tx)
     .await?;
-    // ADR-0006 + ADR-0004 transfer rules: interrupt pending access requests on both backup
-    // and handoff; on disaster-recovery backup, also revoke imported hosts so stale backups
-    // cannot accept old host credentials.
-    sqlx::query("UPDATE access_requests SET status='interrupted' WHERE status='pending'")
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE tasks SET state='TASK_STATE_CANCELED', error='interrupted', updated_at=?1
+         WHERE state='TASK_STATE_AUTH_REQUIRED'",
+    )
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
     if !resume {
-        sqlx::query("UPDATE grants SET revoked=1,version=version+1 WHERE revoked=0")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE hosts SET revoked=1 WHERE revoked=0")
+        sqlx::query("UPDATE grants SET revoked=1, version=version+1, updated_at=?1 WHERE revoked=0")
+            .bind(now)
             .execute(&mut *tx)
             .await?;
     }
