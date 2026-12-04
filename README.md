@@ -20,6 +20,8 @@ cargo build --release --locked
 python3 scripts/verify-wire.py
 ```
 
+Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Connect, recurring approval, direct S3 retrieval, and independent revocation across two customers.
+
 ## Architecture at a glance
 
 - **Layer 1 (`PolicyStore`, `CustodyBackend`):** 5-table SQLite default (`settings`, `agents`, `grants`, `tasks`, `nonces`) + `age`-encrypted `LocalCustody` (with zeroization and pluggable hardware/VTA seam).

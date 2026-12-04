@@ -12,9 +12,9 @@ use signet_core::{
     a2a,
     custody::sigv4_presign_get,
     identity::{
-        self, AGS_REQUEST_PROOF_TYP, CONNECT_PROOF_TYP, CONNECT_REQUEST_TYP, ConnectProofClaims,
-        ConnectRequestClaims, LocalIdentity, REQUEST_INTEGRITY_PURPOSE, REQUEST_PROOF_TYP,
-        RequestProofClaims,
+        self, AGS_REQUEST_PROOF_TYP, CONNECT_PROOF_TYP, ConnectPayload, ConnectProofClaims,
+        LocalIdentity, REQUEST_INTEGRITY_PURPOSE, REQUEST_PROOF_TYP, RequestProofClaims,
+        SignedConnectRequest,
     },
     owner,
     policy::{CardVisibility, NewGrant, STATE_AUTH_REQUIRED, STATE_CANCELED, STATE_COMPLETED, STATE_REJECTED, TaskApproval, TaskFilter},
@@ -85,29 +85,41 @@ async fn sign_request_proof(
     agent.sign(typ, &serde_json::to_value(claims)?).await
 }
 
+async fn signed_connect(
+    agent: &LocalIdentity,
+    payload: ConnectPayload,
+) -> Result<SignedConnectRequest> {
+    let payload_json = serde_json::to_string(&payload)?;
+    let proof_jws = sign_request_proof(
+        agent,
+        &payload.wallet_did,
+        payload_json.as_bytes(),
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    Ok(SignedConnectRequest {
+        proof_jws,
+        payload_json,
+    })
+}
+
 async fn browser_connect(
     service: &WalletService,
     agent: &LocalIdentity,
     app_origin: &str,
     account_label: &str,
 ) -> Result<String> {
-    let t = identity::now();
     let challenge = identity::nonce();
     let account_id_hash = identity::sha256_hex(account_label.as_bytes());
-    let req_claims = ConnectRequestClaims {
-        iss: agent.did.clone(),
-        aud: service.store.wallet_did(),
+    let req_claims = ConnectPayload {
+        wallet_did: service.store.wallet_did(),
         app_origin: app_origin.to_owned(),
         account_label: account_label.to_owned(),
         account_id_hash: account_id_hash.clone(),
         challenge: challenge.clone(),
         callback_url: format!("{app_origin}/connect/callback"),
-        iat: t,
-        exp: t + 300,
     };
-    let req_jwt = agent
-        .sign(CONNECT_REQUEST_TYP, &serde_json::to_value(req_claims)?)
-        .await?;
+    let req_jwt = signed_connect(agent, req_claims).await?;
     let inspected = service.inspect_connect_request(&req_jwt).await?;
     assert_eq!(inspected.agent_did, agent.did);
     assert_eq!(inspected.app_origin, app_origin);
@@ -303,41 +315,32 @@ async fn browser_connect_csrf_and_unconnected_spam_defense() -> Result<()> {
 
     // 2. Two simultaneous browser Connect attempts against Bob's shared agent:
     //    Alice (`alice@acme.com`) vs Mallory (`mallory@evil.com`).
-    let t = identity::now();
     let alice_challenge = identity::nonce();
     let mallory_challenge = identity::nonce();
-    let alice_req = bob_agent
-        .sign(
-            CONNECT_REQUEST_TYP,
-            &serde_json::to_value(ConnectRequestClaims {
-                iss: bob_agent.did.clone(),
-                aud: wallet_id.did.clone(),
-                app_origin: "https://app.bob.example".into(),
-                account_label: "alice@acme.com".into(),
-                account_id_hash: identity::sha256_hex(b"acct_alice"),
-                challenge: alice_challenge.clone(),
-                callback_url: "https://app.bob.example/connect/callback".into(),
-                iat: t,
-                exp: t + 300,
-            })?,
-        )
-        .await?;
-    let mallory_req = bob_agent
-        .sign(
-            CONNECT_REQUEST_TYP,
-            &serde_json::to_value(ConnectRequestClaims {
-                iss: bob_agent.did.clone(),
-                aud: wallet_id.did.clone(),
-                app_origin: "https://app.bob.example".into(),
-                account_label: "mallory@evil.com".into(),
-                account_id_hash: identity::sha256_hex(b"acct_mallory"),
-                challenge: mallory_challenge.clone(),
-                callback_url: "https://app.bob.example/connect/callback".into(),
-                iat: t,
-                exp: t + 300,
-            })?,
-        )
-        .await?;
+    let alice_req = signed_connect(
+        &bob_agent,
+        ConnectPayload {
+            wallet_did: wallet_id.did.clone(),
+            app_origin: "https://app.bob.example".into(),
+            account_label: "alice@acme.com".into(),
+            account_id_hash: identity::sha256_hex(b"acct_alice"),
+            challenge: alice_challenge.clone(),
+            callback_url: "https://app.bob.example/connect/callback".into(),
+        },
+    )
+    .await?;
+    let mallory_req = signed_connect(
+        &bob_agent,
+        ConnectPayload {
+            wallet_did: wallet_id.did.clone(),
+            app_origin: "https://app.bob.example".into(),
+            account_label: "mallory@evil.com".into(),
+            account_id_hash: identity::sha256_hex(b"acct_mallory"),
+            challenge: mallory_challenge.clone(),
+            callback_url: "https://app.bob.example/connect/callback".into(),
+        },
+    )
+    .await?;
 
     // Inspecting both shows distinct `account_label` so Alice rejects Mallory's attempt!
     let (insp_alice, insp_mallory) = tokio::try_join!(
@@ -349,7 +352,24 @@ async fn browser_connect_csrf_and_unconnected_spam_defense() -> Result<()> {
 
     // Alice confirms ONLY Alice's request; Bob's Mallory session cannot accept Alice's proof
     // because `account_id_hash` and `challenge` are bound to `acct_alice`!
-    let confirmed = svc.confirm_connect(&alice_req).await?;
+    let mut tampered = alice_req.clone();
+    tampered.payload_json.push(' ');
+    assert!(svc.inspect_connect_request(&tampered).await.is_err());
+    svc.inspect_connect_request(&alice_req).await?;
+    let (first, second) = tokio::join!(
+        svc.confirm_connect(&alice_req),
+        svc.confirm_connect(&alice_req)
+    );
+    assert_ne!(first.is_ok(), second.is_ok());
+    let confirmed = first.or(second)?;
+    let reused = signed_connect(&bob_agent, serde_json::from_str(&alice_req.payload_json)?).await?;
+    assert!(svc.confirm_connect(&reused).await.is_err());
+    let (_, rejected) = identity::inspect::<RequestProofClaims>(&reused.proof_jws)?;
+    assert!(
+        svc.store
+            .record_nonce(&rejected.iss, &rejected.jti, rejected.exp + 30)
+            .await?
+    );
     let (_, claims) = identity::inspect::<ConnectProofClaims>(&confirmed.connect_proof)?;
     assert_eq!(claims.challenge, alice_challenge);
     assert_ne!(claims.challenge, mallory_challenge);
@@ -497,6 +517,39 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     });
     let (st2, _) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &second_rpc, REQUEST_PROOF_TYP).await?;
     assert_eq!(st2, StatusCode::FORBIDDEN);
+    assert_eq!(get_res["result"]["metadata"]["grant_id"], grant_id);
+
+    // A caller can ask for background use. If the owner's choice is absent,
+    // a recurring grant still requires approval for each future invocation.
+    let mut recurring_rpc = jit_rpc.clone();
+    let data = &mut recurring_rpc["params"]["message"]["parts"][0]["data"];
+    data["request_id"] = json!("req-recurring-default");
+    data["args"]["key"] = json!("recurring.txt");
+    let (_, pending) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &recurring_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    let pending_id = pending["result"]["task"]["id"].as_str().unwrap();
+    let approved = client
+        .post(format!("{owner_base}/tasks/{pending_id}/approve"))
+        .bearer_auth(&svc.owner_token)
+        .json(&json!({ "credential_handle": "alice-s3" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    let grants = svc.list_grants().await?;
+    assert!(
+        grants
+            .iter()
+            .any(|g| g.id == approved["grant_id"] && g.step_up)
+    );
 
     // 3. Flow B + Flow C: Standing recurring grant + CancelTask.
     let standing = svc

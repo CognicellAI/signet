@@ -8,8 +8,8 @@
 use crate::{
     custody::{CustodyBackend, LocalCustody},
     identity::{
-        self, CONNECT_PROOF_TYP, CONNECT_REQUEST_TYP, ConnectProofClaims, ConnectRequestClaims,
-        Header, REQUEST_PROOF_TYPS, RequestProofClaims,
+        self, CONNECT_PROOF_TYP, ConnectPayload, ConnectProofClaims, Header, REQUEST_PROOF_TYPS,
+        RequestProofClaims, SignedConnectRequest,
     },
     policy::{
         AgentConnection, AgentSummary, CardVisibility, CreateTaskInput, GrantSummary,
@@ -379,16 +379,40 @@ impl WalletService {
         self.custody.sign_agent_card(card).await
     }
 
-    /// Browser-mediated Connect step 1: inspect and cryptographically verify Bob's signed
-    /// `signet-connect-request+jwt` without mutating state yet.
-    pub async fn inspect_connect_request(&self, connect_jwt: &str) -> Result<InspectedConnect> {
-        let (hdr, claims) = identity::inspect::<ConnectRequestClaims>(connect_jwt)?;
-        claims.check(&self.store.wallet_did(), identity::now())?;
-        let raw_history = self.history(&claims.iss).await?;
-        let hist = identity::validate_history(&claims.iss, &raw_history)?;
-        identity::verify(connect_jwt, &hdr, CONNECT_REQUEST_TYP, &hist)?;
+    async fn verify_connect(
+        &self,
+        req: &SignedConnectRequest,
+    ) -> Result<(
+        RequestProofClaims,
+        ConnectPayload,
+        String,
+        identity::History,
+    )> {
+        let wallet = self.store.wallet_did();
+        let (hdr, proof) = identity::inspect::<RequestProofClaims>(&req.proof_jws)?;
+        proof.check(&wallet, req.payload_json.as_bytes(), identity::now())?;
+        let payload: ConnectPayload = serde_json::from_str(&req.payload_json)?;
+        payload.check(&wallet)?;
+        let raw = self.history(&proof.iss).await?;
+        let hist = identity::validate_history(&proof.iss, &raw)?;
+        identity::verify_with_keys(
+            &req.proof_jws,
+            &hdr,
+            &REQUEST_PROOF_TYPS,
+            &hist.did,
+            hist.deactivated,
+            &hist.auth_keys,
+        )?;
+        Ok((proof, payload, raw, hist))
+    }
+
+    pub async fn inspect_connect_request(
+        &self,
+        req: &SignedConnectRequest,
+    ) -> Result<InspectedConnect> {
+        let (proof, claims, _, hist) = self.verify_connect(req).await?;
         Ok(InspectedConnect {
-            agent_did: claims.iss,
+            agent_did: proof.iss,
             app_origin: claims.app_origin,
             account_label: claims.account_label,
             account_id_hash: claims.account_id_hash,
@@ -401,42 +425,19 @@ impl WalletService {
 
     /// Browser-mediated Connect step 2: owner confirmed the exact `app_origin` + `account_label`.
     /// Pins Bob's `did:webvh`, marks Bob connected, and signs `signet-connect-proof+jwt`.
-    pub async fn confirm_connect(&self, connect_jwt: &str) -> Result<ConfirmedConnect> {
-        let (hdr, claims) = identity::inspect::<ConnectRequestClaims>(connect_jwt)?;
+    pub async fn confirm_connect(&self, req: &SignedConnectRequest) -> Result<ConfirmedConnect> {
+        let (proof, claims, raw_history, _) = self.verify_connect(req).await?;
         let now = identity::now();
-        claims.check(&self.store.wallet_did(), now)?;
-        let raw_history = self.history(&claims.iss).await?;
-        let hist = identity::validate_history(&claims.iss, &raw_history)?;
-        identity::verify(connect_jwt, &hdr, CONNECT_REQUEST_TYP, &hist)?;
-
-        let recorded = self
-            .store
-            .record_nonce(&claims.iss, &format!("connect:{}", claims.challenge), claims.exp + 30)
-            .await?;
-        ensure!(recorded, "connect challenge already used");
-
-        let agent = self
-            .store
-            .upsert_agent(
-                &claims.iss,
-                &raw_history,
-                Some(AgentConnection {
-                    app_origin: claims.app_origin.clone(),
-                    account_label: claims.account_label.clone(),
-                }),
-            )
-            .await?;
-
         let signed_card = self.build_signed_agent_card().await?;
         let card_sha256 = identity::sha256_hex(&identity::canonical_json_bytes(&signed_card)?);
         let settings = self.store.settings().await?;
         let proof_claims = ConnectProofClaims {
             iss: settings.wallet_did,
             wallet_scid: settings.wallet_scid,
-            aud: claims.iss,
-            app_origin: claims.app_origin,
+            aud: proof.iss.clone(),
+            app_origin: claims.app_origin.clone(),
             account_id_hash: claims.account_id_hash,
-            challenge: claims.challenge,
+            challenge: claims.challenge.clone(),
             card_sha256,
             iat: now,
             exp: now + 120,
@@ -446,6 +447,20 @@ impl WalletService {
             .sign_jws(CONNECT_PROOF_TYP, &serde_json::to_value(&proof_claims)?)
             .await?;
 
+        let agent = self
+            .store
+            .upsert_agent(
+                &proof.iss,
+                &raw_history,
+                Some(AgentConnection {
+                    app_origin: claims.app_origin,
+                    account_label: claims.account_label,
+                    proof_jti: proof.jti,
+                    challenge: claims.challenge,
+                    proof_expires_at: proof.exp,
+                }),
+            )
+            .await?;
         Ok(ConfirmedConnect {
             connect_proof,
             callback_url: claims.callback_url,

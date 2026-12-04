@@ -6,8 +6,8 @@ use serde_json::Value;
 use signet_core::{
     a2a,
     identity::{
-        self, AGS_REQUEST_PROOF_TYP, CONNECT_REQUEST_TYP, ConnectRequestClaims, LocalIdentity,
-        REQUEST_INTEGRITY_PURPOSE, REQUEST_PROOF_TYP, RequestProofClaims,
+        self, AGS_REQUEST_PROOF_TYP, ConnectPayload, LocalIdentity, REQUEST_PROOF_TYP,
+        SignedConnectRequest,
     },
     owner,
     policy::{CardVisibility, PolicyStore, SqlitePolicyStore},
@@ -77,7 +77,7 @@ enum Command {
         #[arg(long)]
         ags_typ: bool,
     },
-    /// Standalone signer: create a browser-mediated `signet-connect-request+jwt` for Connect Signet.
+    /// Standalone signer: create a generic proof and signed payload for Connect Signet.
     SignConnect {
         #[arg(long)]
         wallet: String,
@@ -127,6 +127,11 @@ enum Command {
     },
     /// Print the filename used by a local public-history mirror.
     HistoryName { did: String },
+    /// Verify public wallet discovery and, optionally, a returned browser proof from stdin.
+    VerifyWallet {
+        #[arg(long)]
+        wallet: String,
+    },
 }
 
 fn read_pass(path: Option<&Path>) -> Result<SecretString> {
@@ -157,6 +162,44 @@ async fn main() -> Result<()> {
     let c = Cli::parse();
     if let Command::HistoryName { did } = &c.cmd {
         println!("{}", runtime::identity_filename(did));
+        return Ok(());
+    }
+    if let Command::VerifyWallet { wallet } = &c.cmd {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Evidence {
+            history: String,
+            card: Value,
+            connect_proof: Option<String>,
+        }
+        let evidence: Evidence = serde_json::from_reader(std::io::stdin().take(1024 * 1024))?;
+        let hist = identity::validate_history(wallet, &evidence.history)?;
+        identity::verify_agent_card(&evidence.card, &hist)?;
+        let endpoint = evidence.card["supportedInterfaces"][0]["url"]
+            .as_str()
+            .context("missing A2A endpoint")?;
+        ensure!(
+            hist.service_endpoints.iter().any(|url| url == endpoint),
+            "endpoint outside wallet DID document"
+        );
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(&evidence.card)?);
+        let mut result = serde_json::json!({"endpoint": endpoint, "wallet_scid": hist.scid, "card_sha256": digest});
+        if let Some(jwt) = evidence.connect_proof {
+            let (hdr, claims) = identity::inspect::<identity::ConnectProofClaims>(&jwt)?;
+            identity::verify(&jwt, &hdr, identity::CONNECT_PROOF_TYP, &hist)?;
+            let now = identity::now();
+            ensure!(
+                claims.iss == *wallet
+                    && claims.wallet_scid == hist.scid
+                    && claims.card_sha256 == digest
+                    && claims.iat <= now + 30
+                    && claims.exp > now
+                    && (1..=120).contains(&claims.exp.saturating_sub(claims.iat)),
+                "invalid wallet confirmation"
+            );
+            result["claims"] = serde_json::to_value(claims)?;
+        }
+        println!("{result}");
         return Ok(());
     }
     let pass = read_pass(c.passphrase_file.as_deref())?;
@@ -252,22 +295,12 @@ async fn main() -> Result<()> {
             let key = Vault::open(&c.dir.join("wallet.age"), &pass)?
                 .identity
                 .context("missing signing identity")?;
-            let t = identity::now();
-            let claims = RequestProofClaims {
-                iss: key.did.clone(),
-                aud: wallet,
-                purpose: REQUEST_INTEGRITY_PURPOSE.to_owned(),
-                content_sha256: identity::sha256_hex(&body),
-                jti: identity::nonce(),
-                iat: t,
-                exp: t + 60,
-            };
             let typ = if ags_typ {
                 AGS_REQUEST_PROOF_TYP
             } else {
                 REQUEST_PROOF_TYP
             };
-            let signed = key.sign(typ, &serde_json::to_value(claims)?).await?;
+            let signed = key.sign_request(wallet, &body, typ).await?;
             println!("{signed}");
         }
         Command::SignConnect {
@@ -282,22 +315,26 @@ async fn main() -> Result<()> {
             let key = Vault::open(&c.dir.join("wallet.age"), &pass)?
                 .identity
                 .context("missing signing identity")?;
-            let t = identity::now();
-            let claims = ConnectRequestClaims {
-                iss: key.did.clone(),
-                aud: wallet,
+            let payload = ConnectPayload {
+                wallet_did: wallet.clone(),
                 app_origin,
-                account_label: account_label.clone(),
                 account_id_hash: identity::sha256_hex(account_label.as_bytes()),
+                account_label,
                 challenge,
                 callback_url,
-                iat: t,
-                exp: t + 300,
             };
-            let signed = key
-                .sign(CONNECT_REQUEST_TYP, &serde_json::to_value(claims)?)
+            payload.check(&wallet)?;
+            let payload_json = serde_json::to_string(&payload)?;
+            let proof_jws = key
+                .sign_request(wallet, payload_json.as_bytes(), REQUEST_PROOF_TYP)
                 .await?;
-            println!("{signed}");
+            println!(
+                "{}",
+                serde_json::to_string(&SignedConnectRequest {
+                    proof_jws,
+                    payload_json
+                })?
+            );
         }
         Command::MigrateService {
             service_url,
@@ -382,7 +419,7 @@ async fn main() -> Result<()> {
             input,
             resume_handoff,
         } => transfer::restore(&c.dir, &input, &pass, resume_handoff).await?,
-        Command::HistoryName { .. } => unreachable!(),
+        Command::HistoryName { .. } | Command::VerifyWallet { .. } => unreachable!(),
     }
     Ok(())
 }

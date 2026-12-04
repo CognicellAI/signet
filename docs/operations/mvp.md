@@ -1,77 +1,104 @@
-# Run Signet (Headless API-Driven Wallet)
+# Run Signet v3 (A2A 1.0 Deterministic Wallet Agent)
 
-Signet runs as one Rust process per wallet directory (`0700`). The public listener (`:8090`) serves `POST /v1/invoke`, `POST /v1/attempts/{id}/result`, dynamic `/mcp`, and the wallet’s public `did.jsonl`. The headless Owner Control API (`127.0.0.1:8091/api/v1`) binds exclusively to loopback and authenticates with `Authorization: Bearer <owner_token>`.
+Signet v3 runs as one single-binary Rust process (`8.7 MB` stripped release binary) per wallet directory (`0700`). The public listener (`:8090`) serves `/.well-known/did.json`, `/.well-known/did.jsonl`, the DID-signed A2A `v1.0.0` Agent Card (`/.well-known/agent-card.json`), and strict A2A 1.0 JSON-RPC at `POST /a2a` (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`). The headless Owner Control API (`127.0.0.1:8091/api/v1`) binds exclusively to loopback and authenticates with `Authorization: Bearer <owner_token>`.
 
 ## 1. Build, test, and start a wallet
 
 ```sh
 cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 cargo build --release --locked
 SIGNET=./target/release/signet-core
 
-"$SIGNET" --dir ./alice init --address https://wallet.example.org/alice
-"$SIGNET" --dir ./alice serve --allowed-host wallet.example.org,localhost,127.0.0.1
+"$SIGNET" --dir ./alice init \
+  --address https://wallet.example.org/alice \
+  --service-url http://127.0.0.1:8090/a2a
+
+"$SIGNET" --dir ./alice serve \
+  --public-url http://127.0.0.1:8090 \
+  --visibility full \
+  --allowed-host wallet.example.org,localhost,127.0.0.1
 ```
 
-Read the generated loopback bearer token from `./alice/owner.token` (`0600`). Subscribe to real-time step-up events with `curl -N -H "Authorization: Bearer $(cat ./alice/owner.token)" http://127.0.0.1:8091/api/v1/events` or pass `--approval-webhook https://...` to `serve`.
+Read the generated loopback bearer token from `./alice/owner.token` (`0600`). Inspect the DID-signed A2A 1.0 Agent Card with `curl -s http://127.0.0.1:8090/.well-known/agent-card.json | jq .` or `a2a card get http://127.0.0.1:8090 -o json`. Subscribe to live owner approval events with `curl -N -H "Authorization: Bearer $(cat ./alice/owner.token)" http://127.0.0.1:8091/api/v1/events`.
 
-## 2. Pair an external `did:webvh` agent and grant Stripe bounded refunds
+## 2. Connect an external `did:webvh` agent and grant Stripe bounded refunds
 
 ```sh
 TOKEN=$(cat ./alice/owner.token)
 WALLET_DID=$(curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8091/api/v1/wallet | jq -r .wallet_did)
 
-# Bob initializes an external P-256 did:webvh agent (with preRotation enabled)
+# Bob initializes an external P-256 did:webvh agent (with preRotation + portable: true)
 AGENT_DID=$("$SIGNET" --dir ./bob init --address https://bob.example.org/support --p256)
 
-# Alice issues a pairing challenge and enrolls Bob's signed proof
-CHALLENGE=$(curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d "{\"did\":\"$AGENT_DID\"}" http://127.0.0.1:8091/api/v1/agents/challenges | jq -r .challenge)
-PROOF=$("$SIGNET" --dir ./bob enroll-proof --wallet "$WALLET_DID" --challenge "$CHALLENGE")
-curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d "{\"proof\":\"$PROOF\"}" http://127.0.0.1:8091/api/v1/agents/enroll | jq .
+# Browser-mediated Connect: Bob signs `{ proof_jws, payload_json }` using the generic request-integrity proof;
+# Alice inspects (repeatable, consumes no nonce) & confirms in her Wallet UI
+CONNECT_REQ=$("$SIGNET" --dir ./bob sign-connect \
+  --wallet "$WALLET_DID" \
+  --app-origin https://app.bob.example \
+  --account-label alice@acme.com \
+  --challenge "demo_challenge_123456" \
+  --callback-url https://app.bob.example/connect/callback)
 
-# Alice connects her Stripe key (safe to test live with sk_test_...) and creates a bounded grant:
-# Max $50.00 USD, max 3 calls, auto <= $25.00, one-tap step-up above $25.00 (10-minute approval window)
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d "$CONNECT_REQ" http://127.0.0.1:8091/api/v1/connect/inspect | jq .
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d "$CONNECT_REQ" http://127.0.0.1:8091/api/v1/connect/confirm | jq .
+
+# Alice connects Stripe (Test Mode sk_test_...) and creates a bounded grant with cumulative budget_max:
+# Max $50/charge, $150 total cumulative budget, max 5 calls, auto <= $25, step-up > $25
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"handle":"stripe-main","credential":{"type":"stripe","api_key":"sk_test_replace_me"}}' \
   http://127.0.0.1:8091/api/v1/accounts | jq .
 
 EXPIRES=$(( $(date +%s) + 3600 ))
 GRANT_ID=$(curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d "{\"agent\":\"$AGENT_DID\",\"credential\":\"stripe-main\",\"op\":\"stripe.refund.create.v1\",\"target\":{\"max_amount_cents\":5000,\"currency\":\"usd\",\"step_up_above_cents\":2500},\"expires\":$EXPIRES,\"limit\":3,\"step_up\":false,\"approval_ttl\":600}" \
-  http://127.0.0.1:8091/api/v1/grants | jq -r .grant_id)
+  -d "{\"agent_did\":\"$AGENT_DID\",\"credential_handle\":\"stripe-main\",\"op\":\"stripe.refund.create.v1\",\"target\":{\"max_amount_cents\":5000,\"currency\":\"usd\",\"step_up_above_cents\":2500},\"limit_calls\":5,\"budget_max\":15000,\"expires_at\":$EXPIRES,\"step_up\":false,\"approval_ttl\":600}" \
+  http://127.0.0.1:8091/api/v1/grants | jq -r .id)
 ```
 
-## 3. Invoke directly or wrap any MCP client in < 10 minutes
+## 3. Invoke over strict A2A `v1.0.0` JSON-RPC (`POST /a2a`)
 
-**Direct signed HTTP call (`POST /v1/invoke`):**
 ```sh
-ARGS='{"charge":"ch_test_123","amount_cents":1850,"currency":"usd","reason":"requested_by_customer"}'
-JWS=$(printf '%s' "$ARGS" | "$SIGNET" --dir ./bob sign --wallet "$WALLET_DID" --grant "$GRANT_ID" --op stripe.refund.create.v1)
-curl -s -X POST -H "Content-Type: application/json" -H "Signet-Intent: $JWS" \
-  -d "{\"op\":\"stripe.refund.create.v1\",\"args\":$ARGS}" http://127.0.0.1:8090/v1/invoke | jq .
+BODY=$(cat <<EOF
+{"jsonrpc":"2.0","id":"rpc-1","method":"SendMessage","params":{"message":{"messageId":"msg-1","role":"ROLE_USER","parts":[{"mediaType":"application/json","data":{"wallet_did":"$WALLET_DID","request_id":"req-refund-001","action":"invoke","op":"stripe.refund.create.v1","grant_id":"$GRANT_ID","args":{"charge":"ch_test_123","amount_cents":1850,"currency":"usd","reason":"requested_by_customer"}}}]}}}
+EOF
+)
+PROOF=$(printf '%s' "$BODY" | "$SIGNET" --dir ./bob sign-request --wallet "$WALLET_DID")
+
+curl -s -X POST \
+  -H "Content-Type: application/a2a+json" \
+  -H "A2A-Version: 1.0" \
+  -H "Authorization: SignetProof $PROOF" \
+  -d "$BODY" http://127.0.0.1:8090/a2a | jq .
 ```
 
-**Drop-in local MCP signing proxy (`scripts/mcp-signing-proxy.py`):**
+When a call triggers `TASK_STATE_AUTH_REQUIRED` (either JIT grant or `$42.00 > $25.00` step-up), Alice approves (optionally narrowing limits) via `POST /api/v1/tasks/{task_id}/approve`, while Bob streams completion via A2A `SubscribeToTask` or polls via `GetTask`.
+
+## 4. Portability: export, handoff, service move & domain rename
+
 ```sh
-python3 scripts/mcp-signing-proxy.py --binary "$SIGNET" --dir ./bob --passphrase-file ./bob.pass \
-  proxy --listen 127.0.0.1:8095 --upstream http://127.0.0.1:8090/mcp \
-  --wallet "$WALLET_DID" --grant "stripe.refund.create.v1=$GRANT_ID"
+# Planned handoff (fences source ./alice so it can no longer open)
+"$SIGNET" --dir ./alice export ./handoff.signet --handoff
+"$SIGNET" --dir ./alice-new restore ./handoff.signet --resume-handoff
+
+# Case 5A: Service Host Move (same DID, new A2A service URL + rotated auth key)
+"$SIGNET" --dir ./alice-new migrate-service --service-url https://new-box.example/a2a --rotate-key
+
+# Case 5B: Portable Domain Rename (new DID, immutable wallet_scid, all grants preserved)
+"$SIGNET" --dir ./alice-new migrate-domain \
+  --new-address https://new-home.example \
+  --service-url https://new-home.example/a2a \
+  --rotate-key
 ```
-Point any standard MCP client at `http://127.0.0.1:8095/mcp`—`initialize` and `tools/list` pass straight through, and every `tools/call` is signed automatically.
 
-When a call triggers `step_up` (e.g., `$42.00` > `$25.00`), Alice approves it via `POST /api/v1/attempts/{attempt_id}/approve` and Bob’s agent retrieves the completed receipt via `POST /v1/attempts/{attempt_id}/result` signed with `"$SIGNET" --dir ./bob sign-attempt-query`.
-
-## 4. Back up, move, and run acceptance suites
+## 5. Run live demo & verification suites
 
 ```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 python3 scripts/verify-wire.py
-python3 -m unittest tests/test_kennel_acceptance.py
+python3 examples/finbrief/run.py --binary target/release/signet-core --mock-agent
 ```
 
-- **S3 + transfer acceptance:** `python3 scripts/accept-s3.py --endpoint http://127.0.0.1:9000`
-- **Live Stripe Test Mode acceptance:** `STRIPE_TEST_SECRET_KEY=sk_test_... python3 scripts/accept-stripe.py`
+Use the [FinBrief guide](../../examples/finbrief/README.md) to run the same workflow with a real AGS signer and KennelAMS agent.

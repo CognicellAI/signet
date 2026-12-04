@@ -1,8 +1,8 @@
 # Experimental Note: Direct Mid-Run Outbound A2A in KennelAMS + Agentgateway
 
-> **Status:** Experimental / Future Exploration (not required for Signet v3)  
+> **Status:** Superseded by the full architecture proposal at [`docs/proposals/governed-outbound-a2a-architecture.md`](../proposals/governed-outbound-a2a-architecture.md)  
 > **Date:** December 2026  
-> **Related:** [Signet v3 Proposal](../v3-a2a-wallet-agent-proposal.md) · KennelAMS `docs/architecture/15-mcp-registry-runtime-and-dynamic-flows.md`
+> **Related:** [Governed Outbound A2A Proposal](../proposals/governed-outbound-a2a-architecture.md) · [Signet v3 Proposal](../v3-a2a-wallet-agent-proposal.md) · KennelAMS `docs/architecture/15-mcp-registry-runtime-and-dynamic-flows.md`
 
 ---
 

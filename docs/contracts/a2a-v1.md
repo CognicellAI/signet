@@ -70,6 +70,8 @@ Every `POST /a2a` call MUST include `Authorization: SignetProof <compact_jws>`:
 
 - `action`: `"request_grant"` or `"invoke"`.
 - Returns JSON-RPC `result: { "task": <A2aTask> }`.
+- For a multi-call JIT grant, the owner approval must explicitly set `step_up: false` to permit unattended invocations. The default requires owner interaction on future runs.
+- When a grant is assigned, the authenticated task includes `metadata.grant_id`. The caller can name that grant on later invocations. Each invocation still requires a fresh request proof and current authorization.
 - Retrying an identical `(iss, request_id)` returns the existing `<A2aTask>`. Mutating payload under an existing `(iss, request_id)` returns JSON-RPC error `-32010` (HTTP `409 Conflict`).
 
 ### 4.2 `GetTask` / `CancelTask` / `SubscribeToTask`
@@ -83,7 +85,7 @@ Every `POST /a2a` call MUST include `Authorization: SignetProof <compact_jws>`:
 
 ## 5. Browser-Mediated Connect (`Owner Control API :8091`)
 
-1. Caller web app creates a session-bound `connect_request` JWT (`typ: "signet-connect-request+jwt"`) with `{ iss: bob_agent_did, app_origin, account_label, account_id_hash, challenge, callback_url, iat, exp }`.
-2. Owner UI calls `POST /api/v1/connect/inspect` to resolve & verify Bob’s `did:webvh` and display `(app_origin, bob_agent_did, account_label)`.
+1. On the authenticated Connect click, the app creates a fresh session challenge and serializes `{ wallet_did, app_origin, account_label, account_id_hash, challenge, callback_url }` once as UTF-8 JSON. Both owner endpoints accept the envelope `{ "proof_jws": "...", "payload_json": "<exact JSON string>" }`. Sign the bytes of that string with the generic proof from §3 (including its 120-second lifetime cap). The signature binds those bytes, including whitespace, before payload parsing. The wallet checks both the signed audience and payload wallet DID. The callback must share the signed app origin.
+2. Owner UI calls `POST /api/v1/connect/inspect` to resolve & verify Bob’s `did:webvh` and display `(app_origin, bob_agent_did, account_label)`. Inspection is repeatable and consumes neither nonce. Confirmation atomically records the proof nonce and the agent-scoped challenge alongside the connection. Re-signing a used challenge fails.
 3. On owner tap, Owner UI calls `POST /api/v1/connect/confirm`, pinning Bob’s `did:webvh` with `(app_origin, account_label)` and returning `connect_proof` (`typ: "signet-connect-proof+jwt"`) signed by the wallet over `(iss: wallet_did, wallet_scid, aud: bob_agent_did, app_origin, account_id_hash, challenge, card_sha256, iat, exp)`.
-4. Browser submits `connect_proof` back to the initiating app session.
+4. The app verifies wallet history, card, wallet signature, expiry, SCID, card hash, agent audience, origin, account hash, and outstanding one-time browser-session challenge before accepting the callback. Connecting creates zero grants.

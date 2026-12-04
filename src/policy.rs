@@ -91,6 +91,9 @@ pub struct WalletSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentConnection {
+    pub proof_jti: String,
+    pub challenge: String,
+    pub proof_expires_at: i64,
     pub app_origin: String,
     pub account_label: String,
 }
@@ -269,6 +272,9 @@ impl TaskRecord {
             "contextId": self.context_id,
             "status": status,
         });
+        if let Some(id) = &self.grant_id {
+            out["metadata"] = json!({ "grant_id": id });
+        }
         if let Some(art) = &self.artifact {
             let redacted = match self.artifact_expires_at {
                 Some(exp) if now >= exp => json!({
@@ -689,10 +695,34 @@ impl PolicyStore for SqlitePolicyStore {
         let domain = identity::domain_of_did(did);
 
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let existing = sqlx::query("SELECT history, connected, app_origin, account_label FROM agents WHERE did=?1")
-            .bind(did)
-            .fetch_optional(&mut *tx)
-            .await?;
+        if let Some(c) = &connection {
+            ensure!(
+                c.proof_expires_at > identity::now() - 30,
+                "expired connect proof"
+            );
+            for (key, expiry) in [
+                (&c.proof_jti, c.proof_expires_at + 30),
+                (&format!("connect:{}", c.challenge), i64::MAX),
+            ] {
+                let inserted =
+                    sqlx::query("INSERT OR IGNORE INTO nonces (iss,jti,expires_at) VALUES (?,?,?)")
+                        .bind(did)
+                        .bind(key)
+                        .bind(expiry)
+                        .execute(&mut *tx)
+                        .await?;
+                ensure!(
+                    inserted.rows_affected() == 1,
+                    "connect proof or challenge already used"
+                );
+            }
+        }
+        let existing = sqlx::query(
+            "SELECT history, connected, app_origin, account_label FROM agents WHERE did=?1",
+        )
+        .bind(did)
+        .fetch_optional(&mut *tx)
+        .await?;
 
         if let Some(row) = existing {
             let old_history: String = row.try_get("history")?;
@@ -1414,10 +1444,10 @@ impl PolicyStore for SqlitePolicyStore {
                         expires_in > 0 && expires_in <= req_ttl,
                         "approved expiry cannot exceed requested TTL"
                     );
-                    let step_up = approval
-                        .step_up
-                        .or_else(|| jit.and_then(|j| j.step_up))
-                        .unwrap_or(limit_calls > 1);
+                    // Only the owner's approval can enable unattended recurring use.
+                    let step_up = approval.step_up.unwrap_or_else(|| {
+                        limit_calls > 1 || jit.and_then(|j| j.step_up).unwrap_or(false)
+                    });
                     let approval_ttl = approval.approval_ttl.unwrap_or(DEFAULT_APPROVAL_TTL_SECS);
                     let expires_at = now + expires_in;
                     let new_grant = NewGrant {
