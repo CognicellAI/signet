@@ -7,11 +7,9 @@ removes a uniquely named test bucket. The script prints only acceptance results.
 
 import argparse
 import hashlib
-import http.cookiejar
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import shutil
 import socket
@@ -20,7 +18,6 @@ import subprocess
 import tempfile
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 
 
@@ -95,16 +92,16 @@ def accept(args, directory):
             f"127.0.0.1:{owner_port}",
         ]
     )
-    owner = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
-    )
-    url = f"http://127.0.0.1:{owner_port}"
+    url = f"http://127.0.0.1:{owner_port}/api/v1"
+    owner_headers = {"Content-Type": "application/json"}
 
-    def post(action, fields):
-        with owner.open(
-            url + "/" + action, urllib.parse.urlencode(fields).encode(), timeout=10
-        ) as res:
-            return res.read().decode()
+    def api(method, path, payload=None):
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(
+            f"{url}/{path.lstrip('/')}", data, owner_headers, method=method
+        )
+        with urllib.request.urlopen(req, timeout=10) as res:
+            return json.loads(res.read().decode())
 
     counter = 0
     headers = {
@@ -145,18 +142,20 @@ def accept(args, directory):
         for _ in range(200):
             if server.poll() is not None:
                 raise RuntimeError("wallet exited")
-            try:
-                owner.open(url, timeout=1).close()
-                break
-            except OSError:
-                time.sleep(0.1)
-        html = post(
-            "login", {"value": (directory / "wallet" / "owner.token").read_text()}
-        )
-        csrf = re.search(r'name="csrf" value="([^"]+)"', html)[1]
-        n = post("challenge", {"csrf": csrf, "value": agent})
+            token_path = directory / "wallet" / "owner.token"
+            if token_path.exists():
+                owner_headers["Authorization"] = (
+                    "Bearer " + token_path.read_text().strip()
+                )
+                try:
+                    api("GET", "wallet")
+                    break
+                except OSError:
+                    pass
+            time.sleep(0.1)
+        n = api("POST", "agents/challenges", {"did": agent})["challenge"]
         proof = cli("signer", "enroll-proof", "--wallet", wallet, "--challenge", n)
-        post("enroll", {"csrf": csrf, "value": proof})
+        api("POST", "agents/enroll", {"proof": proof})
         creds = {
             "type": "s3",
             "region": "us-east-1",
@@ -164,26 +163,22 @@ def accept(args, directory):
             "access_key": os.environ["AWS_ACCESS_KEY_ID"],
             "secret_key": os.environ["AWS_SECRET_ACCESS_KEY"],
         }
-        post("credential", {"csrf": csrf, "id": "storage", "value": json.dumps(creds)})
+        api("POST", "accounts", {"handle": "storage", "credential": creds})
         target = {"bucket": bucket, "key": "allowed.txt"}
         op = "s3.object.get.v1"
-        grant = post(
-            "grant",
+        grant = api(
+            "POST",
+            "grants",
             {
-                "csrf": csrf,
-                "value": json.dumps(
-                    {
-                        "agent": agent,
-                        "credential": "storage",
-                        "op": op,
-                        "target": target,
-                        "expires": int(time.time()) + 600,
-                        "limit": 5,
-                        "step_up": False,
-                    }
-                ),
+                "agent": agent,
+                "credential": "storage",
+                "op": op,
+                "target": target,
+                "expires": int(time.time()) + 600,
+                "limit": 5,
+                "step_up": False,
             },
-        )
+        )["grant_id"]
         aws("create-bucket", "--bucket", bucket)
         created = True
         payload = directory / "data"
@@ -239,25 +234,21 @@ def accept(args, directory):
         else:
             raise AssertionError("S3 accepted a changed key")
         assert rpc("tools/call", call, token)["isError"]
-        post("revoke", {"csrf": csrf, "id": grant})
+        api("POST", f"grants/{grant}/revoke", {})
         assert rpc("tools/call", call, sign())["isError"]
-        active = post(
-            "grant",
+        active = api(
+            "POST",
+            "grants",
             {
-                "csrf": csrf,
-                "value": json.dumps(
-                    {
-                        "agent": agent,
-                        "credential": "storage",
-                        "op": op,
-                        "target": target,
-                        "expires": int(time.time()) + 1800,
-                        "limit": 5,
-                        "step_up": False,
-                    }
-                ),
+                "agent": agent,
+                "credential": "storage",
+                "op": op,
+                "target": target,
+                "expires": int(time.time()) + 1800,
+                "limit": 5,
+                "step_up": False,
             },
-        )
+        )["grant_id"]
 
         def active_proof():
             return cli(

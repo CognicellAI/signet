@@ -1,2 +1,5 @@
 /target/
 .DS_Store
+/signet-explainer/.hyperframes/
+/signet-explainer/.thumbnails/
+/signet-explainer/.waveform-cache/

@@ -1,212 +1,338 @@
-use anyhow::ensure;
-use askama::Template;
-use axum::{
-    Form, Router,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, post},
-};
-use serde::Deserialize;
-use signet_core::{
-    identity,
-    policy::Grant,
-    providers::{COMMENT, GET},
-    runtime::Runtime,
+//! Layer-3 Headless Owner Control API (`/api/v1/...` + SSE `/api/v1/events`, ADR-0005).
+//!
+//! No HTML templates, no browser cookies (`127.0.0.1` cross-port cookie risk eliminated, H4).
+//! Every request must pass strict `Host` validation, reject cross-site browser `Origin` /
+//! `Sec-Fetch-Site` headers, and present `Authorization: Bearer <owner_token>` verified in
+//! constant time.
+
+use crate::{
+    policy::{AccessRequestApproval, Grant},
+    runtime::WalletService,
     vault::Credential,
 };
-use sqlx::Row;
-use std::sync::Arc;
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, Request, StatusCode, header},
+    middleware::{self, Next},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
+    routing::{delete, get, post},
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
+use tokio_stream::{Stream, StreamExt as _, wrappers::BroadcastStream};
+use tower::limit::ConcurrencyLimitLayer;
 
-#[derive(Template)]
-#[template(path = "owner.html")]
-struct Page<'a> {
-    did: &'a str,
-    csrf: &'a str,
-    handles: Vec<String>,
-    agents: Vec<String>,
-    grants: Vec<String>,
-    attempts: Vec<(String, String, String)>,
+#[derive(Clone)]
+struct OwnerState {
+    service: Arc<WalletService>,
+    allowed_hosts: Arc<Vec<String>>,
 }
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Input {
-    csrf: String,
-    value: String,
-    id: String,
-    provider: String,
-    token: String,
-    region: String,
-    endpoint: String,
-    access_key: String,
-    secret_key: String,
-    agent: String,
-    credential: String,
-    op: String,
-    owner: String,
-    repo: String,
-    issue: Option<u64>,
-    bucket: String,
-    key: String,
-    minutes: Option<i64>,
-    allowance: Option<i64>,
-    approval: String,
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectAccountRequest {
+    handle: String,
+    credential: Credential,
 }
-impl Input {
-    fn grant(&self) -> anyhow::Result<Grant> {
-        if !self.value.is_empty() {
-            return Ok(serde_json::from_str(&self.value)?);
-        }
-        let target = match self.op.as_str() {
-            GET => serde_json::json!({"bucket":self.bucket,"key":self.key}),
-            COMMENT => serde_json::json!({"owner":self.owner,"repo":self.repo,"issue":self.issue}),
-            _ => anyhow::bail!("unsupported operation"),
-        };
-        let minutes = self.minutes.unwrap_or(0);
-        ensure!(
-            (1..=525600).contains(&minutes),
-            "choose a duration between one minute and a year"
-        );
-        ensure!(
-            matches!(self.approval.as_str(), "step_up" | "auto"),
-            "choose approval mode"
-        );
-        Ok(Grant {
-            agent: self.agent.clone(),
-            credential: self.credential.clone(),
-            op: self.op.clone(),
-            target,
-            expires: identity::now() + minutes * 60,
-            limit: self.allowance.unwrap_or(0),
-            step_up: self.approval == "step_up",
-        })
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChallengeRequest {
+    did: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnrollRequest {
+    proof: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateHostRequest {
+    label: String,
+}
+
+fn ct_matches(a: &str, b: &str) -> bool {
+    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+fn host_allowed(headers: &HeaderMap, allowed: &[String]) -> bool {
+    let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let normalized = raw.trim().to_ascii_lowercase();
+    allowed.iter().any(|h| h == &normalized)
+}
+
+fn browser_headers_safe(headers: &HeaderMap) -> bool {
+    if headers.contains_key(header::ORIGIN) {
+        return false;
     }
-}
-fn matches(a: &str, b: &str) -> bool {
-    bool::from(a.as_bytes().ct_eq(b.as_bytes()))
-}
-fn signed_in(h: &HeaderMap, w: &Runtime) -> bool {
-    h.get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .split(';')
-        .filter_map(|item| item.trim().strip_prefix("signet_owner="))
-        .any(|v| matches(v, &w.session))
-}
-async fn home(State(w): State<Arc<Runtime>>, h: HeaderMap) -> Response {
-    if !signed_in(&h, &w) {
-        return Html("<!doctype html><title>Unlock Signet</title><form method='post' action='/login'><label>Local owner token <input type='password' name='value' required></label><button>Sign in</button></form>").into_response();
+    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok())
+        && site != "none"
+    {
+        return false;
     }
-    match page(&w).await {
-        Ok(p) => Html(p).into_response(),
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
+    true
 }
-async fn page(w: &Runtime) -> anyhow::Result<String> {
-    let handles = w.custody.accounts().await.into_keys().collect();
-    let agents = sqlx::query_scalar("SELECT did FROM agents ORDER BY did")
-        .fetch_all(&w.store.pool)
-        .await?;
-    let grants=sqlx::query("SELECT id,agent,op,target,revoked,expires,allowance FROM grants ORDER BY rowid DESC LIMIT 100").fetch_all(&w.store.pool).await?.into_iter().map(|r|format!("{} · {} · {} {} · {} · remaining {} · expires {}", r.get::<String,_>(0),r.get::<String,_>(1),r.get::<String,_>(2),r.get::<String,_>(3),if r.get::<bool,_>(4){"revoked"}else{"active"},r.get::<i64,_>(6),r.get::<i64,_>(5))).collect();
-    sqlx::query("UPDATE attempts SET state='expired',pending_args=NULL WHERE state IN ('pending','ready') AND expires<=?").bind(identity::now()).execute(&w.store.pool).await?;
-    let attempts=sqlx::query("SELECT a.id,a.state,a.agent,g.op,a.pending_args,a.grant_id FROM attempts a JOIN grants g ON a.grant_id=g.id ORDER BY a.rowid DESC LIMIT 100").fetch_all(&w.store.pool).await?.into_iter().map(|r|(r.get(0),r.get(1),format!("{} · {} · grant {}\n{}",r.get::<String,_>(2),r.get::<String,_>(3),r.get::<String,_>(5),r.get::<Option<String>,_>(4).unwrap_or_default()))).collect();
-    Ok(Page {
-        did: &w.store.wallet,
-        csrf: &w.csrf,
-        handles,
-        agents,
-        grants,
-        attempts,
+
+fn bearer_valid(headers: &HeaderMap, expected: &str) -> bool {
+    let mut auths = headers.get_all(header::AUTHORIZATION).iter();
+    let Some(raw) = auths.next().and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    if auths.next().is_some() {
+        return false;
     }
-    .render()?)
+    let Some(token) = raw.strip_prefix("Bearer ") else {
+        return false;
+    };
+    ct_matches(token.trim(), expected)
 }
-async fn login(State(w): State<Arc<Runtime>>, Form(f): Form<Input>) -> Response {
-    if !matches(&f.value, &w.owner_token) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    (
-        [(
-            header::SET_COOKIE,
-            format!(
-                "signet_owner={}; HttpOnly; SameSite=Strict; Path=/",
-                w.session
-            ),
-        )],
-        Redirect::to("/"),
-    )
-        .into_response()
+
+fn api_error(status: StatusCode, msg: &str) -> Response {
+    (status, Json(json!({ "error": msg }))).into_response()
 }
-async fn change(
-    State(w): State<Arc<Runtime>>,
-    Path(action): Path<String>,
-    h: HeaderMap,
-    Form(f): Form<Input>,
+
+async fn guard(
+    State(st): State<OwnerState>,
+    req: Request<axum::body::Body>,
+    next: Next,
 ) -> Response {
-    if !signed_in(&h, &w) || !matches(&w.csrf, &f.csrf) {
-        return StatusCode::FORBIDDEN.into_response();
+    let headers = req.headers();
+    if !host_allowed(headers, &st.allowed_hosts) || !browser_headers_safe(headers) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden host or browser origin");
     }
-    match run(&w, &action, f).await {
-        Ok(Some(v)) => v.into_response(),
-        Ok(None) => Redirect::to("/").into_response(),
-        Err(_) => (StatusCode::BAD_REQUEST, "Wallet declined this change.").into_response(),
+    if !bearer_valid(headers, &st.service.owner_token) {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid owner bearer token",
+        );
+    }
+    let mut res = next.run(req).await;
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    res.headers_mut()
+        .insert("x-content-type-options", "nosniff".parse().unwrap());
+    res
+}
+
+async fn get_wallet(State(st): State<OwnerState>) -> Response {
+    Json(st.service.wallet_info()).into_response()
+}
+
+async fn list_accounts(State(st): State<OwnerState>) -> Response {
+    Json(json!({ "accounts": st.service.list_accounts().await })).into_response()
+}
+
+async fn connect_account(
+    State(st): State<OwnerState>,
+    Json(req): Json<ConnectAccountRequest>,
+) -> Response {
+    match st.service.connect_account(req.handle, req.credential).await {
+        Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "wallet declined account connection",
+        ),
     }
 }
-async fn run(w: &Runtime, action: &str, f: Input) -> anyhow::Result<Option<String>> {
-    match action {
-        "credential" => {
-            let credential = if !f.value.is_empty() {
-                serde_json::from_str(&f.value)?
-            } else {
-                match f.provider.as_str() {
-                    "github" => Credential::Github { token: f.token },
-                    "s3" => Credential::S3 {
-                        region: f.region,
-                        endpoint: f.endpoint,
-                        access_key: f.access_key,
-                        secret_key: f.secret_key,
-                    },
-                    _ => anyhow::bail!("unsupported credential"),
-                }
-            };
-            w.custody.connect(f.id, credential).await?
-        }
-        "challenge" => return Ok(Some(w.store.challenge(f.value.trim()).await?)),
-        "enroll" => {
-            let (_, claims) = identity::inspect::<identity::Enrollment>(&f.value)?;
-            let outstanding: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM challenges WHERE nonce=? AND did=? AND expires>?)",
-            )
-            .bind(&claims.nonce)
-            .bind(&claims.iss)
-            .bind(identity::now())
-            .fetch_one(&w.store.pool)
-            .await?;
-            ensure!(outstanding, "unknown enrollment");
-            let history = w.history(&claims.iss).await?;
-            w.store.enroll(&f.value, &history).await?;
-        }
-        "grant" => {
-            let g = f.grant()?;
-            ensure!(
-                w.custody.accounts().await.get(&g.credential) == Some(&g.op),
-                "credential mismatch"
-            );
-            return Ok(Some(w.store.grant(&g).await?));
-        }
-        "revoke" => {
-            let _lock = w.dispatch.lock().await;
-            w.store.revoke(&f.id).await?;
-        }
-        "approve" => w.store.approve(&f.id).await?,
-        _ => anyhow::bail!("unknown action"),
+
+async fn delete_account(State(st): State<OwnerState>, Path(handle): Path<String>) -> Response {
+    match st.service.disconnect_account(&handle).await {
+        Ok(()) => Json(json!({ "deleted": handle })).into_response(),
+        Err(_) => api_error(StatusCode::NOT_FOUND, "unknown account handle"),
     }
-    Ok(None)
 }
-pub fn router(w: Arc<Runtime>) -> Router {
-    Router::new().route("/",get(home)).route("/login",post(login)).route("/{action}",post(change)).layer(axum::middleware::map_response(|mut r:Response|async move{
-        r.headers_mut().insert(header::CACHE_CONTROL,"no-store".parse().unwrap());
-        r.headers_mut().insert(header::CONTENT_SECURITY_POLICY,"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'".parse().unwrap());
-        r.headers_mut().insert("referrer-policy","no-referrer".parse().unwrap());r
-    })).with_state(w)
+
+async fn create_challenge(
+    State(st): State<OwnerState>,
+    Json(req): Json<ChallengeRequest>,
+) -> Response {
+    match st.service.create_challenge(&req.did).await {
+        Ok(challenge) => {
+            (StatusCode::CREATED, Json(json!({ "challenge": challenge }))).into_response()
+        }
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid agent DID"),
+    }
+}
+
+async fn enroll_agent(State(st): State<OwnerState>, Json(req): Json<EnrollRequest>) -> Response {
+    match st.service.enroll_agent(&req.proof).await {
+        Ok(agent) => (StatusCode::CREATED, Json(agent)).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "enrollment verification failed"),
+    }
+}
+
+async fn list_agents(State(st): State<OwnerState>) -> Response {
+    match st.service.list_agents().await {
+        Ok(agents) => Json(json!({ "agents": agents })).into_response(),
+        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policy store unavailable"),
+    }
+}
+
+async fn create_grant(State(st): State<OwnerState>, Json(grant): Json<Grant>) -> Response {
+    match st.service.create_grant(&grant).await {
+        Ok(grant_id) => {
+            (StatusCode::CREATED, Json(json!({ "grant_id": grant_id }))).into_response()
+        }
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "wallet declined grant"),
+    }
+}
+
+async fn list_grants(State(st): State<OwnerState>) -> Response {
+    match st.service.list_grants().await {
+        Ok(grants) => Json(json!({ "grants": grants })).into_response(),
+        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policy store unavailable"),
+    }
+}
+
+async fn revoke_grant(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
+    match st.service.revoke_grant(&id).await {
+        Ok(()) => Json(json!({ "revoked": id })).into_response(),
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "grant is unknown or already revoked",
+        ),
+    }
+}
+
+async fn list_attempts(State(st): State<OwnerState>) -> Response {
+    match st.service.list_attempts().await {
+        Ok(attempts) => Json(json!({ "attempts": attempts })).into_response(),
+        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policy store unavailable"),
+    }
+}
+
+async fn approve_attempt(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
+    match st.service.approve_attempt(&id).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "approval expired, revoked, or invalid",
+        ),
+    }
+}
+
+async fn deny_attempt(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
+    match st.service.deny_attempt(&id).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "attempt is not pending"),
+    }
+}
+
+async fn create_host(State(st): State<OwnerState>, Json(req): Json<CreateHostRequest>) -> Response {
+    match st.service.create_host(&req.label).await {
+        Ok(created) => (StatusCode::CREATED, Json(created)).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid host label"),
+    }
+}
+
+async fn list_hosts(State(st): State<OwnerState>) -> Response {
+    match st.service.list_hosts().await {
+        Ok(hosts) => Json(json!({ "hosts": hosts })).into_response(),
+        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policy store unavailable"),
+    }
+}
+
+async fn revoke_host(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
+    match st.service.revoke_host(&id).await {
+        Ok(()) => Json(json!({ "revoked": id })).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "unknown or already revoked host"),
+    }
+}
+
+async fn list_access_requests(State(st): State<OwnerState>) -> Response {
+    match st.service.list_access_requests().await {
+        Ok(requests) => Json(json!({ "access_requests": requests })).into_response(),
+        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policy store unavailable"),
+    }
+}
+
+async fn approve_access_request(
+    State(st): State<OwnerState>,
+    Path(id): Path<String>,
+    Json(approval): Json<AccessRequestApproval>,
+) -> Response {
+    match st.service.approve_access_request(&id, &approval).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "access request approval invalid, expired, or credential mismatched",
+        ),
+    }
+}
+
+async fn deny_access_request(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
+    match st.service.deny_access_request(&id).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "access request is not pending"),
+    }
+}
+
+async fn events_sse(
+    State(st): State<OwnerState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = st.service.subscribe_events();
+    let stream = BroadcastStream::new(rx).filter_map(|msg| {
+        let evt = msg.ok()?;
+        let data = serde_json::to_string(&evt).ok()?;
+        Some(Ok(Event::default().event(evt.kind).data(data)))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+pub fn allowed_loopback_hosts(addr: SocketAddr) -> Vec<String> {
+    let port = addr.port();
+    let ip = addr.ip();
+    let mut hosts = vec![
+        format!("{ip}:{port}").to_ascii_lowercase(),
+        format!("localhost:{port}"),
+    ];
+    if ip.is_ipv6() {
+        hosts.push(format!("[{ip}]:{port}").to_ascii_lowercase());
+    }
+    hosts
+}
+
+pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
+    let state = OwnerState {
+        service,
+        allowed_hosts: Arc::new(allowed_loopback_hosts(bound_addr)),
+    };
+    let api: Router<OwnerState> = Router::new()
+        .route("/wallet", get(get_wallet))
+        .route("/accounts", get(list_accounts).post(connect_account))
+        .route("/accounts/{handle}", delete(delete_account))
+        .route("/agents", get(list_agents))
+        .route("/agents/challenges", post(create_challenge))
+        .route("/agents/enroll", post(enroll_agent))
+        .route("/grants", get(list_grants).post(create_grant))
+        .route("/grants/{id}/revoke", post(revoke_grant))
+        .route("/attempts", get(list_attempts))
+        .route("/attempts/{id}/approve", post(approve_attempt))
+        .route("/attempts/{id}/deny", post(deny_attempt))
+        .route("/hosts", get(list_hosts).post(create_host))
+        .route("/hosts/{id}/revoke", post(revoke_host))
+        .route("/access-requests", get(list_access_requests))
+        .route(
+            "/access-requests/{id}/approve",
+            post(approve_access_request),
+        )
+        .route("/access-requests/{id}/deny", post(deny_access_request))
+        .route("/events", get(events_sse));
+
+    Router::new()
+        .nest("/api/v1", api)
+        .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(ConcurrencyLimitLayer::new(32))
+        .with_state(state)
 }

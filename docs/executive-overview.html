@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Signet · Executive overview</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;family=Instrument+Serif:ital@0;1&amp;display=swap">
+<style>
+* { box-sizing: border-box; } body { margin: 0; color: #2d3142; background: #f5f5f5; font-family: Geist,system-ui,sans-serif; }
+main { max-width: 1432px; margin: auto; padding: 36px clamp(16px,3vw,44px) 20px; }
+header { border-bottom: 1px solid #bfc0c0; padding-bottom: 18px; } header small,.tag { font-family: 'Geist Mono',ui-monospace,monospace; font-size: 11px; letter-spacing: .05em; }
+header small { color: #4f5d75; text-transform: uppercase; } h1 { font: 400 clamp(36px,4.5vw,64px)/1 'Instrument Serif',Georgia,serif; margin: 12px 0; } header p { margin: 0; font-size: 16px; line-height: 1.5; }
+.diagram-container { width: 100%; overflow-x: auto; } svg { display: block; width: 100%; min-width: 1280px; } .name { font-size: 19px; font-weight: 600; } .body { font-size: 14px; } .step { font-size: 13.5px; font-weight: 500; } .callout { font: italic 25px 'Instrument Serif',Georgia,serif; }
+@media print { main { padding: 0; } svg { min-width: 0; } .diagram-container { overflow: visible; } }
+</style></head><body><main><header><small>Signet · High-level architecture · Provider-agnostic overview</small><h1>Asymmetric delegation, owned by you</h1><p>External AI agents request exact actions without ever holding your credentials. Your portable Signet wallet verifies who is asking, enforces hard bounds, and keeps the kill-switch in your hands.</p></header>
+<div class="diagram-container" tabindex="0" role="region" aria-label="Scrollable diagram"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="exec-overview-title exec-overview-desc">
+<title id="exec-overview-title">Signet provider-agnostic executive overview</title><desc id="exec-overview-desc">An external AI agent with a verifiable cryptographic identity sends a signed per-action request to the account owner's portable Signet wallet. The wallet verifies identity, checks target, dollar, and quota limits, optionally asks the owner for step-up approval, and either proxies a single approved call with injected credentials (Mode A) or mints a short-lived single-target capability (Mode B).</desc>
+<defs><marker id="blue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1L7 4L0 7Z" fill="#2e5aa8"/></marker><marker id="muted" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1L7 4L0 7Z" fill="#4f5d75"/></marker><marker id="accent" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1L7 4L0 7Z" fill="#bf4520"/></marker></defs>
+<rect width="1280" height="720" fill="#f5f5f5"/>
+
+<!-- Zone 1: External Execution -->
+<rect x="44" y="156" width="292" height="352" rx="8" fill="#efefef" stroke="#858b99" stroke-dasharray="6 4"/>
+<text class="tag" x="64" y="182" text-anchor="start" fill="#4f5d75">1 · UNTRUSTED / EXTERNAL</text>
+
+<!-- Zone 2: Owner's Portable Boundary -->
+<rect x="436" y="28" width="408" height="480" rx="8" fill="#f6ebe6" stroke="#bf4520" stroke-width="1.6"/>
+<text class="tag" x="456" y="54" text-anchor="start" fill="#bf4520">2 · ACCOUNT OWNER’S PORTABLE BOUNDARY</text>
+
+<!-- Zone 3: External Services -->
+<rect x="944" y="156" width="292" height="352" rx="8" fill="#efefef" stroke="#858b99" stroke-dasharray="6 4"/>
+<text class="tag" x="964" y="182" text-anchor="start" fill="#4f5d75">3 · REAL-WORLD SYSTEMS</text>
+
+<!-- Arrows -->
+<path d="M640 156V202" fill="none" stroke="#4f5d75" stroke-width="1.8" marker-end="url(#muted)"/>
+<rect x="652" y="171" width="136" height="14" fill="#f6ebe6"/>
+<text class="tag" x="656" y="182" text-anchor="start" fill="#4f5d75">POLICY · TAP · REVOKE</text>
+
+<path d="M316 268H464" fill="none" stroke="#2e5aa8" stroke-width="2" marker-end="url(#blue)"/>
+<rect x="336" y="244" width="108" height="14" fill="#f5f5f5"/>
+<text class="tag" x="390" y="255" text-anchor="middle" fill="#2e5aa8">SIGNED INTENT</text>
+
+<path d="M464 304H316" fill="none" stroke="#4f5d75" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#muted)"/>
+<rect x="322" y="314" width="136" height="14" fill="#f5f5f5"/>
+<text class="tag" x="390" y="325" text-anchor="middle" fill="#4f5d75">RECEIPT / CAPABILITY</text>
+
+<path d="M816 268H964" fill="none" stroke="#bf4520" stroke-width="2" marker-end="url(#accent)"/>
+<rect x="832" y="244" width="116" height="14" fill="#f5f5f5"/>
+<text class="tag" x="890" y="255" text-anchor="middle" fill="#bf4520">INJECTED CALL</text>
+
+<path d="M816 426H964" fill="none" stroke="#2e5aa8" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#blue)"/>
+<rect x="824" y="402" width="132" height="14" fill="#f5f5f5"/>
+<text class="tag" x="890" y="413" text-anchor="middle" fill="#2e5aa8">BOUNDED CAPABILITY</text>
+
+<!-- Zone 1 Content -->
+<g>
+<rect x="64" y="208" width="252" height="118" rx="6" fill="#f5f5f5" stroke="#4f5d75" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text class="tag" x="80" y="232" text-anchor="start" fill="#4f5d75">EXTERNAL ACTOR</text>
+<text class="name" x="80" y="262" text-anchor="start" fill="#2d3142">AI Agent &amp; Host</text>
+<text class="body" x="80" y="288" text-anchor="start" fill="#4f5d75">Own or partner-run (did:webvh)</text>
+<text class="body" x="80" y="309" text-anchor="start" fill="#4f5d75">Any runtime · Any organization</text>
+</g>
+<text class="body" x="68" y="368" text-anchor="start" fill="#4f5d75">• Never holds owner secrets</text>
+<text class="body" x="68" y="396" text-anchor="start" fill="#4f5d75">• Signs exact per-action intent</text>
+<text class="body" x="68" y="424" text-anchor="start" fill="#4f5d75">• Works with no shared IdP</text>
+<text class="body" x="68" y="452" text-anchor="start" fill="#4f5d75">• Blast radius strictly capped</text>
+
+<!-- Zone 2 Content: Owner + Signet Wallet -->
+<g>
+<rect x="484" y="70" width="312" height="86" rx="6" fill="#f5f5f5" stroke="#4f5d75" stroke-width="1.5"/>
+<text class="tag" x="500" y="92" text-anchor="start" fill="#4f5d75">ACCOUNT OWNER</text>
+<text class="name" x="500" y="120" text-anchor="start" fill="#2d3142">You &amp; Your Device</text>
+<text class="body" x="500" y="143" text-anchor="start" fill="#4f5d75">UI, CLI, phone, or hardware tap</text>
+</g>
+
+<g>
+<rect x="464" y="202" width="352" height="284" rx="6" fill="#f5f5f5" stroke="#bf4520" stroke-width="2"/>
+<text class="tag" x="484" y="226" text-anchor="start" fill="#bf4520">SIGNET WALLET · CLOUD · EDGE · HARDWARE</text>
+<text class="name" x="484" y="255" text-anchor="start" fill="#2d3142">Portable Credential Deadbolt</text>
+
+<rect x="484" y="274" width="312" height="40" rx="5" fill="#ffffff" stroke="#bfc0c0"/>
+<text class="step" x="500" y="299" text-anchor="start" fill="#2d3142">01 · Verify did:webvh identity &amp; replay</text>
+
+<rect x="484" y="324" width="312" height="40" rx="5" fill="#ffffff" stroke="#bfc0c0"/>
+<text class="step" x="500" y="349" text-anchor="start" fill="#2d3142">02 · Enforce target, cap, quota &amp; expiry</text>
+
+<rect x="484" y="374" width="312" height="40" rx="5" fill="#ffffff" stroke="#bfc0c0"/>
+<text class="step" x="500" y="399" text-anchor="start" fill="#2d3142">03 · Step-up owner tap for sensitive calls</text>
+
+<rect x="484" y="424" width="312" height="40" rx="5" fill="#f8eae5" stroke="#bf4520"/>
+<text class="step" x="500" y="449" text-anchor="start" fill="#2d3142">04 · Sealed custody + cryptographic audit</text>
+</g>
+
+<!-- Zone 3 Content -->
+<g>
+<rect x="964" y="208" width="252" height="118" rx="6" fill="#f5f5f5" stroke="#bf4520" stroke-width="1.6"/>
+<text class="tag" x="980" y="232" text-anchor="start" fill="#bf4520">MODE A · COARSE APIS</text>
+<text class="name" x="980" y="262" text-anchor="start" fill="#2d3142">Proxied Services</text>
+<text class="body" x="980" y="288" text-anchor="start" fill="#4f5d75">Payments, SaaS, email, cloud, EHR</text>
+<text class="body" x="980" y="309" text-anchor="start" fill="#4f5d75">Secrets never leave your wallet</text>
+</g>
+
+<g>
+<rect x="964" y="368" width="252" height="118" rx="6" fill="#f5f5f5" stroke="#2e5aa8" stroke-width="1.5"/>
+<text class="tag" x="980" y="392" text-anchor="start" fill="#2e5aa8">MODE B · CAPABILITY APIS</text>
+<text class="name" x="980" y="422" text-anchor="start" fill="#2d3142">Bounded Capabilities</text>
+<text class="body" x="980" y="448" text-anchor="start" fill="#4f5d75">Short-lived links &amp; verifiable creds</text>
+<text class="body" x="980" y="469" text-anchor="start" fill="#4f5d75">Enforced directly by the target</text>
+</g>
+
+<!-- Bottom Callout & Legend -->
+<text class="callout" x="44" y="566" text-anchor="start" fill="#2d3142">Keep your secrets. Bound every action. Move hosts anytime.</text>
+<text class="body" x="44" y="596" text-anchor="start" fill="#4f5d75">One lightweight, open-source Rust core works across B2B, government, healthcare, developer tools, and future hardware BYOW—stopping the next call on revoke with zero cloud lock-in.</text>
+
+<line x1="44" x2="1236" y1="646" y2="646" stroke="#bfc0c0"/>
+<line x1="48" x2="78" y1="680" y2="680" stroke="#2e5aa8" stroke-width="2"/>
+<text class="body" x="91" y="685" text-anchor="start" fill="#4f5d75">Signed intent &amp; Mode B capabilities</text>
+<line x1="438" x2="468" y1="680" y2="680" stroke="#bf4520" stroke-width="2"/>
+<text class="body" x="481" y="685" text-anchor="start" fill="#4f5d75">Owner custody &amp; Mode A egress</text>
+<line x1="822" x2="852" y1="680" y2="680" stroke="#4f5d75" stroke-width="2"/>
+<text class="body" x="865" y="685" text-anchor="start" fill="#4f5d75">Owner control &amp; audit receipts</text>
+</svg></div></main></body></html>

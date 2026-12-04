@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "operation": "stripe.refund.create.v1",
+  "origin": "https://api.stripe.com",
+  "preflight": {
+    "method": "GET",
+    "path": "/v1/charges/{charge}"
+  },
+  "method": "POST",
+  "path": "/v1/refunds",
+  "redirects": false,
+  "authorization": "bearer",
+  "idempotency_header": "Idempotency-Key"
+}

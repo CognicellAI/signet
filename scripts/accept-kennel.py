@@ -54,8 +54,22 @@ def check(args):
         "A2A-Version": "1.0",
     }
     agent = urllib.parse.urlsplit(args.agent_url)
-    if agent.scheme != "https" or agent.username or agent.query or agent.fragment:
-        raise ValueError("agent URL must be HTTPS without credentials or query")
+    schemes = ("https", "http") if args.gateway_port is not None else ("https",)
+    if (
+        agent.scheme not in schemes
+        or not agent.hostname
+        or agent.username is not None
+        or agent.query
+        or agent.fragment
+    ):
+        raise ValueError("invalid agent URL")
+    rpc_url, rpc_opener = args.agent_url, opener
+    if args.gateway_port is not None:
+        if not 1 <= args.gateway_port <= 65535:
+            raise ValueError("invalid loopback gateway port")
+        rpc_url = f"http://127.0.0.1:{args.gateway_port}{agent.path}"
+        headers["Host"] = agent.netloc
+        rpc_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     expected = urllib.parse.urlsplit(args.object_url)
     if (
         expected.username
@@ -74,8 +88,8 @@ def check(args):
     def rpc(method, params):
         data = json.loads(
             request(
-                opener,
-                args.agent_url,
+                rpc_opener,
+                rpc_url,
                 headers,
                 {
                     "jsonrpc": "2.0",
@@ -90,6 +104,7 @@ def check(args):
         return data["result"]
 
     prompt = f"Use the S3 object GET tool once with these exact arguments: {json.dumps({'bucket': args.bucket, 'key': args.key})}. Return the URL to the requesting host."
+    prompt += " If the tool fails, quote its error message."
     result = rpc(
         "SendMessage",
         {
@@ -100,7 +115,7 @@ def check(args):
             }
         },
     )
-    task = result.get("task", {})
+    task = result.get("task", result)
     deadline = time.monotonic() + 100
     while task.get("status", {}).get("state") in (
         "TASK_STATE_SUBMITTED",
@@ -111,6 +126,12 @@ def check(args):
         time.sleep(1)
         result = rpc("GetTask", {"id": task["id"]})
         task = result.get("task", result)
+    if args.expect_wallet_denial:
+        output = " ".join(response_texts(result)).casefold()
+        if "x-amz-signature=" in output or "wallet declined the request" not in output:
+            raise RuntimeError("agent did not return the expected wallet denial")
+        print("Agent reported a wallet denial and returned no signed URL. Check AGS and wallet receipts.")
+        return
     for text in response_texts(result):
         for candidate in re.findall(r'https?://[^\s"<>]+', text):
             candidate = candidate.rstrip(").,]\\")
@@ -140,6 +161,14 @@ def check(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument(
+        "--gateway-port", type=int,
+        help="Use a local port-forward to the dev gateway with the agent Host header",
+    )
+    p.add_argument(
+        "--expect-wallet-denial", action="store_true",
+        help="Check the fresh agent reply after owner revocation",
+    )
     for name in ["agent-url", "object-url", "bucket", "key", "sha256"]:
         p.add_argument("--" + name, required=True)
     try:

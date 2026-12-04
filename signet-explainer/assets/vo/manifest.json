@@ -1,0 +1,44 @@
+[
+  {
+    "id": "vo-01-hook",
+    "file": "assets/vo/vo-01-hook.mp3",
+    "duration": 14.907,
+    "text": "When an outside AI agent needs one file from your vault, handing over an API key exposes everything you own. Vendor vaults hold your secrets in their cloud. Corporate logins stop at your company wall."
+  },
+  {
+    "id": "vo-02-reveal",
+    "file": "assets/vo/vo-02-reveal.mp3",
+    "duration": 16.533,
+    "text": "Signet puts the credential deadbolt in your hands. External agents hold zero secrets and sign each action with a verifiable identity. Your portable wallet enforces exact limits\u2014proxying coarse APIs privately, or minting short-lived links."
+  },
+  {
+    "id": "vo-03-pair",
+    "file": "assets/vo/vo-03-pair.mp3",
+    "duration": 10.588,
+    "text": "Watch it live. Bob\u2019s external P-256 agent connects to Alice\u2019s Signet wallet and pairs its verifiable history\u2014receiving zero grants upfront."
+  },
+  {
+    "id": "vo-04-request",
+    "file": "assets/vo/vo-04-request.mp3",
+    "duration": 12.028,
+    "text": "Now Bob\u2019s agent asks to read the Q4 board report twice. The task pauses while Alice\u2019s wallet alerts her in real time. She narrows the limit from two calls down to one, and approves."
+  },
+  {
+    "id": "vo-05-fetch",
+    "file": "assets/vo/vo-05-fetch.mp3",
+    "duration": 13.375,
+    "text": "Bob\u2019s agent signs a sixty-second intent, receives a single-object SigV4 link, and reads the fourteen-point-two million dollar board summary\u2014while Alice\u2019s S3 keys never leave her vault."
+  },
+  {
+    "id": "vo-06-attack",
+    "file": "assets/vo/vo-06-attack.mp3",
+    "duration": 13.375,
+    "text": "If prompt injection targets executive payroll, Signet blocks it cold. Tampering with the URL fails SigV4 verification. Replaying the signature fails\u2014and one click revokes future access."
+  },
+  {
+    "id": "vo-07-outro",
+    "file": "assets/vo/vo-07-outro.mp3",
+    "duration": 9.102,
+    "text": "Keep your secrets. Bound every action. Move your nine-point-nine megabyte Rust wallet across cloud, edge, or hardware anytime."
+  }
+]

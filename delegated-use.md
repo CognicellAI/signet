@@ -1,54 +1,104 @@
 # Delegated credential use
 
-**Draft contract · For agent-host, wallet, and connector implementers.** These are semantic requirements for a prototype. Wire fields, algorithms, registration endpoints and error codes require a published version and interoperability fixtures. [Proposal](README.md) · [Runtime view](docs/architecture/c4-dynamic-credential-use.md)
+**Draft contract (v2) · For agent-host, wallet, adapter, and connector implementers.** These are semantic requirements for a portable, `did:webvh`-native, hardware-ready prototype. Wire schemas, error codes, and interoperability fixtures require a published v1 release. [Proposal](README.md) · [Runtime view](docs/architecture/c4-dynamic-credential-use.md) · [Evaluation](docs/first-principles-evaluation.md)
+
+## Identity model (`did:webvh`)
+
+All Signet agents identify themselves using **`did:webvh`** (`did:webvh:<SCID>:<domain>[:path]`). Wallets SHOULD also hold a `portable: true` `did:webvh` so wallet host migrations remain cryptographically verifiable to enrolled agents.
+
+### Mandatory `did:webvh` verification rules
+
+1. **Algorithms (hardware-ready):** Wallets and agent hosts MUST support both **`EdDSA` (Ed25519)** and **`ES256` (NIST P-256)** so software hosts, OpenVTC VTA, and silicon secure enclaves (Apple Secure Enclave, Android StrongBox, TPM 2.0, embedded secure elements) interoperate without key-type translation.
+2. **Monotonic log pinning:** Upon enrolling an agent and on every verified refresh, the wallet MUST persist `(scid, did, last_version_id, last_entry_hash, active_auth_keys, deactivated)` in `PolicyStore`. Any fetched `did.jsonl` that rolls back, forks from `last_entry_hash`, or alters history MUST be rejected and flagged.
+3. **Cache-first resolution & rotation:** Wallets MUST NOT fetch `did.jsonl` synchronously on every invocation. Verify intents offline against cached pinned keys while within cache TTL. Trigger a conditional refresh (`ETag` / `If-Modified-Since`) on cache expiry, on an **unknown `kid`** (seamless third-party key rotation), or upon receiving a signed deactivation notice. Bound maximum deactivation staleness explicitly in wallet policy.
+4. **SSRF and DoS hardening:** The `did:webvh` HTTP fetcher MUST resolve DNS first and block loopback, RFC 1918, link-local, multicast, and cloud-metadata IP ranges before connecting; disallow unverified TLS; enforce strict connect/read timeouts; and cap `did.jsonl` response size and log-entry count.
+5. **Pre-rotation & domain-migration policy:** Third-party agents SHOULD enable `preRotation` (`nextKeyHashes`); wallets MAY require `preRotation` for high-privilege grants. When a `portable: true` agent migrates domains (same `<SCID>`, new domain string), grants bound to third-party agents MUST pause pending owner re-confirmation by default unless the owner explicitly opted into SCID-lineage continuity.
 
 ## Enrollment and grant approval
 
-1. The owner establishes or connects a wallet and authenticates as an administrator for that owner. Connecting a credential records a wallet-local reference, its custodian, supported operations, and any provider-imposed limits. Establish provider consent through the provider’s supported mechanism.
-2. The owner selects an agent to pair. Its host proves control of the DID authentication key with a wallet- and session-bound enrollment challenge. The owner confirms the identity out of band or through the authenticated setup session. Enrollment alone authorizes no credential use.
-3. Register the connector as a distinct service principal. Verify its key, register its operation manifest and pin its identity and supported versions. One candidate for the prototype is connector mTLS with a certificate bound to the registered principal. Connector authentication and the agent signature prove different facts.
-4. The owner approves a grant with an effective scope and expiry. Display the verified agent, actual connector operator, credential, permitted operation, target restrictions, and any disclosure. Name and icon are descriptive. The stored identities determine access.
+1. **Wallet setup:** The owner initializes a wallet (cloud, single-binary self-hosted, or hardware/BYOW) or connects an existing custodian (such as OpenVTC VTA). Connecting a provider account records a local handle, execution mode (**Mode A** or **Mode B**), allowed provider egress hosts (Mode A), supported operations, and provider limits.
+2. **Agent enrollment:** The owner selects an own or third-party `did:webvh` agent. The wallet resolves and pins its `did.jsonl` history, verifies `preRotation` policy, and verifies proof of key control over an enrollment challenge bound to the wallet DID and setup session. Display the verified domain and any trusted third-party Verifiable Credential attestations—**`did:webvh` proves continuity, not trustworthiness**. Enrollment alone authorizes nothing.
+3. **Optional Mode B connector registration:** Only required when an external service principal executes Mode B capabilities (or submits Mode A one-time proxy tickets). Verify the connector’s distinct service identity (e.g., mTLS or `did:webvh` service key), register its manifest, and pin its identity separately from the agent.
+4. **Grant approval:** The owner approves a grant specifying verified agent identity, credential handle, execution mode, allowed versioned operations, typed argument/resource constraints, blast-radius limits (rate/call/spend ceilings), validity window, and whether matching calls are `auto` or require **`step_up`** interactive/hardware confirmation.
 
 | Record | Proposed minimum |
 |---|---|
-| Grant | Owner and wallet IDs, grant ID and version, agent DID, connector principal, credential reference, allowed versioned operations, resource or verifier constraints, validity interval and status. |
-| Agent intent | Profile version, wallet audience, connector principal, agent key reference, credential or grant reference, operation and its security-relevant typed arguments, request ID, wallet challenge, issue time and expiry. The signature covers all these values. |
-| Authorization decision | Request ID, verified agent and connector, matched grant version, decision time, outcome and bounded authorization type or refusal. An authorization can be a short-lived provider capability, scoped token, or audience-bound proof. |
+| Pinned agent state | `scid`, full `did:webvh`, `last_version_id`, `last_entry_hash`, active verification keys, `preRotation` status, cache expiry, trust attestations, status (`active`, `paused_migration`, `deactivated`). |
+| Grant | Owner & wallet DID, grant ID & monotonic `grant_version`, agent `scid`/`did`, optional Mode B executor principal, credential handle, execution mode (`mode_a_proxy` or `mode_b_capability`), allowed versioned operations, argument/resource policy, rate/quota ceilings, `approval_mode` (`auto` \| `step_up`), validity interval, status. |
+| Agent intent (Compact JWS) | Protected header: `alg` (`EdDSA` \| `ES256`), `typ: "signet-intent+jwt"`, `kid`. Payload: `ver`, `iss` (agent `did:webvh`), `aud` (wallet `did:webvh`), `sub` (credential or grant ref), optional `exec` (Mode B connector principal), `op` (versioned operation), `args` (typed JSON arguments), `iat`, `exp` (`exp - iat <= 60s`), `jti` (128-bit random nonce). |
+| Authorization receipt | `jti`, verified agent `scid` & `version_id`, optional executor principal, matched `grant_version`, decision time, step-up approval evidence (if any), outcome (`executed`, `capability_issued`, `denied`, `pending_approval`, `uncertain`), and provider status code where executed in Mode A. |
 
-The agent host signs an immutable envelope carried through the connector. Signing only the outer MCP HTTP request would bind the wrong hop when a connector makes a new request to the wallet. The wallet must independently derive or validate the resource, action and intended recipient from the signed operation schema. A connector cannot substitute its own interpretation or widen scope through mutable parameters. Specify canonical bytes, supported key resolution and rotation, allowed algorithms, clock bounds, replay storage and negative fixtures before stabilizing v1. [MCP HTTP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) · [HTTP signature coverage considerations](https://www.rfc-editor.org/rfc/rfc9421.html)
+### Transport-agnostic, single-round-trip envelope
+
+The agent host signs a **Compact JWS (RFC 7515)** over the exact serialized payload bytes—eliminating JSON canonicalization bugs and avoiding hop-by-hop HTTP binding errors.
+
+- **No per-call wallet challenge:** Anti-replay is enforced via tight validity windows (`exp - iat <= 60s`, bounded clock skew) and an atomic unique index on `(iss, jti)` retained until `exp + clock_skew`. Explicit server challenges are reserved for **enrollment** and **external VC verifiers** (kept strictly distinct from intent `jti` values).
+- **Transport independence:** The same JWS envelope can be delivered over:
+  1. **Direct HTTPS / MCP** (cloud or reachable self-hosted wallet),
+  2. **Local IPC / loopback / USB-HID / BLE** (local host talking to a hardware/desktop wallet), or
+  3. **Untrusted outbound encrypted relay** (a phone or home BYOW wallet behind NAT holding an outbound WebSocket/QUIC tunnel to a blind relay that cannot read plaintext or mint authority).
 
 ## One invocation
 
-The host obtains a short-lived challenge through the connector and signs the intent for that wallet and connector. The connector authenticates the incoming tool session, preserves the envelope, authenticates itself to the wallet and submits it. Outer HTTP credentials remain audience-specific. The wallet verifies proof of key control, signer status, connector identity, challenge freshness and the matching active grant. It also intersects requested scope with what the custodian and provider can enforce.
+### Common verification boundary (Mode A and Mode B)
 
-Use a consistent decision boundary for challenge consumption and the grant version. Serialize competing authorization and revocation decisions for the same grant. Deny new issuance after revocation commits. Persist an issuance decision before calling custody; if dispatch was delayed or its outcome is unknown, recheck the current grant before retry or delivery. Use an idempotent custody operation where available. Otherwise surface uncertainty and reconcile before releasing another authorization. The connector uses a separate provider idempotency key when supported. An issuance receipt alone does not establish that the provider performed the action.
+1. The wallet parses the JWS header and payload, validates `aud` matches this wallet’s `did:webvh` (or active SCID), checks `iat`/`exp` bounds, and resolves the signing key from pinned `did:webvh` state (refreshing on unknown `kid` or expired cache).
+2. In a single serialized transaction on `PolicyStore`, the wallet atomically:
+   - Inserts `(iss, jti)` into the replay table (failing closed on duplicate),
+   - Evaluates the current active `grant_version` against `iss`, optional `exec`, `op`, and typed `args` (failing closed if revoked, expired, or paused on domain migration),
+   - Checks and increments rate/quota counters, and
+   - Persists the authorization decision (or `pending_approval` state for `step_up`) **before** touching custody or outbound network.
+3. If `approval_mode == step_up`, the wallet pushes the parsed, human-readable intent (`agent`, `op`, `target`, key `args`) to the owner’s trusted UI or hardware device (physical tap / biometric confirmation) and proceeds only after explicit, non-spoofable confirmation before intent expiry (or within a bounded approval window).
 
-Deliver the authorization only to the registered connector over its authenticated channel. It executes the bound operation or submits the presentation to the named verifier, then returns the provider result to the host. Wallet status should distinguish permission granted, authorization issued, and provider outcome if an authenticated receipt exists. Revocation can prevent future issuance; previously delivered access expires or is revoked under the provider’s rules.
+### Mode A · Secret-Injecting Egress Proxy (~95% of APIs)
+
+Used for coarse-scoped OAuth2 SaaS APIs, static API keys, and internal REST APIs where the provider cannot enforce single-operation attenuation:
+
+1. **Secret-blind adapter execution (default):** A sandboxed WASM/declarative adapter inside the wallet maps `(op, validated_args)` to a relative HTTP request (`method`, `path`, `query`, `headers`, `body`). The adapter never receives raw credentials.
+2. **Wallet runtime secret injection:** The wallet runtime verifies the target host against the account’s pinned **egress host allowlist** (disallowing cross-origin redirects carrying auth headers), obtains or refreshes the credential from `CustodyBackend` (local enclave/vault or OpenVTC VTA), injects the `Authorization` header/key, executes the single HTTP call, strips auth headers, records the provider status, and returns the sanitized response directly to the agent host (or through an MCP frontend).
+3. **Optional One-Time Proxy Ticket (for external connectors):** Where an external connector must construct complex provider HTTP payloads, the wallet may issue a single-use, 30-second proxy ticket bound to `(method, host, path, body_sha256)`. The connector sends the HTTP request through the wallet’s Egress Proxy with that ticket; the proxy verifies exact byte match, injects credentials, forwards to the provider, and returns the response. The connector never sees the secret and cannot widen the call.
+
+### Mode B · Bounded Capability Minting (~5% of APIs)
+
+Used only when the provider or verifier natively enforces the grant’s attenuation (or the owner explicitly approves a provider-scoped capability):
+
+1. If an external connector submits the intent, the wallet independently authenticates the connector principal and verifies it matches `exec` in the signed intent and the grant.
+2. The wallet invokes `CustodyBackend` (local hardware/vault or private OpenVTC VTA consumer identity) to mint the bounded authorization—e.g., an S3 presigned URL (method, key, short TTL) or a holder-bound VC presentation (intended verifier, fresh verifier challenge, owner claim-disclosure policy).
+3. The wallet returns only the bounded capability to the authenticated caller. The caller executes the operation against the provider/verifier directly. Issuance does not prove provider execution; only an authenticated provider receipt does.
+
+### Failure, idempotency, and revocation
+
+- An unavailable `PolicyStore` or `CustodyBackend` fails closed.
+- Competing authorization and revocation mutations serialize on `grant_version`; revocation commits block all subsequent issuance/execution.
+- On ambiguous custody or provider timeouts, re-verify current grant status before retry and propagate separate provider idempotency keys where supported.
+- Revocation blocks all future calls immediately; in Mode A this takes effect before the next provider request, while in Mode B already-issued bearer capabilities remain valid until their short provider TTL expires.
 
 ## Credential classes and trust limits
 
-| Input | Allowed outcome | Constraint to demonstrate |
-|---|---|---|
-| Provider account capable of issuing restricted access | A short-lived authorization limited to the intended operation and target | The provider rejects use outside that scope. Cap its lifetime at the shorter of the grant’s remaining lifetime and the provider limit. |
-| Holder-bound verifiable credential | A presentation for an intended verifier and fresh verifier challenge | Apply the owner’s claim-disclosure policy; the verifier checks the holder, issuer, challenge and status according to its trust policy. Keep the verifier’s challenge distinct from the wallet’s anti-replay challenge. |
-| Broad static secret or broad bearer token | Unsupported for release to independent connectors when the requested grant is narrower | A future trusted execution adapter could retain the secret and make only the approved provider call. Document its trust boundary before admitting that profile. |
+| Credential class | Execution mode | Enforcement boundary | Rule |
+|---|---|---|---|
+| Coarse OAuth2 SaaS account (GitHub, Gmail, Slack, Stripe) | **Mode A (Egress Proxy)** | Wallet argument policy + egress host allowlist | Refresh/access tokens never leave the wallet boundary. |
+| Static API key / DB / custom header secret | **Mode A (Egress Proxy)** | Wallet argument policy + egress host allowlist | Unsupported for release to external connectors; executed only through Mode A. |
+| Provider capable of fine-grained presigning (e.g., S3 SigV4) | **Mode B (Capability Minting)** | Provider enforces method, key, and TTL | Lifetime capped at shorter of grant remainder and provider limit. |
+| Holder-bound Verifiable Credential | **Mode B (Capability Minting)** | Verifier checks holder `did:webvh`, issuer, challenge, status | Apply owner claim-disclosure policy; keep verifier challenge distinct from intent `jti`. |
 
-## Standalone and KennelAMS integration
+## Host, hardware BYOW, and KennelAMS integration
 
-A standalone host can enroll its existing DID, keep its private key in its own keystore, and sign in the tool transport layer after resolving the final operation. An SDK may package the exchange. Third-party hosts may implement the published contract directly. Any host sharing one signing identity across agents can exercise only grants for that shared identity.
-
-For KennelAMS, the externally configured MCP Connection points to the **connector**. Cognition invokes the connector through the existing Agentgateway. The platform verifies trusted runtime context and the current Tenant, Agent, Connection, Binding and tool. The proposed integration lets the managed signer sign the final wallet intent for that verified Agent, with the connector identity and wallet audience bound into it. Agentgateway supplies the connector-facing authentication and sends the signed intent. The wallet authenticates the connector on its separate wallet-facing call. Each system enforces its own authority.
-
-The dev AGS record verifies managed DID discovery and a fresh challenge proof. It does not establish this outbound signing profile, replay binding or end-to-end wallet interoperability. Wallet ownership, authorization and credential custody remain independent of KennelAMS. [Dev identity evidence](https://github.com/CognicellAI/Kennel/blob/37f486f84e7f4a2ac0a91c7156f404c46a16cb3d/docs/operations/ags-agent-card-discovery-dev.md) · [KennelAMS runtime path](https://github.com/CognicellAI/Kennel/blob/493387ae5bda3c60752b170c56383fbf957cddfd/docs/architecture/18-self-service-mcp-connections.md#runtime-path)
+- **Standalone host:** Enrolls its `did:webvh`, signs Compact JWS intents in the tool/MCP transport layer using `EdDSA` or `ES256`, and calls the wallet directly (Mode A) or via a Mode B connector.
+- **Hardware / BYOW wallets:**
+  - *Tier 1 (phone, laptop, Raspberry Pi):* Runs `signet-core` + SQLite + Secure Enclave/TPM + Mode A Egress Proxy + Mode B minting over direct HTTPS, local IPC/USB/BLE, or an untrusted outbound relay.
+  - *Tier 2 (constrained hardware signer):* Signs Mode B capabilities (`ES256`/`EdDSA`, SigV4, VCs) and provides physical button/screen step-up approval paired with a companion host running the Mode A proxy.
+- **KennelAMS:** Cognition invokes the wallet’s MCP surface (Mode A) or an external connector (Mode B) through Agentgateway. After verifying trusted runtime context (Tenant, Agent, Connection, Binding, tool), the managed signer emits the `did:webvh`-backed Signet JWS intent bound to the wallet’s `did:webvh` (and `exec` if Mode B). Wallet ownership, policy, and custody remain independent of KennelAMS. [Dev identity evidence](https://github.com/CognicellAI/Kennel/blob/37f486f84e7f4a2ac0a91c7156f404c46a16cb3d/docs/operations/ags-agent-card-discovery-dev.md) · [KennelAMS runtime path](https://github.com/CognicellAI/Kennel/blob/493387ae5bda3c60752b170c56383fbf957cddfd/docs/architecture/18-self-service-mcp-connections.md#runtime-path)
 
 ## Conformance evidence required
 
 | Test | Pass condition |
 |---|---|
-| Two agents, one connector | Only the agent named by the grant obtains an authorization. |
-| One agent, two connectors | The other connector cannot redeem or redirect the signed intent, even if both offer the same tool. |
-| Tampering and replay | Changed audience, operation, target, arguments, recipient, expired intent or simultaneous reuse of a nonce all fail. At most one original request wins. |
-| Revocation and rotation | Disabling a grant, connector, or signing key blocks fresh issuance. Verify concurrent revoke/use ordering and the bounded lifetime of outstanding authorizations. |
-| Custody isolation | A connector with a valid service identity cannot mint directly at the VTA, exercise the wallet’s VTA consumer identity, or read another owner’s material. |
-| Failure and recovery | Custody timeouts and duplicate requests produce an auditable outcome without duplicate provider mutations. An unavailable policy store fails closed. |
-| Host and vendor exit | After migration, the independent agent still succeeds, a revoked principal still fails, and the old host cannot issue. Reject stale restores or require grant reconfirmation. |
+| Third-party `did:webvh` lifecycle | Valid enrollment, seamless rotation via unknown-`kid` refresh, deactivation rejection, and hard rejection of `did.jsonl` rollback or fork from pinned `last_entry_hash`. |
+| `did:webvh` SSRF & migration | Fetcher blocks loopback/private/metadata IPs after DNS resolution; `portable: true` agent domain change pauses third-party grants by default. |
+| Dual-algorithm hardware parity | Identical intent verification succeeds for both `EdDSA` (Ed25519) and `ES256` (P-256 hardware enclave) keys. |
+| Mode A secret isolation | Sandboxed WASM adapter and external MCP/proxy-ticket caller never observe raw OAuth tokens or API keys; cross-origin redirects drop auth headers; disallowed hosts/args fail closed. |
+| Mode B isolation & dual-party auth | Two agents / one connector and one agent / two connectors enforce exact bindings; a valid connector cannot mint directly at VTA or read another owner’s custody material. |
+| Tampering, replay & race conditions | Mutated `aud`, `exec`, `op`, `args`, expired `exp`, or concurrent duplicate `(iss, jti)` all fail; at most one wins; concurrent revoke/use serializes cleanly on `grant_version`. |
+| Blast-radius & step-up defense | Quota/rate limit exhaustion blocks further calls; `step_up` grants block execution until explicit owner/hardware confirmation is recorded. |
+| Failure, recovery & wallet exit | Store/custody outages fail closed; after wallet migration via `portable: true` `did:webvh` rotation, active grants succeed, revoked principals fail, old host cannot issue, and multi-tenant OAuth items surface re-consent cleanly. |

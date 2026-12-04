@@ -2,54 +2,205 @@ use age::{scrypt, secrecy::SecretString};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
-use zeroize::Zeroizing;
+use url::Url;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Zeroize, ZeroizeOnDrop)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Credential {
+    Stripe {
+        api_key: Zeroizing<String>,
+    },
     Github {
-        token: String,
+        token: Zeroizing<String>,
     },
     S3 {
         region: String,
         endpoint: String,
         access_key: String,
-        secret_key: String,
+        secret_key: Zeroizing<String>,
     },
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccountSummary {
+    pub handle: String,
+    pub provider: String,
+    pub operations: Vec<String>,
+}
+
+impl Credential {
+    pub fn provider_kind(&self) -> &'static str {
+        match self {
+            Self::Stripe { .. } => "stripe",
+            Self::Github { .. } => "github",
+            Self::S3 { .. } => "s3",
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Stripe { api_key } => {
+                ensure!(
+                    !api_key.is_empty()
+                        && api_key.len() <= 512
+                        && api_key.bytes().all(|b| (0x21..=0x7e).contains(&b)),
+                    "invalid Stripe API key"
+                );
+                Ok(())
+            }
+            Self::Github { token } => {
+                ensure!(
+                    !token.is_empty()
+                        && token.len() <= 512
+                        && token.bytes().all(|b| (0x21..=0x7e).contains(&b)),
+                    "invalid GitHub token"
+                );
+                Ok(())
+            }
+            Self::S3 {
+                region,
+                endpoint,
+                access_key,
+                secret_key,
+            } => {
+                ensure!(
+                    !region.is_empty()
+                        && region.len() <= 64
+                        && region
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+                    "invalid S3 region"
+                );
+                ensure!(
+                    !access_key.is_empty()
+                        && access_key.len() <= 256
+                        && access_key.bytes().all(|b| (0x21..=0x7e).contains(&b)),
+                    "invalid S3 access key"
+                );
+                ensure!(
+                    !secret_key.is_empty()
+                        && secret_key.len() <= 512
+                        && secret_key.bytes().all(|b| (0x21..=0x7e).contains(&b)),
+                    "invalid S3 secret key"
+                );
+                validate_s3_endpoint(endpoint)
+            }
+        }
+    }
+}
+
+pub fn validate_s3_endpoint(raw: &str) -> Result<()> {
+    let parsed = Url::parse(raw)?;
+    ensure!(
+        parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none(),
+        "S3 endpoint must not contain credentials, query, or fragment"
+    );
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("S3 endpoint requires host"))?;
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let loopback = matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+                || host == "host.docker.internal";
+            ensure!(
+                loopback,
+                "insecure HTTP S3 endpoint is permitted only on loopback/local test hosts"
+            );
+            Ok(())
+        }
+        _ => anyhow::bail!("unsupported S3 endpoint scheme"),
+    }
+}
+
+pub fn ensure_owner_only_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dir)?.permissions().mode();
+        ensure!(mode & 0o077 == 0, "wallet directory must be owner-only");
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+    Ok(())
+}
+
+pub fn set_owner_only_file(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.exists() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize, Default)]
 pub struct Vault {
     pub identity: Option<crate::identity::LocalIdentity>,
     pub credentials: BTreeMap<String, Credential>,
 }
+
 impl Vault {
     pub fn open(path: &Path, pass: &SecretString) -> Result<Self> {
         let bytes = fs::read(path)?;
         let plain = Zeroizing::new(age::decrypt(&scrypt::Identity::new(pass.clone()), &bytes)?);
+        // Do not reject opening the entire wallet if a legacy credential entry fails current
+        // validation rules—owners must always be able to open, inspect, delete/repair, or export.
+        // Credentials are validated strictly at `insert`/`connect` and at dispatch time.
         Ok(serde_json::from_slice(&plain)?)
     }
-    pub fn save(&self, path: &Path, pass: &SecretString, create: bool) -> Result<()> {
+
+    pub fn encrypt_bytes(&self, pass: &SecretString) -> Result<Vec<u8>> {
+        let plain = Zeroizing::new(serde_json::to_vec(self)?);
+        Ok(age::encrypt(&scrypt::Recipient::new(pass.clone()), &plain)?)
+    }
+
+    pub fn write_encrypted(path: &Path, bytes: &[u8], create: bool) -> Result<()> {
         let dir = path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("missing wallet directory"))?;
-        let plain = Zeroizing::new(serde_json::to_vec(self)?);
-        let bytes = age::encrypt(&scrypt::Recipient::new(pass.clone()), &plain)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(&bytes)?;
+        tmp.write_all(bytes)?;
+        set_owner_only_file(tmp.path())?;
         tmp.as_file().sync_all()?;
         if create {
             tmp.persist_noclobber(path)?;
         } else {
             tmp.persist(path)?;
         }
+        set_owner_only_file(path)?;
         fs::File::open(dir)?.sync_all()?;
         Ok(())
     }
+
+    pub fn save(&self, path: &Path, pass: &SecretString, create: bool) -> Result<()> {
+        let bytes = self.encrypt_bytes(pass)?;
+        Self::write_encrypted(path, &bytes, create)
+    }
+
     pub fn insert(&mut self, id: String, value: Credential) -> Result<()> {
         ensure!(
-            !id.is_empty() && id.len() <= 80 && !self.credentials.contains_key(&id),
+            !id.is_empty()
+                && id.len() <= 80
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                && !self.credentials.contains_key(&id),
             "invalid or duplicate credential handle"
         );
+        value.validate()?;
         self.credentials.insert(id, value);
         Ok(())
     }

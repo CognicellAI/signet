@@ -15,7 +15,6 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import secrets
 import select
 import shutil
@@ -25,10 +24,8 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.parse
 import urllib.request
 import uuid
-from http.cookiejar import CookieJar
 from pathlib import Path
 
 import aiohttp
@@ -314,7 +311,36 @@ async def run(root, options):
                 str(mirror),
             ]
         )
-        await ready(f"http://127.0.0.1:{owner}", walletproc)
+        owner_headers = {"Content-Type": "application/json"}
+
+        def owner_api(method, path, payload=None):
+            data = json.dumps(payload).encode() if payload is not None else None
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{owner}/api/v1/{path.lstrip('/')}",
+                data,
+                owner_headers,
+                method=method,
+            )
+            with urllib.request.urlopen(req, timeout=5) as res:
+                return json.loads(res.read().decode())
+
+        for _ in range(100):
+            if walletproc.poll() is not None:
+                raise RuntimeError("wallet terminated during startup")
+            token_file = root / "wallet/owner.token"
+            if token_file.exists():
+                owner_headers["Authorization"] = (
+                    "Bearer " + token_file.read_text().strip()
+                )
+                try:
+                    await asyncio.to_thread(owner_api, "GET", "wallet")
+                    break
+                except OSError:
+                    pass
+            await asyncio.sleep(0.1)
+        else:
+            raise RuntimeError("wallet owner API startup timed out")
+
         signer = spawn(
             [str(agsbin / "examples/wallet_interop_fixture")],
             {
@@ -330,29 +356,10 @@ async def run(root, options):
             root / "agent.jsonl",
             mirror / (hashlib.sha256(did.encode()).hexdigest() + ".jsonl"),
         )
-        browser = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(CookieJar())
-        )
-
-        def form(path, data):
-            return (
-                browser.open(
-                    "http://127.0.0.1:" + str(owner) + "/" + path,
-                    urllib.parse.urlencode(data).encode(),
-                    timeout=5,
-                )
-                .read()
-                .decode()
-            )
-
-        csrf = re.search(
-            r'name="csrf" value="([^"]+)"',
-            form("login", {"value": (root / "wallet/owner.token").read_text()}),
-        )[1]
-        nonce = form("challenge", {"value": did, "csrf": csrf})
+        nonce = owner_api("POST", "agents/challenges", {"did": did})["challenge"]
         signer.stdin.write(nonce + "\n")
         signer.stdin.flush()
-        form("enroll", {"csrf": csrf, "value": signer_reply(signer)})
+        owner_api("POST", "agents/enroll", {"proof": signer_reply(signer)})
         bucket = "interop-fixture"
         key = "approved.txt"
         op = "s3.object.get.v1"
@@ -362,31 +369,20 @@ async def run(root, options):
         credential = await start_storage(
             root, service, ready, options.storage_image, s3, bucket, key, expected
         )
-        form(
-            "credential",
+        owner_api("POST", "accounts", {"handle": "s3", "credential": credential})
+        grant = owner_api(
+            "POST",
+            "grants",
             {
-                "csrf": csrf,
-                "id": "s3",
-                "value": json.dumps(credential),
+                "agent": did,
+                "credential": "s3",
+                "op": op,
+                "target": args,
+                "expires": int(time.time()) + 600,
+                "limit": 5,
+                "step_up": False,
             },
-        )
-        grant = form(
-            "grant",
-            {
-                "csrf": csrf,
-                "value": json.dumps(
-                    {
-                        "agent": did,
-                        "credential": "s3",
-                        "op": op,
-                        "target": args,
-                        "expires": int(time.time()) + 600,
-                        "limit": 5,
-                        "step_up": False,
-                    }
-                ),
-            },
-        )
+        )["grant_id"]
         signer.stdin.write(grant + "\n")
         signer.stdin.flush()
         signer_port = int(signer_reply(signer))
@@ -571,7 +567,7 @@ async def run(root, options):
                 require(
                     len(captured) == 2, "resource denial did not reach the signed path"
                 )
-                form("revoke", {"csrf": csrf, "id": grant})
+                owner_api("POST", f"grants/{grant}/revoke", {})
                 require((await call(args)).get("isError"), "revoked grant accepted")
                 require(
                     len(captured) == 3, "revocation check did not reach the signed path"
