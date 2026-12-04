@@ -199,7 +199,7 @@ class Web(BaseHTTPRequestHandler):
                 controls = self.form("connect", "Connect Signet")
             elif job["status"] == "Connected":
                 controls = self.form("enable", "Enable Weekly Close Review")
-            elif job["status"] in ("Revoked", "Expired", "Limit reached", "Agent review failed", "Request closed"):
+            elif job["status"] in ("Revoked", "Expired", "Limit reached", "Agent review failed", "Request closed", "Access denied"):
                 controls = self.form("enable", "Request access again")
             elif job["status"] == "Awaiting approval":
                 controls = f'<p class="quiet">Waiting for approval in <a href="{escape(self.cfg["wallet_ui"])}">your Signet wallet</a>.</p>'

@@ -63,7 +63,7 @@ async function approve(page, expected, amount, forbidden) {
         await alice.goto(wallet);
         await alice.getByRole('button', {name:'Revoke access'}).click();
         await expect(alice.getByText('Revoked · 2/4 links issued')).toBeVisible({timeout});
-        await expect(aliceRow).toContainText(/Revoked · 2\/4/, {timeout});
+        await expect(aliceRow).toContainText(/(?:Revoked|Access denied) · 2\/4/, {timeout});
         await expect(carolRow).toContainText(/Scheduled · 3\/4/, {timeout});
         await expect(ops.locator('main')).not.toContainText(/Receivables|Inventory/);
         await carol.goto(wallet);
