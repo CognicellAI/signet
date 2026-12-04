@@ -8,7 +8,8 @@
 use crate::{
     custody::{CustodyBackend, LocalCustody},
     identity::{
-        self, CONNECT_PROOF_TYP, ConnectPayload, ConnectProofClaims, Header, REQUEST_PROOF_TYPS,
+        self, CONNECT_PROOF_TYP, ConnectPayload, ConnectProofClaims, Header,
+        PEER_ONBOARDING_PURPOSE, REQUEST_INTEGRITY_PURPOSE, REQUEST_PROOF_TYPS,
         RequestProofClaims, SignedConnectRequest,
     },
     policy::{
@@ -114,7 +115,8 @@ pub struct WalletInfo {
 #[serde(deny_unknown_fields)]
 pub struct SendMessagePayload {
     pub wallet_did: String,
-    pub request_id: String,
+    #[serde(default)]
+    pub request_id: Option<String>,
     pub action: String,
     #[serde(default)]
     pub op: Option<String>,
@@ -359,6 +361,13 @@ impl WalletService {
                 }]
             },
             "securitySchemes": {
+                "bearer": {
+                    "httpAuthSecurityScheme": {
+                        "scheme": "Bearer",
+                        "bearerFormat": "request-proof+jwt",
+                        "description": "Content-bound request-integrity JWS"
+                    }
+                },
                 "signetProof": {
                     "httpAuthSecurityScheme": {
                         "scheme": "SignetProof",
@@ -367,11 +376,18 @@ impl WalletService {
                     }
                 }
             },
-            "securityRequirements": [{
-                "schemes": {
-                    "signetProof": { "list": [] }
+            "securityRequirements": [
+                {
+                    "schemes": {
+                        "bearer": { "list": [] }
+                    }
+                },
+                {
+                    "schemes": {
+                        "signetProof": { "list": [] }
+                    }
                 }
-            }],
+            ],
             "defaultInputModes": ["application/json"],
             "defaultOutputModes": ["application/json"],
             "skills": skills
@@ -390,7 +406,12 @@ impl WalletService {
     )> {
         let wallet = self.store.wallet_did();
         let (hdr, proof) = identity::inspect::<RequestProofClaims>(&req.proof_jws)?;
-        proof.check(&wallet, req.payload_json.as_bytes(), identity::now())?;
+        proof.check_with_purposes(
+            &wallet,
+            req.payload_json.as_bytes(),
+            identity::now(),
+            &[REQUEST_INTEGRITY_PURPOSE, PEER_ONBOARDING_PURPOSE],
+        )?;
         let payload: ConnectPayload = serde_json::from_str(&req.payload_json)?;
         payload.check(&wallet)?;
         let raw = self.history(&proof.iss).await?;
@@ -522,7 +543,7 @@ impl WalletService {
         }
     }
 
-    /// Authenticate and verify an incoming A2A 1.0 HTTP request (`Authorization: SignetProof <jws>`).
+    /// Authenticate and verify an incoming A2A 1.0 HTTP request (`Authorization: Bearer <jws>` or `SignetProof <jws>`).
     pub async fn verify_a2a_request(
         &self,
         auth_header: Option<&str>,
@@ -530,10 +551,11 @@ impl WalletService {
     ) -> Result<(Header, RequestProofClaims)> {
         let raw_auth = auth_header.ok_or_else(|| anyhow!("missing Authorization header"))?;
         let token = raw_auth
-            .strip_prefix("SignetProof ")
+            .strip_prefix("Bearer ")
+            .or_else(|| raw_auth.strip_prefix("SignetProof "))
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("expected Authorization: SignetProof <jws>"))?;
+            .ok_or_else(|| anyhow!("expected Authorization: Bearer <jws> or SignetProof <jws>"))?;
 
         let (hdr, claims) = identity::inspect::<RequestProofClaims>(token)?;
         let now = identity::now();
@@ -668,18 +690,28 @@ impl WalletService {
         hdr: &Header,
         claims: &RequestProofClaims,
         payload_val: Value,
+        fallback_request_id: Option<&str>,
     ) -> Result<TaskRecord> {
         let payload: SendMessagePayload = serde_json::from_value(payload_val.clone())?;
         ensure!(
             payload.wallet_did == self.store.wallet_did(),
             "payload wallet_did mismatch"
         );
+        let request_id = payload
+            .request_id
+            .or_else(|| {
+                fallback_request_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .ok_or_else(|| anyhow!("SendMessage requires data.request_id or message.messageId"))?;
         let canonical_digest =
             identity::sha256_hex(&identity::canonical_json_bytes(&payload_val)?);
         let input = CreateTaskInput {
             iss: claims.iss.clone(),
             caller_kid: hdr.kid.clone(),
-            request_id: payload.request_id,
+            request_id,
             canonical_request_digest: canonical_digest,
             action: payload.action,
             op: payload.op,
@@ -714,7 +746,7 @@ impl WalletService {
         payload_val: Value,
     ) -> Result<Value> {
         let task = self
-            .handle_send_message_task(hdr, claims, payload_val)
+            .handle_send_message_task(hdr, claims, payload_val, None)
             .await?;
         Ok(json!({ "task": task.to_a2a_task(identity::now()) }))
     }

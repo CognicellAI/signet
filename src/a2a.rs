@@ -323,7 +323,11 @@ async fn post_a2a(
                     "SendMessage requires a structured JSON DataPart",
                 );
             };
-            match service.handle_send_message_task(&hdr, &claims, data).await {
+            let fallback_message_id = rpc.params["message"]["messageId"].as_str();
+            match service
+                .handle_send_message_task(&hdr, &claims, data, fallback_message_id)
+                .await
+            {
                 Ok(task) => {
                     if rpc.method == "SendMessage" {
                         rpc_ok(rpc.id, json!({ "task": task.to_a2a_task(identity::now()) }))

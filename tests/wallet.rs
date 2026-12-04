@@ -13,8 +13,8 @@ use signet_core::{
     custody::sigv4_presign_get,
     identity::{
         self, AGS_REQUEST_PROOF_TYP, CONNECT_PROOF_TYP, ConnectPayload, ConnectProofClaims,
-        LocalIdentity, REQUEST_INTEGRITY_PURPOSE, REQUEST_PROOF_TYP, RequestProofClaims,
-        SignedConnectRequest,
+        LocalIdentity, PEER_ONBOARDING_PURPOSE, REQUEST_INTEGRITY_PURPOSE, REQUEST_PROOF_TYP,
+        RequestProofClaims, SignedConnectRequest,
     },
     owner,
     policy::{CardVisibility, NewGrant, STATE_AUTH_REQUIRED, STATE_CANCELED, STATE_COMPLETED, STATE_REJECTED, TaskApproval, TaskFilter},
@@ -1646,6 +1646,204 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
     }
     assert!(stream_text.contains("\"task\"") && stream_text.contains("TASK_STATE_COMPLETED"));
     assert!(stream_text.contains("presigned_url"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn bearer_auth_peer_onboarding_separation_and_message_id_fallback() -> Result<()> {
+    let dir = tempdir()?;
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir_all(&mirror)?;
+    let wdir = dir.path().join("wallet");
+    let wallet_id = init_wallet_dir(&wdir, "https://alice-bearer.example", false).await?;
+    let bob_agent = LocalIdentity::create("https://bob-bearer.example", false).await?;
+    write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
+
+    let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
+    svc.connect_account(
+        "alice-s3".into(),
+        Credential::S3 {
+            region: "us-east-1".into(),
+            endpoint: "https://s3.us-east-1.amazonaws.com".into(),
+            access_key: "AKIABEARER".into(),
+            secret_key: zeroize::Zeroizing::new("secret-bearer-key".into()),
+        },
+    )
+    .await?;
+
+    // 1. Connect accepts `purpose: "peer-onboarding"`.
+    let challenge = identity::nonce();
+    let payload = ConnectPayload {
+        wallet_did: wallet_id.did.clone(),
+        app_origin: "https://app.bob.example".into(),
+        account_label: "alice@acme.com".into(),
+        account_id_hash: identity::sha256_hex(b"alice@acme.com"),
+        challenge: challenge.clone(),
+        callback_url: "https://app.bob.example/connect/callback".into(),
+    };
+    let payload_json = serde_json::to_string(&payload)?;
+    let t = identity::now();
+    let onboarding_claims = RequestProofClaims {
+        iss: bob_agent.did.clone(),
+        aud: wallet_id.did.clone(),
+        purpose: PEER_ONBOARDING_PURPOSE.to_owned(),
+        content_sha256: identity::sha256_hex(payload_json.as_bytes()),
+        jti: identity::nonce(),
+        iat: t,
+        exp: t + 60,
+    };
+    let onboarding_jws = bob_agent
+        .sign(AGS_REQUEST_PROOF_TYP, &serde_json::to_value(&onboarding_claims)?)
+        .await?;
+    let connect_req = SignedConnectRequest {
+        proof_jws: onboarding_jws,
+        payload_json,
+    };
+    let inspected = svc.inspect_connect_request(&connect_req).await?;
+    assert_eq!(inspected.challenge, challenge);
+    let confirmed = svc.confirm_connect(&connect_req).await?;
+    assert!(!confirmed.connect_proof.is_empty());
+
+    let grant = svc
+        .create_grant(&NewGrant {
+            agent_did: bob_agent.did.clone(),
+            pinned_kid: None,
+            credential_handle: "alice-s3".into(),
+            op: PRESIGN_GET.into(),
+            target: json!({ "bucket": "alice-vault", "key": "q4.txt" }),
+            limit_calls: 2,
+            budget_max: None,
+            expires_at: identity::now() + 300,
+            step_up: false,
+            approval_ttl: 300,
+        })
+        .await?;
+
+    let a2a_addr = spawn_public_a2a(svc.clone()).await?;
+    let base = format!("http://{a2a_addr}");
+    let client = reqwest::Client::new();
+
+    // 2. Agent Card advertises standard `Bearer` scheme alongside `SignetProof`.
+    let card: Value = client
+        .get(format!("{base}/.well-known/agent-card.json"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(
+        card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"]["scheme"],
+        "Bearer"
+    );
+
+    // 3. `POST /a2a` omits `data.request_id` and falls back to `params.message.messageId`
+    //    with `Authorization: Bearer <ags-request-proof+jwt>`.
+    let rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "b-1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "msg-uuid5-fallback-001",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "grant_id": grant.id,
+                        "args": { "bucket": "alice-vault", "key": "q4.txt" }
+                    }
+                }]
+            }
+        }
+    });
+    let raw = serde_json::to_vec(&rpc)?;
+
+    // 3a. `purpose: "peer-onboarding"` MUST be rejected on `POST /a2a`.
+    let bad_claims = RequestProofClaims {
+        iss: bob_agent.did.clone(),
+        aud: wallet_id.did.clone(),
+        purpose: PEER_ONBOARDING_PURPOSE.to_owned(),
+        content_sha256: identity::sha256_hex(&raw),
+        jti: identity::nonce(),
+        iat: t,
+        exp: t + 60,
+    };
+    let bad_jws = bob_agent
+        .sign(AGS_REQUEST_PROOF_TYP, &serde_json::to_value(&bad_claims)?)
+        .await?;
+    let bad_resp = client
+        .post(format!("{base}/a2a"))
+        .header("Content-Type", "application/a2a+json")
+        .header("Authorization", format!("Bearer {bad_jws}"))
+        .body(raw.clone())
+        .send()
+        .await?;
+    assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 3b. Valid `purpose: "request-integrity"` with `Authorization: Bearer` succeeds.
+    let good_jws = sign_request_proof(&bob_agent, &wallet_id.did, &raw, AGS_REQUEST_PROOF_TYP).await?;
+    let ok_resp = client
+        .post(format!("{base}/a2a"))
+        .header("Content-Type", "application/a2a+json")
+        .header("Authorization", format!("Bearer {good_jws}"))
+        .body(raw.clone())
+        .send()
+        .await?;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let ok_json: Value = ok_resp.json().await?;
+    assert_eq!(ok_json["result"]["task"]["status"]["state"], STATE_COMPLETED);
+    let task_id = ok_json["result"]["task"]["id"].as_str().unwrap().to_owned();
+
+    // 3c. Retry with identical `messageId` and payload returns same task with 0 extra grant uses.
+    let retry_jws = sign_request_proof(&bob_agent, &wallet_id.did, &raw, AGS_REQUEST_PROOF_TYP).await?;
+    let retry_resp = client
+        .post(format!("{base}/a2a"))
+        .header("Content-Type", "application/a2a+json")
+        .header("Authorization", format!("Bearer {retry_jws}"))
+        .body(raw)
+        .send()
+        .await?;
+    assert_eq!(retry_resp.status(), StatusCode::OK);
+    let retry_json: Value = retry_resp.json().await?;
+    assert_eq!(retry_json["result"]["task"]["id"], task_id);
+    let grants = svc.list_grants().await?;
+    assert_eq!(grants.iter().find(|g| g.id == grant.id).unwrap().used_calls, 1);
+
+    // 3d. Mutating payload under the same `messageId` returns 409 Conflict (-32010).
+    let mutated_rpc = json!({
+        "jsonrpc": "2.0",
+        "id": "b-2",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "msg-uuid5-fallback-001",
+                "role": "ROLE_USER",
+                "parts": [{
+                    "data": {
+                        "wallet_did": wallet_id.did,
+                        "action": "invoke",
+                        "op": PRESIGN_GET,
+                        "grant_id": grant.id,
+                        "args": { "bucket": "alice-vault", "key": "other.txt" }
+                    }
+                }]
+            }
+        }
+    });
+    let mut_raw = serde_json::to_vec(&mutated_rpc)?;
+    let mut_jws = sign_request_proof(&bob_agent, &wallet_id.did, &mut_raw, AGS_REQUEST_PROOF_TYP).await?;
+    let mut_resp = client
+        .post(format!("{base}/a2a"))
+        .header("Content-Type", "application/a2a+json")
+        .header("Authorization", format!("Bearer {mut_jws}"))
+        .body(mut_raw)
+        .send()
+        .await?;
+    assert_eq!(mut_resp.status(), StatusCode::CONFLICT);
+    let mut_json: Value = mut_resp.json().await?;
+    assert_eq!(mut_json["error"]["code"], -32010);
+
     Ok(())
 }
 

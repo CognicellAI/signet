@@ -21,6 +21,7 @@ pub const AGS_REQUEST_PROOF_TYP: &str = "ags-request-proof+jwt";
 pub const REQUEST_PROOF_TYPS: [&str; 2] = [REQUEST_PROOF_TYP, AGS_REQUEST_PROOF_TYP];
 pub const CONNECT_PROOF_TYP: &str = "signet-connect-proof+jwt";
 pub const REQUEST_INTEGRITY_PURPOSE: &str = "request-integrity";
+pub const PEER_ONBOARDING_PURPOSE: &str = "peer-onboarding";
 
 pub fn sha256_hex(input: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -114,12 +115,22 @@ pub struct RequestProofClaims {
 
 impl RequestProofClaims {
     pub fn check(&self, expected_wallet_did: &str, raw_body: &[u8], time: i64) -> Result<()> {
+        self.check_with_purposes(expected_wallet_did, raw_body, time, &[REQUEST_INTEGRITY_PURPOSE])
+    }
+
+    pub fn check_with_purposes(
+        &self,
+        expected_wallet_did: &str,
+        raw_body: &[u8],
+        time: i64,
+        allowed_purposes: &[&str],
+    ) -> Result<()> {
         ensure!(
             self.aud == expected_wallet_did,
             "wrong wallet audience in request proof"
         );
         ensure!(
-            self.purpose == REQUEST_INTEGRITY_PURPOSE,
+            allowed_purposes.contains(&self.purpose.as_str()),
             "invalid request proof purpose"
         );
         ensure!(
