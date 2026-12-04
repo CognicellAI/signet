@@ -53,7 +53,7 @@ Supply a private JSON configuration in this shape. Use absolute paths. Obtain Bo
 }
 ```
 
-Each client can alternatively read a short-lived token from its own `bearer_file`. FinBrief requests a new proof from AGS for the exact Connect or A2A bytes. It calls the configured Kennel endpoint with an agent-scoped OAuth credential, sends the CSV in a new A2A message per customer and run, and reads the returned finding. The credentials have separate purposes.
+Each client can alternatively read a short-lived token from its own `bearer_file`. FinBrief requests an onboarding proof over the exact Connect bytes. AGS enforcement obtains request-integrity proofs for the agent’s governed wallet calls. It calls the configured Kennel endpoint with an agent-scoped OAuth credential, sends the CSV in a new A2A message per customer and run, and reads the returned finding. The credentials have separate purposes.
 
 The launcher starts a loopback S3-compatible GET fixture by default. It verifies the SigV4 signature, host, object, expiry, and per-bucket key before returning the CSV. To use an existing path-style S3-compatible service, add a top-level `storage` mapping with an entry for each of `alice` and `carol`. Each entry has `bucket` and `credential_file`. The file contains a Signet S3 credential with `type`, `region`, `endpoint`, `access_key`, and `secret_key`. Place a `weekly-close.csv` with columns `account,variance_usd` in each bucket. The built-in browser acceptance uses the Acme and Beta values above.
 
@@ -74,3 +74,9 @@ Run the Connect contract check against a real AGS workload separately. It create
 ```sh
 python3 examples/finbrief/tests/ags_connect.py --live-config /path/to/finbrief-dev.json
 ```
+
+### Governed hosted runs
+
+The live backend uses its AGS credential only for the `peer-onboarding` proof at Connect. It authenticates to the Kennel agent with its own scoped access credential to start, poll and resume each review. Select that credential under **Configure → Runtime → Outbound A2A**, publish the revision, and verify the agent card advertises `https://cognicellai.com/extensions/outbound-peer/v1`. The access credential needs Send messages and Read tasks.
+
+Provide two publicly reachable wallet endpoints under `wallets` when the agent runs remotely. Each entry has a `public_url` (HTTPS) and a local `listen_port` for its public wallet listener. Route the public wallet paths to that port. The owner API, customer logins, and storage credentials stay on loopback. For example, Alice and Carol can use two path prefixes on a shared public host with separate local listeners. The scheduler stores the verified endpoint and wallet DID on Connect and binds them to the new Kennel task. On wake-up it uses the saved parent task and context. A lost task creation response stops that run to avoid duplicate issuance. The app checks the returned link against the customer's configured object and the storage service verifies the signature. Use synthetic CSVs for a shared-agent demo.

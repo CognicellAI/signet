@@ -45,7 +45,7 @@ def main():
             # sign() calls the configured AGS management HTTP endpoint with a workload credential.
             proof = sign(app, wallet, raw)
             header, claims = [json.loads(base64.urlsafe_b64decode(part + "===")) for part in proof.split(".")[:2]]
-            assert header["typ"] == "ags-request-proof+jwt" and claims["purpose"] == "request-integrity"
+            assert header["typ"] == "ags-request-proof+jwt" and claims["purpose"] == "peer-onboarding"
             packet = {"proof_jws": proof, "payload_json": raw.decode()}
             inspect = lambda p: api(url + "connect/inspect", p, token)
             confirm = lambda p: api(url + "connect/confirm", p, token)

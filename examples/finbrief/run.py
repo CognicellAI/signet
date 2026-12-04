@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from protocol import api, fetch, nonce
 
@@ -117,12 +118,20 @@ class Demo:
                 settings = external[name]
                 bucket = settings["bucket"]
                 s3 = json.loads(Path(settings["credential_file"]).read_text())
-            public_port, owner_port = port(), port()
-            base = f"http://127.0.0.1:{public_port}"
+            peer = self.live.get("wallets", {}).get(name)
+            public_port = int(peer["listen_port"]) if peer else port()
+            owner_port = port()
+            local_base = f"http://127.0.0.1:{public_port}"
+            base = peer["public_url"].rstrip("/") if peer else local_base
+            if peer:
+                parsed = urlsplit(base)
+                if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+                    raise ValueError("Hosted wallet requires an HTTPS public URL")
+
             owner = f"http://127.0.0.1:{owner_port}"
             directory = self.state / name
             password = save(self.state / (name + ".pass"), nonce())
-            wallet = self.cli(directory, password, "init", "--address", f"https://{name}.example/wallet",
+            wallet = self.cli(directory, password, "init", "--address", base if peer else f"https://{name}.example/wallet",
                               "--service-url", base + "/a2a")
             proc = self.spawn(self.binary, "--dir", str(directory), "--passphrase-file", password, "serve",
                 "--listen", f"127.0.0.1:{public_port}", "--owner", f"127.0.0.1:{owner_port}",

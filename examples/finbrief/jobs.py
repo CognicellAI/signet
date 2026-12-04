@@ -6,6 +6,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from governed import governed_wallet_task
 from protocol import RemoteError, ReviewFailed, analyze, fetch, nonce, wallet_call
 
 KEY = "weekly-close.csv"
@@ -26,6 +27,13 @@ class Jobs:
                 (id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL,
                  run_number INTEGER NOT NULL, request_id TEXT NOT NULL,
                  created_at REAL NOT NULL, summary TEXT NOT NULL)""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+            for name, definition in (("peer_url", "TEXT"), ("peer_did", "TEXT"),
+                                     ("parent_task_id", "TEXT"), ("parent_context_id", "TEXT"),
+                                     ("parent_dispatching", "INTEGER DEFAULT 0"),
+                                     ("next_wake", "REAL DEFAULT 0"), ("wake_id", "TEXT")):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
             for account in config["accounts"]:
                 db.execute("INSERT OR IGNORE INTO jobs(account) VALUES (?)", (account,))
         for account in config["accounts"]:
@@ -49,23 +57,25 @@ class Jobs:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def connect(self, account):
+    def connect(self, account, endpoint, did):
         with self.db() as db:
             db.execute(
-                "UPDATE jobs SET connected=1,status='Connected',last_error='' WHERE account=? AND connected=0",
-                (account,),
+                "UPDATE jobs SET connected=1,status='Connected',peer_url=?,peer_did=?,last_error='' WHERE account=? AND connected=0",
+                (endpoint, did, account),
             )
 
     def enable(self, account):
         with self.locks[account]:
             with self.db() as db:
                 db.execute(
-                    """UPDATE jobs SET status='Requesting', request_id=?, task_id=NULL, grant_id=NULL, last_error=''
+                    """UPDATE jobs SET status='Requesting', request_id=?, task_id=NULL, parent_task_id=NULL, parent_context_id=NULL, parent_dispatching=0, wake_id=NULL, grant_id=NULL, last_error=''
                        WHERE account=? AND connected=1 AND status IN ('Connected','Revoked','Expired','Limit reached','Agent review failed','Request closed')""",
                     (nonce(), account),
                 )
             try:
                 self._tick_locked(account)
+            except ReviewFailed as exc:
+                self.update(account, status="Agent review failed", last_error=str(exc))
             except (RemoteError, ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError):
                 pass
 
@@ -76,6 +86,14 @@ class Jobs:
 
     def record_review(self, account, run_number, request_id, summary):
         with self.db() as db:
+            updated = db.execute(
+                """UPDATE jobs SET summary=?,last_error='',status=?,due=?,task_id=NULL
+                   WHERE account=? AND request_id=? AND status='Reading close'""",
+                (summary, "Limit reached" if run_number >= LIMIT else "Scheduled",
+                 time.time() + self.config["week_seconds"], account, request_id),
+            )
+            if updated.rowcount != 1:
+                return
             db.execute(
                 "INSERT INTO reviews(account, run_number, request_id, created_at, summary) VALUES (?,?,?,?,?)",
                 (account, run_number, request_id, time.time(), summary),
@@ -110,12 +128,12 @@ class Jobs:
     def _tick_locked(self, account):
         job = self.get(account)
         if job["status"] == "Scheduled" and job["due"] <= time.time():
-            self.update(account, status="Requesting", request_id=nonce(), task_id=None, last_error="")
+            self.update(account, status="Requesting", request_id=nonce(), task_id=None, parent_task_id=None, parent_context_id=None, parent_dispatching=0, wake_id=None, last_error="")
             job = self.get(account)
         if job["status"] not in ("Requesting", "Awaiting approval", "Reading close"):
             return
         wallet = self.config["accounts"][account]
-        if job["task_id"]:
+        if job["task_id"] and "kennel" not in self.config:
             task = wallet_call(self.config, account, "GetTask", {"id": job["task_id"]})
         else:
             data = {
@@ -134,13 +152,16 @@ class Jobs:
                     "requested_ttl_secs": TERM,
                     "step_up": False,
                 }
-            result = wallet_call(
-                self.config,
-                account,
-                "SendMessage",
-                {"message": {"messageId": job["request_id"], "role": "ROLE_USER", "parts": [{"data": data}]}},
-            )
-            task = result["task"]
+            if "kennel" in self.config:
+                task = governed_wallet_task(self, account, job, data)
+            else:
+                result = wallet_call(
+                    self.config,
+                    account,
+                    "SendMessage",
+                    {"message": {"messageId": job["request_id"], "role": "ROLE_USER", "parts": [{"data": data}]}},
+                )
+                task = result["task"]
         state = task["status"]["state"]
         if state == "TASK_STATE_AUTH_REQUIRED":
             self.update(account, status="Awaiting approval", task_id=task["id"])
@@ -151,6 +172,17 @@ class Jobs:
         if state != "TASK_STATE_COMPLETED":
             self.update(account, status="Request closed", last_error=state)
             return
+        capability = task["artifacts"][0]["parts"][0]["data"]
+        if capability.get("expired"):
+            self.update(account, status="Link expired before review", last_error="Link expired")
+            return
+        link = capability["presigned_url"]
+        target = urlsplit(link)
+        expected = urlsplit(wallet["object_url"])
+        if target[:3] != expected[:3] or target.fragment:
+            self.update(account, status="Unexpected storage target", last_error="Unexpected storage target")
+            return
+        content = fetch(link)
         run_number = job["issued"] + 1
         if job["status"] != "Reading close":
             self.update(
@@ -162,23 +194,5 @@ class Jobs:
             )
         else:
             run_number = job["issued"]
-        capability = task["artifacts"][0]["parts"][0]["data"]
-        if capability.get("expired"):
-            self.update(account, status="Link expired before review", last_error="Link expired")
-            return
-        link = capability["presigned_url"]
-        target = urlsplit(link)
-        expected = urlsplit(wallet["object_url"])
-        if target[:3] != expected[:3] or target.fragment:
-            self.update(account, status="Unexpected storage target", last_error="Unexpected storage target")
-            return
-        summary = analyze(self.config, fetch(link), job["request_id"])
+        summary = analyze(self.config, content, job["request_id"])
         self.record_review(account, run_number, job["request_id"], summary)
-        self.update(
-            account,
-            summary=summary,
-            last_error="",
-            status="Limit reached" if self.get(account)["issued"] >= LIMIT else "Scheduled",
-            due=time.time() + self.config["week_seconds"],
-            task_id=None,
-        )
