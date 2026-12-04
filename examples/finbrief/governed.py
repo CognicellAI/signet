@@ -27,6 +27,8 @@ def wallet_result(parent):
         if reply.get("error") in DENIALS:
             raise RemoteError(403, reply["error"])
         task = reply["task"]
+        if isinstance(task, dict) and set(task) == {"error"} and task["error"] in DENIALS:
+            raise RemoteError(403, task["error"])
         if not isinstance(task["id"], str) or not isinstance(task["status"]["state"], str):
             raise ValueError("missing wallet task identity")
         return task
@@ -50,8 +52,8 @@ def governed_wallet_task(jobs, account, job, data):
             + arguments + "\n"
             "Once it completes, return one JSON object with key task. Copy the remote task id, "
             "status.state, metadata.grant_id and artifacts from result.task. "
-            "For a refusal, return an error field with the peer error code, or access_denied for "
-            "an unqualified HTTP 403. Never generate a link yourself."
+            'For an unqualified HTTP 403 return exactly {"error":"access_denied"}. '
+            "For a specific peer refusal, use its exact code in that same field. Never generate a link yourself."
         )
         message = {"role": "ROLE_USER", "messageId": job["request_id"],
                    "contextId": job["review_context"],
