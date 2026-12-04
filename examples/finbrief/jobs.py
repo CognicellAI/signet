@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import uuid
 from urllib.parse import urlsplit
 
 from governed import governed_wallet_task
@@ -31,11 +32,15 @@ class Jobs:
             for name, definition in (("peer_url", "TEXT"), ("peer_did", "TEXT"),
                                      ("parent_task_id", "TEXT"), ("parent_context_id", "TEXT"),
                                      ("parent_dispatching", "INTEGER DEFAULT 0"),
-                                     ("next_wake", "REAL DEFAULT 0"), ("wake_id", "TEXT")):
+                                     ("next_wake", "REAL DEFAULT 0"), ("wake_id", "TEXT"),
+                                     ("review_context", "TEXT"), ("analysis_context", "TEXT")):
                 if name not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
             for account in config["accounts"]:
                 db.execute("INSERT OR IGNORE INTO jobs(account) VALUES (?)", (account,))
+                db.execute("""UPDATE jobs SET review_context=COALESCE(review_context,?),
+                              analysis_context=COALESCE(analysis_context,?) WHERE account=?""",
+                           (str(uuid.uuid4()), str(uuid.uuid4()), account))
         for account in config["accounts"]:
             threading.Thread(target=self.loop, args=(account,), daemon=True).start()
 
@@ -69,7 +74,7 @@ class Jobs:
             with self.db() as db:
                 db.execute(
                     """UPDATE jobs SET status='Requesting', request_id=?, task_id=NULL, parent_task_id=NULL, parent_context_id=NULL, parent_dispatching=0, wake_id=NULL, grant_id=NULL, last_error=''
-                       WHERE account=? AND connected=1 AND status IN ('Connected','Revoked','Expired','Limit reached','Agent review failed','Request closed')""",
+                       WHERE account=? AND connected=1 AND status IN ('Connected','Revoked','Expired','Limit reached','Agent review failed','Request closed','Access denied')""",
                     (nonce(), account),
                 )
             try:
@@ -107,9 +112,10 @@ class Jobs:
             except ReviewFailed:
                 self.update(account, status="Agent review failed", last_error="Agent review failed")
             except RemoteError as exc:
-                if exc.code == 403 and exc.reason in ("grant_revoked", "grant_expired", "grant_quota_exhausted"):
+                if exc.code == 403 and exc.reason in ("grant_revoked", "grant_expired", "grant_quota_exhausted", "access_denied"):
                     status = {
                         "grant_revoked": "Revoked",
+                        "access_denied": "Access denied",
                         "grant_expired": "Expired",
                         "grant_quota_exhausted": "Limit reached",
                     }[exc.reason]
@@ -194,5 +200,5 @@ class Jobs:
             )
         else:
             run_number = job["issued"]
-        summary = analyze(self.config, content, job["request_id"])
+        summary = analyze(self.config, content, job["request_id"], job["analysis_context"])
         self.record_review(account, run_number, job["request_id"], summary)

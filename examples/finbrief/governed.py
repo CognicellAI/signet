@@ -6,7 +6,7 @@ from protocol import RemoteError, ReviewFailed, bearer, call, nonce
 
 EXTENSION = "https://cognicellai.com/extensions/outbound-peer/v1"
 WAITING = {"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}
-DENIALS = {"grant_revoked", "grant_expired", "grant_quota_exhausted"}
+DENIALS = {"grant_revoked", "grant_expired", "grant_quota_exhausted", "access_denied"}
 
 
 def agent_rpc(config, method, params, *, declare=False):
@@ -20,7 +20,10 @@ def wallet_result(parent):
     texts = [part["text"] for artifact in parent.get("artifacts", [])
              for part in artifact.get("parts", []) if isinstance(part.get("text"), str)]
     try:
-        reply = json.loads("".join(texts))
+        body = "".join(texts).strip()
+        if body.startswith("```json\n") and body.endswith("\n```"):
+            body = body[len("```json\n"):-len("\n```")]
+        reply = json.loads(body)
         if reply.get("error") in DENIALS:
             raise RemoteError(403, reply["error"])
         task = reply["task"]
@@ -40,20 +43,24 @@ def governed_wallet_task(jobs, account, job, data):
             raise ReviewFailed("Reconnect the wallet to bind this task")
         # Persist before dispatch. An ambiguous transport failure must not start a second task.
         jobs.update(account, parent_dispatching=1)
+        arguments = json.dumps({"data": data}, separators=(",", ":"))
         prompt = (
-            "Use a2a_peer_send with the supplied data object exactly once. "
-            "Return only JSON with a task field containing result.task from the tool. "
-            "Preserve its status, grant_id, and artifact verbatim. "
-            "For a denied grant return only an error field containing the exact peer error code. "
-            "Never manufacture a task or a download URL."
+            "Call a2a_peer_send exactly once with these JSON tool arguments. "
+            "Keep each field, string and integer exactly as supplied.\n"
+            + arguments + "\n"
+            "Once it completes, return one JSON object with key task. Copy the remote task id, "
+            "status.state, metadata.grant_id and artifacts from result.task. "
+            "For a refusal, return an error field with the peer error code, or access_denied for "
+            "an unqualified HTTP 403. Never generate a link yourself."
         )
         message = {"role": "ROLE_USER", "messageId": job["request_id"],
+                   "contextId": job["review_context"],
                    "extensions": [EXTENSION], "metadata": {EXTENSION: {
                        "url": job["peer_url"], "did": job["peer_did"], "idempotent_message_id": True}},
-                   "parts": [{"text": prompt}, {"data": data}]}
+                   "parts": [{"text": prompt}]}
         reply = agent_rpc(jobs.config, "SendMessage", {"message": message}, declare=True)
         parent = reply.get("task")
-        if not isinstance(parent, dict) or not parent.get("id") or not parent.get("contextId"):
+        if not isinstance(parent, dict) or not parent.get("id") or parent.get("contextId") != job["review_context"]:
             raise ReviewFailed("Agent did not create a resumable task")
         jobs.update(account, parent_task_id=parent["id"], parent_context_id=parent["contextId"],
                     parent_dispatching=0, next_wake=time.time() + 10)
