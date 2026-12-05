@@ -23,6 +23,10 @@ The runtime executes owner-reviewed, hash-pinned manifests. OpenAPI parsing and 
 
 A proven pre-dispatch failure releases the reserved call and spend. An ambiguous post-dispatch result records `outcome_unknown` and retains both reservations. An identical retry recovers the original task. [Delegated-use contract](../../delegated-use.md)
 
+### Connector corrections
+
+The builder owns provider-specific input names, response fields and their meaning. A field change requires a reviewed, versioned manifest. Existing grants retain their original digest. The executor supports optional MCP session negotiation and a manifest-declared allowlist for extra upstream fields. It rejects missing or invalid required fields, including when a plausible substitute appears elsewhere in a response. [Linear connector example and regression contract](../../examples/connectors/README.md#patch-a-connector-when-a-provider-changes)
+
 ## Acceptance evidence
 
 On 5 December 2026, `cargo test --locked --all-features` passed all 22 tests at `8bd5ebf` (3 telemetry, 3 importer, 16 integration). All-target, all-feature Clippy passed with warnings denied. Independent wire verification passed the Ed25519, P-256, and AGS request-proof fixtures. [Wire verifier](../../scripts/verify-wire.py)

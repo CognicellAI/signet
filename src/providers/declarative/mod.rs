@@ -1,4 +1,5 @@
 mod document;
+mod mcp;
 mod schema;
 use super::{
     AdapterMeta, BeforeDispatch, CapabilityAdapter, DispatchResult, EgressClient,
@@ -43,6 +44,10 @@ struct Manifest {
     upstream_output_schema: Option<Value>,
     #[serde(default)]
     parse_text_json: bool,
+    #[serde(default)]
+    initialize_session: bool,
+    #[serde(default)]
+    discard_unlisted_upstream_fields: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -214,6 +219,8 @@ impl DeclarativeAdapter {
                         m.protocol_version.as_deref(),
                         Some("2025-11-25" | "2026-07-28")
                     )
+                    && (!m.initialize_session
+                        || m.protocol_version.as_deref() == Some("2025-11-25"))
                     && upstream.is_some()
                     && m.preflight.is_none(),
                 "invalid pinned MCP tool"
@@ -223,7 +230,9 @@ impl DeclarativeAdapter {
                 m.tool.is_none()
                     && upstream.is_none()
                     && m.protocol_version.is_none()
-                    && !m.parse_text_json,
+                    && !m.parse_text_json
+                    && !m.initialize_session
+                    && !m.discard_unlisted_upstream_fields,
                 "unexpected MCP fields"
             );
             ensure!(
@@ -698,7 +707,11 @@ impl CapabilityAdapter for DeclarativeAdapter {
             .prepare(c, e, h, idem, target, args)
             .await
             .context(BeforeDispatch("pre_dispatch_failure"))?;
-        let (status, mut raw) = Self::fetch(e, req).await?;
+        let (status, mut raw) = if self.m.initialize_session {
+            self.call_with_session(c, e, h, req, &id).await?
+        } else {
+            Self::fetch(e, req).await?
+        };
         ensure!(
             self.m.success_status.is_none_or(|s| s == status),
             "unexpected provider status"
@@ -732,7 +745,13 @@ impl CapabilityAdapter for DeclarativeAdapter {
                 serde_json::from_str(a[0]["text"].as_str().context("invalid text result")?)
                     .context("invalid tool JSON")?
             };
-            self.upstream.as_ref().unwrap().validate(&raw)?;
+            let upstream = self.upstream.as_ref().unwrap();
+            if self.m.discard_unlisted_upstream_fields {
+                raw.as_object_mut()
+                    .context("expected tool result object")?
+                    .retain(|key, _| upstream.properties.contains_key(key));
+            }
+            upstream.validate(&raw)?;
         }
         Ok(DispatchResult {
             payload: self.project(&raw)?,
