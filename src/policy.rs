@@ -1821,8 +1821,10 @@ impl PolicyStore for SqlitePolicyStore {
                     .bind(&task_id)
                     .fetch_one(&mut *tx)
                     .await?;
+                let mut failed = Self::row_to_task(&updated)?;
+                failed.decided_grant = Self::decision_snapshot(&mut tx, &failed).await?;
                 tx.commit().await?;
-                Self::row_to_task(&updated)
+                Ok(failed)
             }
         }
     }

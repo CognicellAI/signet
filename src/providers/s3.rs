@@ -3,7 +3,7 @@ use super::{
     PolicyDecision,
 };
 use crate::custody::CustodyBackend;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -155,12 +155,17 @@ impl CapabilityAdapter for S3PresignGetAdapter {
         args: &Value,
         remaining_seconds: u64,
     ) -> Result<DispatchResult> {
-        let o = S3Object::parse(args.clone())?;
+        let o = S3Object::parse(args.clone()).context(super::BeforeDispatch("invalid_target"))?;
         let ttl = remaining_seconds.min(MAX_PRESIGN_TTL_SECS);
-        ensure!(ttl > 0, "expired grant");
+        if ttl == 0 {
+            return Err(
+                anyhow::anyhow!("expired grant").context(super::BeforeDispatch("grant_expired"))
+            );
+        }
         let cap = custody
             .presign_s3_get(handle, &o.bucket, &o.key, ttl)
-            .await?;
+            .await
+            .context(super::BeforeDispatch("artifact_not_issued"))?;
         Ok(DispatchResult {
             payload: json!({
                 "method": cap.method,
