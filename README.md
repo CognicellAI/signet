@@ -11,7 +11,7 @@ Signet v3 pairs **one lightweight deterministic Rust core (`signet-core`, zero L
 - **`WalletExecuted` adapters** (e.g., `stripe.refund.create.v1`, `github.issue.comment.v1`): the wallet constructs the upstream HTTP request from scratch from validated typed inputs, injects the owner's credential only at dispatch through a hardened SSRF-safe `EgressClient`, tracks cumulative budgets atomically, and returns only allowlisted output fields.
 - **`TargetEnforced` adapters** (e.g., `s3.presign.get.v1`): the wallet mints a short-lived cryptographic capability (such as a 60-second pure-Rust AWS SigV4 presigned URL) enforced mathematically by the downstream provider or verifier, redacting expired artifacts without silent re-minting.
 
-Reviewed connectors can be installed in a wallet without rebuilding Signet. The [connector guide](examples/connectors/README.md) covers installation, provider authorization, and the live GitHub read/write acceptance run.
+Reviewed connectors can be installed in a wallet without rebuilding Signet. The [connector guide](examples/connectors/README.md) covers installation, provider authorization, the live GitHub read/write acceptance run, and the Linear issue connectors.
 
 ## Quick start (local build & verify)
 
@@ -24,6 +24,8 @@ python3 scripts/verify-wire.py
 
 Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Connect, recurring approval, direct S3 retrieval, independent revocation across two customers, and OTLP collector verification (`examples/finbrief/tests/observability.py`).
 
+[Weekly report workflow diagram](docs/architecture/weekly-report-workflow.html)
+
 ## Architecture at a glance
 
 - **Layer 1 (`PolicyStore`, `CustodyBackend`):** 5-table SQLite default (`settings`, `agents`, `grants`, `tasks`, `nonces`) + `age`-encrypted `LocalCustody` (with zeroization and pluggable hardware/VTA seam).
@@ -33,5 +35,7 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
   - **Headless Owner Control API (`127.0.0.1:8091`):** Loopback Bearer + `Host`/CSRF-guarded `/api/v1/*`, SSE `/api/v1/events`, recent connection story `/api/v1/events/recent`, OpenMetrics `/api/v1/metrics`, and browser-mediated Connect inspection & confirmation (`/api/v1/connect/inspect`, `/api/v1/connect/confirm`).
 
 ## Roadmap (Proposed)
+
+- [Authenticated operation discovery](docs/proposals/authenticated-a2a-operation-discovery.md) and [scalable connector packs](docs/experimental/scalable-connector-packs.md) describe proposed agent discovery and connector authoring workflows.
 
 - **Pluggable PEP/PDP authorization boundary ([ADR-0010](docs/decisions/0010-pluggable-pep-pdp-boundary.md) · [Proposal](docs/proposals/pluggable-pep-pdp-policy-engine.md)):** `PolicyDecisionPoint` trait separating stateful SQLite enforcement (PEP) from narrow-only rule overlays (`LocalGrantPdp`, built-in OpenID AuthZEN 1.0, and feature-gated embedded Rego/Cedar).
