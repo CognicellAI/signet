@@ -1,0 +1,145 @@
+# Proposal: Pluggable PEP/PDP Authorization Boundary (`PolicyDecisionPoint`)
+
+> **Status:** Proposed Architecture & Slicing Plan  
+> **Date:** December 2026  
+> **Repository:** `signet`  
+> **Related:** [`AGENTS.md`](../../AGENTS.md) · [ADR-0010 (Proposed)](../decisions/0010-pluggable-pep-pdp-boundary.md) · [PEP/PDP Standards Review](../research/pep-pdp-policy-standards.md) · [Core Engine Architecture](../architecture/core-engine.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [Declarative Proxying Proposal](declarative-third-party-capability-proxying.md)
+
+---
+
+## 1. Executive Summary & Architectural Invariants
+
+Signet’s v3 engine enforces per-grant call limits, cumulative `budget_max`, and exact target bounds inside `CapabilityAdapter::evaluate_grant` and `SqlitePolicyStore` (`src/policy.rs`, `src/runtime.rs`). Long term, owners and enterprise deployments also need **expressive policy overlays**—such as business-hour windows, per-amount dynamic step-up thresholds, org-wide `forbid` guardrails, or external enterprise authorization services—without sacrificing single-binary portability or owner sovereignty.
+
+This proposal separates Signet’s authorization path into a **stateful Policy Enforcement Point (PEP)** and a **pluggable, stateless Policy Decision Point (`PolicyDecisionPoint` / PDP)** aligned with **NIST SP 800-207**, **NIST SP 800-162**, **OASIS XACML 3.0**, and **OpenID AuthZEN 1.0**:
+
+1. **All mutable state stays in the PEP (`WalletService` + `SqlitePolicyStore`), never in the PDP:**
+   Wire `jti` anti-replay (`nonces`), logical business idempotency (`UNIQUE(iss, request_id)`), `manifest_sha256` pinning, atomic `BEGIN IMMEDIATE` reservation (`used_calls < limit_calls`, `budget_spent + amount <= budget_max`), `4xx` quota rollback, denial cooldowns, and `TASK_STATE_AUTH_REQUIRED` human approval remain exclusively inside `SqlitePolicyStore` and `WalletService`.
+2. **Three-valued verdict (`Allow | StepUp | Deny`) + fail-closed narrowing obligations:**
+   Standard PDPs emit binary decisions, whereas Signet requires `Allow | StepUp | Deny` plus typed narrowing bounds (`max_ttl_secs`, `max_budget_amount`, `max_limit_calls`, `max_approval_ttl_secs`). Per XACML 3.0 §7.2.2 (*Deny-biased PEP*), any PDP error, timeout, unreachable endpoint, or **unrecognized mandatory obligation** fails closed to `Deny`.
+3. **Narrow-only composition (`EffectiveAuthority = OwnerGrant ⊓ PolicyOverlay`):**
+   An owner’s SQLite `Grant` (plus `AUTH_REQUIRED` consent) is a hard ceiling. A PDP overlay can **deny**, **force `StepUp`**, or **tighten** bounds (`min(...)`), but can **never widen** limits, bypass `Grant.step_up == true`, or authorize a call without an active owner grant.
+4. **Zero-daemon default (`LocalGrantPdp` + optional `AuthZenPdp`); embedded Rego/Cedar behind Cargo features:**
+   `LocalGrantPdp` ships compiled-in (`0 KB` new dependencies), and an optional **OpenID AuthZEN 1.0** HTTP client reuses Signet’s existing `reqwest` + `EgressClient::hardened()`. Embedded **Rego (`regorus` under `--features pdp-rego`)** and **Cedar (`cedar-policy` under `--features pdp-cedar`)** remain opt-in Cargo features so the default release binary stays lightweight (`<10 MB` best-effort target).
+
+---
+
+## 2. PEP / PDP Seam & Composition Model
+
+### 2.1 `PolicyDecisionPoint` Trait & Data Types (`src/policy.rs` / `src/pdp.rs`)
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PdpVerdict {
+    Deny = 0,
+    StepUp = 1, // forces TASK_STATE_AUTH_REQUIRED
+    Allow = 2,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PolicyObligations {
+    pub max_ttl_secs: Option<u64>,
+    pub max_budget_amount: Option<i64>,
+    pub max_limit_calls: Option<i64>,
+    pub max_approval_ttl_secs: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PdpDecision {
+    pub verdict: PdpVerdict,
+    pub obligations: PolicyObligations,
+    pub pdp_engine: &'static str, // "local_grant" | "authzen_http" | "regorus" | "cedar"
+    pub policy_id: Option<String>,
+    pub policy_revision: Option<String>, // sha256:<hex> or OPA bundle revision
+    pub decision_id: String,             // dec_<uuid/nonce>
+    pub reason_code: String,
+}
+
+#[async_trait]
+pub trait PolicyDecisionPoint: Send + Sync {
+    async fn evaluate(&self, input: &PdpInput) -> PdpDecision;
+}
+```
+
+`PdpInput` passes **read-only point-in-time attributes** (never raw secrets, `proof_jws`, or vault handles):
+- `subject`: `agent_did`, `caller_kid`, `agent_scid`, `denial_count`
+- `action`: `op`, `provider`, `enforcement_boundary`, `manifest_sha256`
+- `resource`: `target_ref` (allowlisted identifier), structured `args` / `grant_target` summary attributes, `budget_amount`
+- `grant`: `grant_id`, `grant_version`, `remaining_calls`, `limit_calls`, `budget_remaining`, `budget_max`, `expires_at`, `step_up`
+- `context`: `wallet_scid`, `request_id`, `canonical_request_digest`, `occurred_at`, `weekday_utc`
+
+### 2.2 Lattice Precedence (`OwnerGrantCheck ⊓ PdpOverlayCheck`)
+
+| Owner Grant Check (`PolicyStore` + `CapabilityAdapter`) | PDP Overlay Verdict | Effective PEP Outcome |
+|---|---|---|
+| No matching active grant (expired, revoked, quota/budget exhausted, `pinned_kid` mismatch, `manifest_sha256` drift, target out of bounds) | `Allow` / `StepUp` / `Deny` | **PDP `Allow` ignored:** `Deny` (or `TASK_STATE_AUTH_REQUIRED` if valid `jit_grant`). PDP cannot mint or bypass a missing grant. |
+| `Grant.step_up == true` or `PolicyDecision.dynamic_step_up == true` | `Allow` | **`StepUp` (`TASK_STATE_AUTH_REQUIRED`)** — PDP cannot downgrade owner step-up. |
+| Valid unattended grant (`step_up == false`) | `Deny` (or PDP error / timeout / unknown obligation) | **`Deny` (`PolicyDenied`)** — zero quota/budget reserved. |
+| Valid unattended grant (`step_up == false`) | `StepUp` | **`StepUp` (`TASK_STATE_AUTH_REQUIRED`)** — forces owner confirmation. |
+| Valid unattended grant (`step_up == false`) | `Allow` + `PolicyObligations` | **`Allow` (`ExecuteNow`)** with tightened bounds: `effective_ttl = min(remaining_secs, adapter_max_ttl, obligations.max_ttl_secs)`; reject (`Deny`) if `budget_amount > obligations.max_budget_amount` or `grant.limit_calls > obligations.max_limit_calls`. |
+
+### 2.3 Evaluation Order & SQLite Locking Discipline (`src/runtime.rs`)
+
+Inside `WalletService::handle_send_message_task_traced`:
+1. Verify `did:webvh`, `SignetProof` (`content_sha256`), and `jti` anti-replay.
+2. Check logical business idempotency `(iss, request_id)` in `PolicyStore` first (`Existing` returns immediately without re-invoking an external PDP).
+3. Validate `manifest_sha256`, `args` schema, and read candidate `Grant` + `CapabilityAdapter::evaluate_grant`.
+4. **Evaluate `PolicyDecisionPoint::evaluate(&input)` *outside* SQLite’s `BEGIN IMMEDIATE` write transaction** so remote AuthZEN/OPA HTTP latency never stalls the SQLite writer lock.
+5. Enter SQLite `BEGIN IMMEDIATE`, **re-verify** `grant.version`, `revoked`, `expires_at`, `used_calls`, and `budget_spent`, and commit the atomic reservation (or `PendingAuth` task).
+6. On `approve_task_traced` (owner approving a `TASK_STATE_AUTH_REQUIRED` task), re-evaluate the PDP against the owner-approved `EffectiveGrant` before creating the standing grant or dispatching so stale pending requests cannot bypass newly tightened rules.
+
+---
+
+## 3. Supported PDP Engines
+
+### 3.1 `LocalGrantPdp` (Default, `0 KB` overhead)
+Evaluates `CapabilityManifest` `target_matchers` and `step_up_rules` alongside `Grant` bounds (`budget_max`, `limit_calls`, `step_up`) with zero external dependencies or network I/O.
+
+### 3.2 `AuthZenPdp` (Optional Built-in Remote PDP — OpenID AuthZEN 1.0)
+- Activated only when the owner configures an HTTPS `pdp_url` in `settings` (pinned via `EgressClient::hardened()`, rejecting private IPs and redirects).
+- Optional discovery via `GET /.well-known/authzen-configuration` at configuration/`restore` time (pinned `evaluation_endpoint`, never re-fetched blindly per call).
+- Sends `POST /access/v1/evaluation` with `X-Request-ID = decision_id` and `{ subject, action, resource, context }`.
+- Maps `{"decision": true}` → `Allow` (applying `min(...)` on recognized narrowing keys in `context.obligations`; failing closed to `Deny` on any unrecognized mandatory key in `context.obligations`).
+- Maps `{"decision": false}` → `Deny` by default, upgrading to `StepUp` only if `context` contains an explicitly configured step-up marker (e.g., `context.signet_verdict == "step_up"`).
+- Any HTTP error, timeout (bounded e.g. `2s`), or malformed response fails closed to `Deny` (`pdp_unreachable` / `pdp_timeout`).
+
+### 3.3 `RegorusPdp` (`--features pdp-rego`, `regorus` `0.15.0` with `default-features = false`)
+- Pure-Rust Rego/RVM interpreter (`~1.9–2.5 MB` stripped without `yaml`/`jsonschema` bloat), aligning directly with Affinidi ATF Agent Gateway’s embedded Rego model.
+- Evaluates one structured query `data.signet.policy.decision` enforcing `deny > step_up > allow` precedence and `sort(reasons)[0]` deterministic `reason_code` selection.
+- Configures all three Regorus DoS guards (`ExecutionTimerConfig`, RVM `max_instructions`, native call-depth cap) and disables HTTP/non-deterministic builtins.
+
+### 3.4 `CedarPdp` (`--features pdp-cedar`, `cedar-policy` `4.15.0`)
+- Pure-Rust Lean-verified PARC engine (`forbid` always overrides `permit`, non-Turing-complete guaranteed termination).
+- Evaluates in two deterministic phases (`guardrail_policies` `permit`/`forbid`, then `step_up_policies` targeting `Action::"RequireStepUp"`), failing closed if `response.diagnostics().errors()` is non-empty and allowing only allowlisted `@max_ttl_secs` / `@max_budget_amount` / `@max_limit_calls` annotations.
+
+---
+
+## 4. Storage, `did:webvh` Portability & Owner API (`:8091`)
+
+- **SQLite `policies` table (`policy.sqlite`):** Stores local embedded policies (`policy_id`, `wallet_scid`, `engine`, `policy_revision = sha256`, `source`, `enabled`, `created_at`, `updated_at`), and `settings` stores optional pinned `pdp_url` / `pdp_mode`.
+- **Integrity & Portability (`src/transfer.rs`):**
+  - Every local policy verifies `SHA-256(canonical_policy_bytes) == policy_revision` before evaluation (fail-closed on tamper).
+  - Because `policies` live inside `policy.sqlite` bound to immutable `wallet_scid`, `transfer::export` / `transfer::restore` (`Bundle` v3) carries policies intact across both **Service Host Move** and **Portable Domain Rename** (provided policies match immutable `wallet_scid` / `agent_did` rather than mutable host URLs).
+  - On `restore` with a configured `AuthZenPdp`, Signet re-verifies the pinned `pdp_url` / `authzen-configuration` before resuming unattended grants.
+- **Owner Control API (`:8091`, authenticated + CSRF-guarded):**
+  - `GET /api/v1/policies`, `POST /api/v1/policies` (validates syntax/schema and computes `policy_revision` before persisting), `DELETE /api/v1/policies/{id}`, and `PUT /api/v1/settings` (`pdp_url`, `pdp_mode`).
+
+---
+
+## 5. 5-Ws OTel Audit Integration (`ADR-0008`)
+
+Extend `AuditFields` (`src/telemetry.rs`) and `MetricsRegistry` with strictly non-secret PDP provenance:
+- **Fields:** `pdp_engine` (`signet.pdp_engine`), `policy_id` (`signet.policy_id`), `policy_revision` (`signet.policy_revision`), `decision_id` (`signet.decision_id`), and optional bounded `obligations_applied`.
+- **Span & Metric:** Emit child span `signet.pdp.evaluate` under `signet.policy.check` whenever a non-trivial PDP (`authzen_http`, `regorus`, `cedar`) runs, plus bounded counter `signet_pdp_evaluations_total{wallet_scid,pdp_engine,verdict,reason_code}`.
+- **Zero-leakage guardrail:** Never log raw AuthZEN `properties`/`context`, Rego `input`/`result`, Cedar `Entities`, raw `proof_jws`, or provider arguments.
+
+---
+
+## 6. Incremental Slicing & Acceptance Gates
+
+| Slice | Scope | Acceptance Evidence |
+|---|---|---|
+| **Slice 1: `PolicyDecisionPoint` Trait + `LocalGrantPdp` + OTel Provenance** | Extract `PolicyDecisionPoint` (`PdpVerdict`, `PolicyObligations`, `PdpDecision`), wire `OwnerGrant ⊓ PdpOverlay` composition and `approve_task_traced` re-check in `WalletService`, add `AuditFields` PDP provenance + `signet.pdp.evaluate`. | All existing `tests/wallet.rs` pass unchanged; unit tests verify lattice narrowing, unknown-obligation fail-closed, and `<10 MB` best-effort default binary target intact. |
+| **Slice 2: Built-in `AuthZenPdp` (OpenID AuthZEN 1.0)** | Implement `AuthZenPdp` over `reqwest` + `EgressClient::hardened()`, `settings` persistence (`pdp_url`), and non-blocking evaluation before SQLite `BEGIN IMMEDIATE`. | Mock AuthZEN server integration tests in `tests/wallet.rs` covering `Allow`, `Deny`, `StepUp` marker, narrowing `obligations`, unknown obligation fail-closed, timeout fail-closed, and zero SQLite lock held across HTTP. |
+| **Slice 3: Embedded `RegorusPdp` (`--features pdp-rego`) + `policies` Table** | Add `policies` table (`policy_revision` SHA-256 pinning), `:8091` policy CRUD, `RegorusPdp` with all 3 DoS limits and `sort(...)[0]` determinism, and `Bundle` v3 portability checks. | Integration tests proving business-hour/budget guardrails, dynamic `StepUp`, DoS instruction-limit fail-closed, tamper rejection, and `Service Host Move` + `Portable Domain Rename` policy preservation. |
+| **Slice 4: Optional `CedarPdp` (`--features pdp-cedar`)** | Two-phase Cedar evaluation (`guardrail_policies` + `step_up_policies`), schema validation, `diagnostics().errors()` fail-closed, allowlisted `@...` obligations. | Conformance parity suite matching Slice 3 guardrail, step-up, fail-closed, and portability assertions. |

@@ -3,7 +3,7 @@
 > **Status:** Proposed Architecture & Slicing Plan  
 > **Date:** December 2026  
 > **Repository:** `signet` (`feat/otel-observability` / next feature branch)  
-> **Related:** [`AGENTS.md`](../../AGENTS.md) · [Core Engine Architecture](../architecture/core-engine.md) · [ADR-0009 (Proposed)](../decisions/0009-declarative-capabilities-and-pep-pdp.md) · [OpenAPI vs. MCP Research](../research/openapi-vs-mcp-capability-generation.md) · [OpenTelemetry Observability Proposal](opentelemetry-observability.md) · [Signet v3 Proposal](../v3-a2a-wallet-agent-proposal.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [`github-egress-v1.json`](../contracts/github-egress-v1.json) · [`stripe-egress-v1.json`](../contracts/stripe-egress-v1.json)
+> **Related:** [`AGENTS.md`](../../AGENTS.md) · [Core Engine Architecture](../architecture/core-engine.md) · [ADR-0009 (Proposed)](../decisions/0009-declarative-capability-manifests.md) · [ADR-0010 (Proposed)](../decisions/0010-pluggable-pep-pdp-boundary.md) · [OpenAPI vs. MCP Research](../research/openapi-vs-mcp-capability-generation.md) · [OpenTelemetry Observability Proposal](opentelemetry-observability.md) · [Signet v3 Proposal](../v3-a2a-wallet-agent-proposal.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [`github-egress-v1.json`](../contracts/github-egress-v1.json) · [`stripe-egress-v1.json`](../contracts/stripe-egress-v1.json)
 
 ---
 
