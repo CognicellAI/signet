@@ -80,3 +80,16 @@ python3 examples/finbrief/tests/ags_connect.py --live-config /path/to/finbrief-d
 The live backend uses its AGS credential only for the `peer-onboarding` proof at Connect. It authenticates to the Kennel agent with its own scoped access credential to start, poll and resume each review. Select that credential under **Configure → Runtime → Outbound A2A**, publish the revision, and verify the agent card advertises `https://cognicellai.com/extensions/outbound-peer/v1`. The access credential needs Send messages and Read tasks.
 
 Provide two publicly reachable wallet endpoints under `wallets` when the agent runs remotely. Each entry has a `public_url` (HTTPS) and a local `listen_port` for its public wallet listener. Route the public wallet paths to that port. The owner API, customer logins, and storage credentials stay on loopback. For example, Alice and Carol can use two path prefixes on a shared public host with separate local listeners. The scheduler stores the verified endpoint and wallet DID on Connect and binds them to the new Kennel task. Each customer has separate, persistent A2A contexts for wallet operations and CSV analysis. Each scheduled review starts a new task. FinBrief sends the tool arguments as exact JSON text so integer grant bounds keep their type. On wake-up it uses the saved parent task and context. A lost task creation response stops that run to avoid duplicate issuance. The app checks the returned link against the customer's configured object and the storage service verifies the signature. Use synthetic CSVs for a shared-agent demo.
+
+### Verify the wallet timeline against OTLP
+
+Build Signet and install the Playwright dependency used by the browser acceptance test. Run from the repository root.
+
+```sh
+cargo build --release --locked
+python3 examples/finbrief/tests/observability.py target/release/signet-core
+```
+
+The verifier starts disposable FinBrief wallets and a loopback collector. It matches Alice’s connection, completion, revocation, and denied attempt to exported logs and spans by their full IDs. It also checks the authenticated recent-events and metrics endpoints and scans captured telemetry and JSON stdout for fixture credentials, proofs, and signed links. The default run uses FinBrief’s local signer and synthetic storage.
+
+Set `SIGNET_AUDIT_CHECKPOINTS=1` for wallet-signed custody digests in the demo, or pass `--audit-checkpoints` to `signet-core serve`. In an OTLP backend, use the `audit.checkpoint` event to locate a batch by wallet, service instance, and sequence range. [Checkpoint verification](../../docs/proposals/opentelemetry-observability.md#51-signed-checkpoints-cloudtrail--rfc-5848-pattern)

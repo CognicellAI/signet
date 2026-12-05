@@ -45,8 +45,22 @@ async function approve(page, expected, amount, forbidden) {
 
 (async () => {
     const browser = await chromium.launch({channel: process.env.FINBRIEF_BROWSER || 'chrome'});
+    const aliceStory = new Map();
+    async function captureStory(page, event) {
+        const entry = page.locator('[data-event-type="' + event + '"]').first();
+        await expect(entry).toBeVisible({timeout});
+        const traceId = await entry.getAttribute('data-trace-id');
+        const spanId = await entry.getAttribute('data-span-id');
+        expect(traceId).toMatch(/^[a-f0-9]{32}$/);
+        expect(spanId).toMatch(/^[a-f0-9]{16}$/);
+        aliceStory.set(event, {event, traceId, spanId});
+    }
     try {
         const [alice, carol] = await Promise.all(['alice','carol'].map(a => onboard(browser, a)));
+        const aliceWallet = await alice.context().newPage();
+        await aliceWallet.goto(wallet);
+        await captureStory(aliceWallet, 'connect.confirmed');
+        await aliceWallet.close();
         const ops = await browser.newPage();
         await login(ops, 'ops', 'app');
         await Promise.all([approve(alice,/Receivables/i,/18,?400/,/Inventory/i), approve(carol,/Inventory/i,/7,?300/,/Receivables/i)]);
@@ -61,13 +75,21 @@ async function approve(page, expected, amount, forbidden) {
         await alice.getByRole('button', {name:'Sign out'}).click();
         console.log('Both signed-out customers reached 2/4. Independent evolving CSV findings verified.');
         await alice.goto(wallet);
+        await expect(alice.locator('article').filter({hasText:'Connection story'})).toContainText(/task\.completed/i, {timeout});
+        await captureStory(alice, 'task.completed');
         await alice.getByRole('button', {name:'Revoke access'}).click();
         await expect(alice.getByText('Revoked · 2/4 links issued')).toBeVisible({timeout});
+        await expect(alice.locator('article').filter({hasText:'Connection story'})).toContainText(/grant\.revoked/i, {timeout});
         await expect(aliceRow).toContainText(/(?:Revoked|Access denied) · 2\/4/, {timeout});
         await expect(carolRow).toContainText(/Scheduled · 3\/4/, {timeout});
         await expect(ops.locator('main')).not.toContainText(/Receivables|Inventory/);
         await carol.goto(wallet);
         await expect(carol.getByText('Active · 3/4 links issued')).toBeVisible({timeout});
+        await captureStory(alice, 'grant.revoked');
+        if (process.env.FINBRIEF_STORY_OUTPUT) await captureStory(alice, 'a2a.policy_denied');
+        if (process.env.FINBRIEF_STORY_OUTPUT) {
+            fs.writeFileSync(process.env.FINBRIEF_STORY_OUTPUT, JSON.stringify([...aliceStory.values()]), {mode: 0o600});
+        }
         console.log('Alice revoked at 2/4, zero fresh links. Carol completed run 3. Wallet counters verified.');
     } finally {
         await browser.close();

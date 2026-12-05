@@ -11,6 +11,7 @@ use crate::{
     identity,
     policy::{PolicyDenied, RateLimited, RequestConflict, TaskRecord},
     runtime::WalletService,
+    telemetry::{Attr, AuditFields, ConnectionEventDraft, SpanRecord, TraceContext, now_unix_ns},
 };
 use axum::{
     Json, Router,
@@ -98,7 +99,7 @@ fn rpc_ok(id: Value, result: Value) -> Response {
 }
 
 fn rpc_err(status: StatusCode, id: Value, code: i64, message: &str) -> Response {
-    (
+    let mut response = (
         status,
         [(header::CONTENT_TYPE, "application/json")],
         Json(json!({
@@ -110,14 +111,47 @@ fn rpc_err(status: StatusCode, id: Value, code: i64, message: &str) -> Response 
             },
         })),
     )
-        .into_response()
+        .into_response();
+    response.extensions_mut().insert(RpcErrorCode(code));
+    response
 }
 
+#[derive(Clone, Copy)]
+struct RpcErrorCode(i64);
+
+type PublicGuard = (IpRateLimiter, Arc<Vec<String>>, Arc<WalletService>);
+
 async fn public_guard(
-    State((limiter, allowed_hosts)): State<(IpRateLimiter, Arc<Vec<String>>)>,
-    req: Request<axum::body::Body>,
+    State((limiter, allowed_hosts, service)): State<PublicGuard>,
+    mut req: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
+    let trace = TraceContext::ingress(&req, "a2a");
+    let method = req.method().clone();
+    let start = now_unix_ns();
+    let reject = |event, reason, status, msg| {
+        service
+            .telemetry
+            .metrics
+            .record_auth_failure("a2a_guard", reason);
+        service.telemetry.emit_event(
+            &trace,
+            ConnectionEventDraft {
+                category: "a2a",
+                event_type: event,
+                outcome: "denied",
+                decision: Some("deny".into()),
+                reason_code: Some(reason.into()),
+                ..Default::default()
+            },
+        );
+        service.telemetry.finish_http(
+            &trace,
+            &method,
+            start,
+            (status, Json(json!({"error":msg}))).into_response(),
+        )
+    };
     if !allowed_hosts.is_empty() {
         let host_ok = req
             .headers()
@@ -145,11 +179,12 @@ async fn public_guard(
                 })
             });
         if !host_ok {
-            return (
+            return reject(
+                "a2a.host_rejected",
+                "host_rejected",
                 StatusCode::FORBIDDEN,
-                Json(json!({ "error": "disallowed Host header" })),
-            )
-                .into_response();
+                "disallowed Host header",
+            );
         }
     }
 
@@ -160,20 +195,23 @@ async fn public_guard(
         .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
 
     if !limiter.allow(ip).await {
-        return (
+        return reject(
+            "a2a.rate_limited",
+            "ip_rate_limit",
             StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({ "error": "rate limit exceeded" })),
-        )
-            .into_response();
+            "rate limit exceeded",
+        );
     }
 
+    req.extensions_mut().insert(trace.child());
     match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
-        Ok(res) => res,
-        Err(_) => (
+        Ok(res) => service.telemetry.finish_http(&trace, &method, start, res),
+        Err(_) => reject(
+            "a2a.timeout",
+            "timeout",
             StatusCode::GATEWAY_TIMEOUT,
-            Json(json!({ "error": "request timed out" })),
-        )
-            .into_response(),
+            "request timed out",
+        ),
     }
 }
 
@@ -227,7 +265,13 @@ fn content_type_is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+        .map(|s| {
+            s.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })
         .is_some_and(|ct| ct == "application/json" || ct == "application/a2a+json")
 }
 
@@ -239,26 +283,133 @@ fn a2a_version_supported(headers: &HeaderMap) -> bool {
     v.is_empty() || v == "1.0" || v == "1.0.0"
 }
 
+fn bounded_rpc_id(value: &str) -> Option<String> {
+    value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"_-.:/".contains(&b))
+        .then(|| value.chars().take(64).collect())
+}
+
 async fn post_a2a(
     State(service): State<Arc<WalletService>>,
+    axum::Extension(mut trace): axum::Extension<TraceContext>,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    if !content_type_is_json(&headers) {
-        return rpc_err(
-            StatusCode::BAD_REQUEST,
-            Value::Null,
-            -32005,
-            "Content-Type must be application/json or application/a2a+json",
+    let mut attributes = vec![
+        Attr::str("rpc.system.name", "jsonrpc"),
+        Attr::str("jsonrpc.protocol.version", "2.0"),
+    ];
+    let start_ns = now_unix_ns();
+    let (response, method, outcome, reason) =
+        post_a2a_inner(&service, &headers, raw_body, &mut trace, &mut attributes).await;
+    let end_ns = now_unix_ns();
+    let duration_ms = (end_ns.saturating_sub(start_ns)) / 1_000_000;
+
+    service
+        .telemetry
+        .metrics
+        .record_a2a_request(method, outcome, reason, duration_ms);
+    if let Some(code) = response.extensions().get::<RpcErrorCode>() {
+        attributes.push(Attr::str("rpc.status_code", code.0.to_string()));
+    }
+    attributes.extend([
+        Attr::str(
+            "rpc.method",
+            if method == "unknown" {
+                "_OTHER"
+            } else {
+                method
+            },
+        ),
+        Attr::str("signet.outcome", outcome),
+        Attr::str("signet.reason_code", reason),
+    ]);
+    if matches!(
+        reason,
+        "unsupported_content_type"
+            | "unsupported_a2a_version"
+            | "invalid_json"
+            | "invalid_jsonrpc"
+            | "method_not_found"
+            | "invalid_params"
+            | "terminal_task"
+            | "task_not_found"
+            | "task_not_owned"
+    ) {
+        let agent_did = trace
+            .proof
+            .as_ref()
+            .and_then(|proof| proof.caller_kid.as_deref())
+            .and_then(|k| k.split_once('#'))
+            .map(|(did, _)| did.to_owned());
+        let event_type = if reason == "task_not_owned" {
+            "a2a.policy_denied"
+        } else {
+            "a2a.protocol_rejected"
+        };
+        let actor = agent_did.as_ref().map(|did| format!("agent:{did}"));
+        service.telemetry.emit_event(
+            &trace,
+            ConnectionEventDraft {
+                category: "a2a",
+                event_type,
+                outcome: "denied",
+                actor,
+                agent_did,
+                reason_code: Some(reason.into()),
+                decision: Some("deny".into()),
+                ..Default::default()
+            },
+        );
+    }
+    service.telemetry.record_span(SpanRecord {
+        trace_id: trace.trace_id.clone(),
+        span_id: trace.span_id.clone(),
+        parent_span_id: trace.parent_span_id.clone(),
+        name: "signet.a2a.request".into(),
+        kind: 2,
+        start_unix_ns: start_ns,
+        end_unix_ns: end_ns,
+        ok: outcome == "ok",
+        status_message: (outcome != "ok").then(|| reason.to_owned()),
+        attributes,
+    });
+    response
+}
+
+async fn post_a2a_inner(
+    service: &Arc<WalletService>,
+    headers: &HeaderMap,
+    raw_body: Bytes,
+    trace: &mut TraceContext,
+    attributes: &mut Vec<Attr>,
+) -> (Response, &'static str, &'static str, &'static str) {
+    if !content_type_is_json(headers) {
+        return (
+            rpc_err(
+                StatusCode::BAD_REQUEST,
+                Value::Null,
+                -32005,
+                "Content-Type must be application/json or application/a2a+json",
+            ),
+            "unknown",
+            "error",
+            "unsupported_content_type",
         );
     }
 
-    if !a2a_version_supported(&headers) {
-        return rpc_err(
-            StatusCode::BAD_REQUEST,
-            Value::Null,
-            -32009,
-            "Unsupported A2A-Version; expected 1.0",
+    if !a2a_version_supported(headers) {
+        return (
+            rpc_err(
+                StatusCode::BAD_REQUEST,
+                Value::Null,
+                -32009,
+                "Unsupported A2A-Version; expected 1.0",
+            ),
+            "unknown",
+            "error",
+            "unsupported_a2a_version",
         );
     }
 
@@ -266,153 +417,285 @@ async fn post_a2a(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
 
-    let (hdr, claims) = match service.verify_a2a_request(auth_header, &raw_body).await {
+    let (hdr, claims) = match service
+        .verify_a2a_request_traced(auth_header, &raw_body, trace)
+        .await
+    {
         Ok(verified) => verified,
         Err(err) => {
             if err.downcast_ref::<PolicyDenied>().is_some() {
-                return rpc_err(StatusCode::FORBIDDEN, Value::Null, -32001, "access denied");
-            }
-            if err.downcast_ref::<RateLimited>().is_some() {
-                return rpc_err(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Value::Null,
-                    -32029,
-                    "rate limit exceeded",
+                return (
+                    rpc_err(StatusCode::FORBIDDEN, Value::Null, -32001, "access denied"),
+                    "unknown",
+                    "denied",
+                    "policy_denied",
                 );
             }
-            return rpc_err(
-                StatusCode::UNAUTHORIZED,
-                Value::Null,
-                -32001,
-                "invalid or expired SignetProof",
+            if err.downcast_ref::<RateLimited>().is_some() {
+                return (
+                    rpc_err(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Value::Null,
+                        -32029,
+                        "rate limit exceeded",
+                    ),
+                    "unknown",
+                    "denied",
+                    "rate_limited",
+                );
+            }
+            return (
+                rpc_err(
+                    StatusCode::UNAUTHORIZED,
+                    Value::Null,
+                    -32001,
+                    "invalid or expired SignetProof",
+                ),
+                "unknown",
+                "denied",
+                "auth_failed",
             );
         }
     };
 
+    trace.proof = Some(Arc::new(AuditFields::verified_proof(&hdr, &claims)));
     let rpc: JsonRpcRequest = match serde_json::from_slice(&raw_body) {
         Ok(r) => r,
         Err(_) => {
-            return rpc_err(StatusCode::BAD_REQUEST, Value::Null, -32700, "invalid JSON-RPC");
+            return (
+                rpc_err(
+                    StatusCode::BAD_REQUEST,
+                    Value::Null,
+                    -32700,
+                    "invalid JSON-RPC",
+                ),
+                "unknown",
+                "error",
+                "invalid_json",
+            );
         }
     };
+    if let Some(id) = rpc
+        .id
+        .as_str()
+        .and_then(bounded_rpc_id)
+        .or_else(|| rpc.id.as_i64().map(|n| n.to_string()))
+        .or_else(|| rpc.id.as_u64().map(|n| n.to_string()))
+    {
+        attributes.push(Attr::str("jsonrpc.request.id", id));
+    }
+    if !matches!(
+        rpc.method.as_str(),
+        "SendMessage" | "SendStreamingMessage" | "GetTask" | "CancelTask" | "SubscribeToTask"
+    ) && let Some(original) = bounded_rpc_id(&rpc.method)
+    {
+        attributes.push(Attr::str("rpc.method_original", original));
+    }
     if rpc.jsonrpc != "2.0" {
-        return rpc_err(
-            StatusCode::BAD_REQUEST,
-            rpc.id,
-            -32600,
-            "jsonrpc must be 2.0",
+        return (
+            rpc_err(
+                StatusCode::BAD_REQUEST,
+                rpc.id,
+                -32600,
+                "jsonrpc must be 2.0",
+            ),
+            "unknown",
+            "error",
+            "invalid_jsonrpc",
         );
     }
 
     match rpc.method.as_str() {
         "SendMessage" | "SendStreamingMessage" => {
+            let method_name = if rpc.method == "SendMessage" {
+                "SendMessage"
+            } else {
+                "SendStreamingMessage"
+            };
             let Some(parts) = rpc.params["message"]["parts"].as_array() else {
-                return rpc_err(
-                    StatusCode::BAD_REQUEST,
-                    rpc.id,
-                    -32602,
-                    "SendMessage requires message.parts",
+                return (
+                    rpc_err(
+                        StatusCode::BAD_REQUEST,
+                        rpc.id,
+                        -32602,
+                        "SendMessage requires message.parts",
+                    ),
+                    method_name,
+                    "error",
+                    "invalid_params",
                 );
             };
             let data_part = parts.iter().find_map(|p| p.get("data").cloned());
             let Some(data) = data_part else {
-                return rpc_err(
-                    StatusCode::BAD_REQUEST,
-                    rpc.id,
-                    -32602,
-                    "SendMessage requires a structured JSON DataPart",
+                return (
+                    rpc_err(
+                        StatusCode::BAD_REQUEST,
+                        rpc.id,
+                        -32602,
+                        "SendMessage requires a structured JSON DataPart",
+                    ),
+                    method_name,
+                    "error",
+                    "invalid_params",
                 );
             };
             let fallback_message_id = rpc.params["message"]["messageId"].as_str();
             match service
-                .handle_send_message_task(&hdr, &claims, data, fallback_message_id)
+                .handle_send_message_task_traced(&hdr, &claims, data, fallback_message_id, trace)
                 .await
             {
                 Ok(task) => {
-                    if rpc.method == "SendMessage" {
+                    let resp = if rpc.method == "SendMessage" {
                         rpc_ok(rpc.id, json!({ "task": task.to_a2a_task(identity::now()) }))
                     } else {
-                        Sse::new(live_task_stream(rpc.id, task, service))
+                        Sse::new(live_task_stream(rpc.id, task, Arc::clone(service)))
                             .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
                             .into_response()
-                    }
+                    };
+                    (resp, method_name, "ok", "none")
                 }
-                Err(err) => map_rpc_error(rpc.id, err),
+                Err(err) => {
+                    let resp = map_rpc_error(rpc.id, err);
+                    let outcome = if resp.status() == StatusCode::FORBIDDEN
+                        || resp.status() == StatusCode::CONFLICT
+                    {
+                        "denied"
+                    } else {
+                        "error"
+                    };
+                    (resp, method_name, outcome, "task_rejected")
+                }
             }
         }
         "GetTask" => {
             let Some(task_id) = rpc.params["id"].as_str() else {
-                return rpc_err(
-                    StatusCode::BAD_REQUEST,
-                    rpc.id,
-                    -32602,
-                    "GetTask requires params.id",
+                return (
+                    rpc_err(
+                        StatusCode::BAD_REQUEST,
+                        rpc.id,
+                        -32602,
+                        "GetTask requires params.id",
+                    ),
+                    "GetTask",
+                    "error",
+                    "invalid_params",
                 );
             };
-            match service.handle_get_task(&claims, task_id).await {
-                Ok(task) => rpc_ok(rpc.id, task),
-                Err(err) => map_rpc_error(rpc.id, err),
+            match service
+                .handle_get_task_traced(&claims, task_id, trace)
+                .await
+            {
+                Ok(task) => (rpc_ok(rpc.id, task), "GetTask", "ok", "none"),
+                Err(err) => (
+                    map_rpc_error(rpc.id, err),
+                    "GetTask",
+                    "denied",
+                    "get_task_denied",
+                ),
             }
         }
         "CancelTask" => {
             let Some(task_id) = rpc.params["id"].as_str() else {
-                return rpc_err(
-                    StatusCode::BAD_REQUEST,
-                    rpc.id,
-                    -32602,
-                    "CancelTask requires params.id",
+                return (
+                    rpc_err(
+                        StatusCode::BAD_REQUEST,
+                        rpc.id,
+                        -32602,
+                        "CancelTask requires params.id",
+                    ),
+                    "CancelTask",
+                    "error",
+                    "invalid_params",
                 );
             };
-            match service.handle_cancel_task(&claims, task_id).await {
-                Ok(task) => rpc_ok(rpc.id, task),
-                Err(err) => map_rpc_error(rpc.id, err),
+            match service
+                .handle_cancel_task_traced(&claims, task_id, trace)
+                .await
+            {
+                Ok(task) => (rpc_ok(rpc.id, task), "CancelTask", "ok", "none"),
+                Err(err) => (
+                    map_rpc_error(rpc.id, err),
+                    "CancelTask",
+                    "denied",
+                    "cancel_denied",
+                ),
             }
         }
         "SubscribeToTask" => {
             let Some(task_id) = rpc.params["id"].as_str().map(str::to_owned) else {
-                return rpc_err(
-                    StatusCode::BAD_REQUEST,
-                    rpc.id,
-                    -32602,
-                    "SubscribeToTask requires params.id",
+                return (
+                    rpc_err(
+                        StatusCode::BAD_REQUEST,
+                        rpc.id,
+                        -32602,
+                        "SubscribeToTask requires params.id",
+                    ),
+                    "SubscribeToTask",
+                    "error",
+                    "invalid_params",
                 );
             };
             let task = match service.store.get_task(&task_id).await {
                 Ok(Some(t)) if t.iss == claims.iss => t,
                 Ok(Some(_)) => {
-                    return rpc_err(StatusCode::FORBIDDEN, rpc.id, -32001, "access denied");
+                    return (
+                        rpc_err(StatusCode::FORBIDDEN, rpc.id, -32001, "access denied"),
+                        "SubscribeToTask",
+                        "denied",
+                        "task_not_owned",
+                    );
                 }
                 Ok(None) => {
-                    return rpc_err(StatusCode::NOT_FOUND, rpc.id, -32001, "Task not found");
+                    return (
+                        rpc_err(StatusCode::NOT_FOUND, rpc.id, -32001, "Task not found"),
+                        "SubscribeToTask",
+                        "error",
+                        "task_not_found",
+                    );
                 }
                 Err(_) => {
-                    return rpc_err(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        rpc.id,
-                        -32603,
-                        "store unavailable",
+                    return (
+                        rpc_err(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            rpc.id,
+                            -32603,
+                            "store unavailable",
+                        ),
+                        "SubscribeToTask",
+                        "error",
+                        "store_unavailable",
                     );
                 }
             };
             // A2A 1.0 §3.1.6 & §9.4.6: SubscribeToTask MUST return UnsupportedOperationError (-32004)
             // if the task is already in a terminal state.
             if task.is_terminal() {
-                return rpc_err(
-                    StatusCode::BAD_REQUEST,
-                    rpc.id,
-                    -32004,
-                    "Cannot subscribe to a task in a terminal state",
+                return (
+                    rpc_err(
+                        StatusCode::BAD_REQUEST,
+                        rpc.id,
+                        -32004,
+                        "Cannot subscribe to a task in a terminal state",
+                    ),
+                    "SubscribeToTask",
+                    "error",
+                    "terminal_task",
                 );
             }
-            Sse::new(live_task_stream(rpc.id, task, service))
-                .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
-                .into_response()
+            (
+                Sse::new(live_task_stream(rpc.id, task, Arc::clone(service)))
+                    .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+                    .into_response(),
+                "SubscribeToTask",
+                "ok",
+                "none",
+            )
         }
-        _ => rpc_err(
-            StatusCode::BAD_REQUEST,
-            rpc.id,
-            -32601,
-            "Method not found",
+        _ => (
+            rpc_err(StatusCode::BAD_REQUEST, rpc.id, -32601, "Method not found"),
+            "unknown",
+            "error",
+            "method_not_found",
         ),
     }
 }
@@ -550,7 +833,11 @@ pub fn router_with_limits(
     hosts: Vec<String>,
     rate_limit_per_10s: u32,
 ) -> Router {
-    let guard_state = (IpRateLimiter::new(rate_limit_per_10s), Arc::new(hosts));
+    let guard_state = (
+        IpRateLimiter::new(rate_limit_per_10s),
+        Arc::new(hosts),
+        service.clone(),
+    );
 
     Router::new()
         .route("/.well-known/did.json", get(get_did_json))

@@ -6,5 +6,6 @@ pub mod owner;
 pub mod policy;
 pub mod providers;
 pub mod runtime;
+pub mod telemetry;
 pub mod transfer;
 pub mod vault;

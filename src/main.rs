@@ -12,6 +12,7 @@ use signet_core::{
     owner,
     policy::{CardVisibility, PolicyStore, SqlitePolicyStore},
     runtime::{self, RuntimeConfig},
+    telemetry::{OtelConfig, emit_portability_event},
     transfer::{self, private_write},
     vault::{Vault, ensure_owner_only_dir},
 };
@@ -69,6 +70,15 @@ enum Command {
         /// Optional outbound webhook URL receiving JSON task approval events.
         #[arg(long)]
         approval_webhook: Option<url::Url>,
+        /// Optional OTLP/HTTP JSON endpoint base URL (overrides OTEL_EXPORTER_OTLP_ENDPOINT).
+        #[arg(long)]
+        otlp_endpoint: Option<String>,
+        /// Structured log output format on stdout: `text` or `json` (overrides SIGNET_LOG).
+        #[arg(long)]
+        log_format: Option<String>,
+        /// Sign periodic digests of custody decisions with the wallet identity.
+        #[arg(long)]
+        audit_checkpoints: bool,
     },
     /// Standalone signer: read exact JSON-RPC POST body from stdin and output `request-proof+jwt`.
     SignRequest {
@@ -220,13 +230,9 @@ async fn main() -> Result<()> {
                 builder.create(&c.dir)?;
             }
             ensure_owner_only_dir(&c.dir)?;
-            let key = LocalIdentity::create_with_service(
-                &address,
-                p256,
-                service_url.as_deref(),
-                None,
-            )
-            .await?;
+            let key =
+                LocalIdentity::create_with_service(&address, p256, service_url.as_deref(), None)
+                    .await?;
             let did = key.did.clone();
             let history = key.history.clone();
             Vault {
@@ -245,14 +251,20 @@ async fn main() -> Result<()> {
             visibility,
             history_dir,
             approval_webhook,
+            otlp_endpoint,
+            log_format,
+            audit_checkpoints,
         } => {
             ensure!(addr.ip().is_loopback(), "owner interface requires loopback");
             let vis = CardVisibility::parse(&visibility)?;
+            let mut otel = OtelConfig::from_env(otlp_endpoint.as_deref(), log_format.as_deref())?;
+            otel.audit_checkpoints |= audit_checkpoints;
             let cfg = RuntimeConfig {
                 public_base_url: public_url,
                 visibility: Some(vis),
                 history_dir,
                 approval_webhook,
+                otel: Some(otel),
                 ..RuntimeConfig::default()
             };
             let w = runtime::open_with_config(&c.dir, pass, cfg).await?;
@@ -268,7 +280,10 @@ async fn main() -> Result<()> {
                 public = public.route(
                     &pub_path,
                     get(move || async move {
-                        ([("content-type", "application/jsonl")], w_for_hist.current_history())
+                        (
+                            [("content-type", "application/jsonl")],
+                            w_for_hist.current_history(),
+                        )
                     }),
                 );
             }
@@ -278,13 +293,34 @@ async fn main() -> Result<()> {
             eprintln!(
                 "Owner Control API at http://{bound_owner}/api/v1 · Bearer token in owner.token · A2A 1.0 Wallet Agent at {listen}"
             );
-            tokio::try_join!(
-                axum::serve(owner_listener, owner::router(w, bound_owner)),
-                axum::serve(
-                    public_listener,
-                    public.into_make_service_with_connect_info::<SocketAddr>(),
+            let service = w.clone();
+            let servers = async move {
+                tokio::try_join!(
+                    axum::serve(
+                        owner_listener,
+                        owner::router(w, bound_owner)
+                            .into_make_service_with_connect_info::<SocketAddr>()
+                    ),
+                    axum::serve(
+                        public_listener,
+                        public.into_make_service_with_connect_info::<SocketAddr>()
+                    ),
                 )
-            )?;
+            };
+            let sweeper = async {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    if service.sweep_expired(identity::now()).await.is_err() {
+                        eprintln!("wallet expiration sweep failed");
+                    }
+                }
+            };
+            tokio::select! {
+                result=servers => { result?; },
+                _=sweeper => {},
+                result=shutdown_signal()=>{ result?; }
+            }
+            service.telemetry.flush().await;
         }
         Command::SignRequest { wallet, ags_typ } => {
             let _lock = transfer::lock(&c.dir)?;
@@ -344,24 +380,40 @@ async fn main() -> Result<()> {
             transfer::active(&c.dir)?;
             let mut v = Vault::open(&c.dir.join("wallet.age"), &pass)?;
             let mut key = v.identity.take().context("missing identity")?;
+            let old_did = key.did.clone();
             key.update_endpoint_or_domain(None, Some(&service_url), rotate_key, None)
                 .await?;
             let did = key.did.clone();
             let history = key.history.clone();
+            let scid = identity::validate_history(&did, &history)?.scid;
             v.identity = Some(key);
             v.save(&c.dir.join("wallet.age"), &pass, false)?;
             private_write(&c.dir.join("did.jsonl"), history.as_bytes(), true)?;
             if c.dir.join("policy.sqlite").exists() {
-                let scid = identity::validate_history(&did, &history)?.scid;
                 let store = SqlitePolicyStore::open(
                     &c.dir.join("policy.sqlite"),
                     did.clone(),
-                    scid,
+                    scid.clone(),
                     Some(service_url.trim_end_matches("/a2a")),
                 )
                 .await?;
                 store.pool.close().await;
             }
+            emit_portability_event(
+                std::sync::Arc::new(signet_core::custody::LocalCustody::new(
+                    c.dir.join("wallet.age"),
+                    pass.clone(),
+                    v,
+                )),
+                did.clone(),
+                scid,
+                "signet.portability.migrate_service",
+                "wallet.migrated_service",
+                Some(old_did),
+                Some(did.clone()),
+                Some(rotate_key),
+            )
+            .await;
             println!("{did}");
         }
         Command::MigrateDomain {
@@ -373,14 +425,10 @@ async fn main() -> Result<()> {
             transfer::active(&c.dir)?;
             let mut v = Vault::open(&c.dir.join("wallet.age"), &pass)?;
             let mut key = v.identity.take().context("missing identity")?;
+            let old_did = key.did.clone();
             let old_scid = key.scid()?;
-            key.update_endpoint_or_domain(
-                Some(&new_address),
-                Some(&service_url),
-                rotate_key,
-                None,
-            )
-            .await?;
+            key.update_endpoint_or_domain(Some(&new_address), Some(&service_url), rotate_key, None)
+                .await?;
             let new_did = key.did.clone();
             let new_history = key.history.clone();
             v.identity = Some(key);
@@ -390,13 +438,28 @@ async fn main() -> Result<()> {
                 let store = SqlitePolicyStore::open(
                     &c.dir.join("policy.sqlite"),
                     new_did.clone(),
-                    old_scid,
+                    old_scid.clone(),
                     Some(service_url.trim_end_matches("/a2a")),
                 )
                 .await?;
                 store.update_wallet_did(&new_did).await?;
                 store.pool.close().await;
             }
+            emit_portability_event(
+                std::sync::Arc::new(signet_core::custody::LocalCustody::new(
+                    c.dir.join("wallet.age"),
+                    pass.clone(),
+                    v,
+                )),
+                new_did.clone(),
+                old_scid,
+                "signet.portability.migrate_domain",
+                "wallet.migrated_domain",
+                Some(old_did),
+                Some(new_did.clone()),
+                Some(rotate_key),
+            )
+            .await;
             println!("{new_did}");
         }
         Command::AgentCard {
@@ -422,4 +485,14 @@ async fn main() -> Result<()> {
         Command::HistoryName { .. } | Command::VerifyWallet { .. } => unreachable!(),
     }
     Ok(())
+}
+
+async fn shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! { signal=tokio::signal::ctrl_c()=>signal, _=term.recv()=>Ok(()) }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
 }

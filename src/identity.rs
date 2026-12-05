@@ -125,33 +125,41 @@ impl RequestProofClaims {
         time: i64,
         allowed_purposes: &[&str],
     ) -> Result<()> {
-        ensure!(
-            self.aud == expected_wallet_did,
-            "wrong wallet audience in request proof"
-        );
-        ensure!(
-            allowed_purposes.contains(&self.purpose.as_str()),
-            "invalid request proof purpose"
-        );
-        ensure!(
-            valid_sha256_hex(&self.content_sha256),
-            "malformed content_sha256"
-        );
-        let expected_hash = sha256_hex(raw_body);
-        ensure!(
-            bool::from(subtle::ConstantTimeEq::ct_eq(
-                self.content_sha256.as_bytes(),
-                expected_hash.as_bytes()
-            )),
-            "request body digest mismatch"
-        );
-        ensure!(valid_token_id(&self.jti), "invalid jti");
-        ensure!(
-            self.iat <= time + 30
-                && self.exp > time - 30
-                && (1..=120).contains(&self.exp.saturating_sub(self.iat)),
-            "invalid request proof lifetime"
-        );
+        self.validate_claims(expected_wallet_did, raw_body, time, allowed_purposes)
+            .map_err(|code| anyhow::anyhow!(code))
+    }
+
+    pub fn validate_claims(
+        &self,
+        expected_wallet_did: &str,
+        raw_body: &[u8],
+        time: i64,
+        allowed_purposes: &[&str],
+    ) -> std::result::Result<(), &'static str> {
+        if self.aud != expected_wallet_did {
+            return Err("audience_mismatch");
+        }
+        if !allowed_purposes.contains(&self.purpose.as_str()) {
+            return Err("purpose_rejected");
+        }
+        if !valid_sha256_hex(&self.content_sha256) {
+            return Err("malformed_digest");
+        }
+        if !bool::from(subtle::ConstantTimeEq::ct_eq(
+            self.content_sha256.as_bytes(),
+            sha256_hex(raw_body).as_bytes(),
+        )) {
+            return Err("digest_mismatch");
+        }
+        if !valid_token_id(&self.jti) {
+            return Err("invalid_jti");
+        }
+        if self.iat > time.saturating_add(30)
+            || self.exp <= time.saturating_sub(30)
+            || !(1..=120).contains(&self.exp.saturating_sub(self.iat))
+        {
+            return Err("proof_expired_or_skewed");
+        }
         Ok(())
     }
 }

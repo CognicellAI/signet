@@ -391,7 +391,45 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     let bob_agent = LocalIdentity::create("https://bob.example/agent", false).await?;
     write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
 
-    let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
+    let collector = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", collector.local_addr()?);
+    type CollectorRecords = Arc<Mutex<Vec<(String, Value)>>>;
+    type CollectorState = (CollectorRecords, Arc<std::sync::atomic::AtomicBool>);
+    let captured = CollectorRecords::default();
+    let available = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let receiver = Router::new()
+        .route(
+            "/v1/{signal}",
+            post(
+                |axum::extract::Path(signal): axum::extract::Path<String>,
+                 State((records, available)): State<CollectorState>,
+                 Json(body): Json<Value>| async move {
+                    if !available.load(Ordering::Relaxed) {
+                        return StatusCode::SERVICE_UNAVAILABLE;
+                    }
+                    records.lock().await.push((signal, body));
+                    StatusCode::OK
+                },
+            ),
+        )
+        .with_state((captured.clone(), available.clone()));
+    let receiver_task = tokio::spawn(async move { axum::serve(collector, receiver).await });
+    let svc = runtime::open_with_config(
+        &wdir,
+        pass(),
+        RuntimeConfig {
+            history_dir: Some(mirror),
+            otel: Some(signet_core::telemetry::OtelConfig {
+                traces_endpoint: Some(format!("{endpoint}/v1/traces")),
+                logs_endpoint: Some(format!("{endpoint}/v1/logs")),
+                audit_checkpoints: true,
+                metrics_endpoint: Some(format!("{endpoint}/v1/metrics")),
+                ..Default::default()
+            }),
+            ..RuntimeConfig::default()
+        },
+    )
+    .await?;
     svc.connect_account(
         "alice-s3".into(),
         Credential::S3 {
@@ -409,6 +447,61 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     let base = format!("http://{a2a_addr}");
     let owner_base = format!("http://{owner_addr}/api/v1");
     let client = reqwest::Client::new();
+
+    // Verify both rejections before the protected handler executes.
+    let traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+    for (request, status) in [
+        (
+            client.get(format!("{owner_base}/wallet")),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            client
+                .get(format!("{owner_base}/wallet"))
+                .header("Origin", "https://outside.example"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            client
+                .get(format!("{base}/.well-known/agent-card.json"))
+                .header("Host", "unlisted.example"),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let res = request.header("traceparent", traceparent).send().await?;
+        assert_eq!(res.status(), status);
+        assert!(
+            res.headers()["traceparent"]
+                .to_str()?
+                .starts_with(&traceparent[..35])
+        );
+    }
+    let limited = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let limited_addr = limited.local_addr()?;
+    let limited_router = a2a::router_with_limits(svc.clone(), vec![limited_addr.to_string()], 1);
+    let limited_server = tokio::spawn(async move { axum::serve(limited, limited_router).await });
+    let discovery = format!("http://{limited_addr}/.well-known/did.json");
+    assert_eq!(
+        client.get(&discovery).send().await?.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client.get(&discovery).send().await?.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    svc.telemetry.flush().await;
+    // Age the disposable projection so the next signed call crosses the normal refresh path.
+    let fixture_db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(wdir.join("policy.sqlite")),
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE agents SET projection_json=json_set(projection_json,'$.refreshed',0) WHERE did=?1",
+    )
+    .bind(&bob_agent.did)
+    .execute(&fixture_db)
+    .await?;
+    fixture_db.close().await;
 
     // 1. Verify signed Agent Card in default `minimal` mode, then toggle to `full`.
     let card_min: Value = client.get(format!("{base}/.well-known/agent-card.json")).send().await?.json().await?;
@@ -491,6 +584,17 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
         .as_str()
         .unwrap();
     assert!(url.contains("X-Amz-Signature="));
+    let (replay_status, replay) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &jit_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert_eq!(replay_status, StatusCode::OK);
+    assert_eq!(replay["result"]["task"]["id"], task_id);
 
     // Quota was narrowed to 1 and already consumed on first execution -> second call fails 403!
     let second_rpc = json!({
@@ -518,6 +622,158 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     let (st2, _) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &second_rpc, REQUEST_PROOF_TYP).await?;
     assert_eq!(st2, StatusCode::FORBIDDEN);
     assert_eq!(get_res["result"]["metadata"]["grant_id"], grant_id);
+    client
+        .post(format!("{owner_base}/grants/{grant_id}/revoke"))
+        .bearer_auth(&svc.owner_token)
+        .send()
+        .await?
+        .error_for_status()?;
+    let (denied, _) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &second_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    // Roll the separate perimeter ring over on the disposable public listener.
+    for _ in 0..130 {
+        assert_eq!(
+            client
+                .get(&discovery)
+                .header("Host", "unlisted.example")
+                .send()
+                .await?
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    limited_server.abort();
+    let recent = svc
+        .telemetry
+        .recent_events(&signet_core::telemetry::RecentEventsFilter {
+            agent_did: Some(bob_agent.did.clone()),
+            ..Default::default()
+        });
+    for name in ["grant.created", "task.approved", "grant.revoked"] {
+        assert!(recent.iter().any(|e| e.event_type == name));
+    }
+    let denied = recent
+        .iter()
+        .find(|e| e.reason_code.as_deref() == Some("grant_revoked"))
+        .unwrap();
+    assert!(denied.audit.grant_version.is_some());
+    assert_eq!(denied.grant_id.as_deref(), Some(grant_id.as_str()));
+    let bad_proof = "invalid-proof-telemetry-canary";
+    let rejected = client
+        .post(format!("{base}/a2a"))
+        .header("Content-Type", "application/json")
+        .header("Authorization", format!("SignetProof {bad_proof}"))
+        .header(
+            "traceparent",
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+        )
+        .json(&second_rpc)
+        .send()
+        .await?;
+    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        rejected.headers()["traceparent"]
+            .to_str()?
+            .starts_with("00-0123456789abcdef0123456789abcdef-")
+    );
+    svc.telemetry.flush().await;
+    let migration_dir = dir.path().join("migration");
+    init_wallet_dir(&migration_dir, "https://move.example", false).await?;
+    let password_file = dir.path().join("migration.pass");
+    transfer::private_write(&password_file, b"test-passphrase-15chars", false)?;
+    let migration = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_signet-core"))
+            .env_clear()
+            .env("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+            .env("SIGNET_LOG", "json")
+            .arg("--dir")
+            .arg(migration_dir)
+            .arg("--passphrase-file")
+            .arg(password_file)
+            .args([
+                "migrate-service",
+                "--service-url",
+                "https://new-service.example/a2a",
+            ])
+            .output()
+    })
+    .await??;
+    assert!(
+        migration.status.success(),
+        "Migration fixture failed: {}",
+        String::from_utf8_lossy(&migration.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&migration.stdout).contains("test-passphrase-15chars"));
+    let records = captured.lock().await;
+    for (signal, envelope) in [
+        ("traces", "resourceSpans"),
+        ("logs", "resourceLogs"),
+        ("metrics", "resourceMetrics"),
+    ] {
+        assert!(
+            records
+                .iter()
+                .any(|(name, body)| name == signal && body[envelope].is_array())
+        );
+    }
+    let exported = serde_json::to_string(&*records)?;
+    for event in [
+        "connect.confirmed",
+        "task.auth_required",
+        "task.approved",
+        "task.completed",
+        "task.idempotent_replay",
+        "grant.revoked",
+        "grant_revoked",
+        "a2a.auth_rejected",
+        "wallet.migrated_service",
+        "0123456789abcdef0123456789abcdef",
+    ] {
+        assert!(exported.contains(event), "Collector missing {event}");
+    }
+    for field in [
+        "owner.csrf_blocked",
+        "owner.auth_rejected",
+        "a2a.host_rejected",
+        "a2a.rate_limited",
+        "agent.did_refreshed",
+        "signet.canonical_request_digest",
+        "signet.grant_version",
+        "signet.caller_kid",
+        "signet.proof_jti",
+        "signet.artifact_sha256",
+        "signet.artifact_expires_at",
+        "rpc.system.name",
+        "rpc.status_code",
+        "jsonrpc.request.id",
+        "service.instance.id",
+        "network.peer.address",
+    ] {
+        assert!(exported.contains(field), "missing {field}");
+    }
+    verify_checkpoints(&records, &wallet_hist)?;
+    for secret in [
+        url,
+        "X-Amz-Signature",
+        "alice-secret-key-material",
+        "AKIAALICEDEMO",
+        svc.owner_token.as_str(),
+        bad_proof,
+    ] {
+        assert!(
+            !exported.contains(secret),
+            "Sensitive value in collector payload"
+        );
+    }
+    drop(records);
 
     // A caller can ask for background use. If the owner's choice is absent,
     // a recurring grant still requires approval for each future invocation.
@@ -619,6 +875,156 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     let (stc, c_res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &cancel_rpc, REQUEST_PROOF_TYP).await?;
     assert_eq!(stc, StatusCode::OK);
     assert_eq!(c_res["result"]["status"]["state"], STATE_CANCELED);
+    // Exercise expiration and owner denial through independent fresh requests.
+    let mut request = with_request_id("expire-demo", &req_grant_rpc);
+    let (_, pending) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &request,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    let pending_id = pending["result"]["task"]["id"].as_str().unwrap();
+    svc.sweep_expired(identity::now() + 3600).await?;
+    assert_eq!(
+        svc.store.get_task(pending_id).await?.unwrap().state,
+        STATE_CANCELED
+    );
+    request = with_request_id("deny-demo", &req_grant_rpc);
+    let (_, pending) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &request,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    let pending_id = pending["result"]["task"]["id"].as_str().unwrap();
+    svc.deny_task(pending_id).await?;
+    request = with_request_id("cooldown-demo", &req_grant_rpc);
+    let (limited, _) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &request,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert_eq!(limited, StatusCode::TOO_MANY_REQUESTS);
+    svc.telemetry.flush().await;
+    let exported = serde_json::to_string(&*captured.lock().await)?;
+    for value in [
+        "task.expired",
+        "agent.cooldown_triggered",
+        "denial_cooldown",
+    ] {
+        assert!(exported.contains(value), "missing {value}");
+    }
+    available.store(false, Ordering::Relaxed);
+    let reopened = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &get_rpc,
+        REQUEST_PROOF_TYP,
+    );
+    let (outage_status, _) = tokio::time::timeout(Duration::from_secs(2), reopened).await??;
+    assert_eq!(outage_status, StatusCode::OK);
+    svc.telemetry.flush().await;
+    let metrics = client
+        .get(format!("{owner_base}/metrics"))
+        .bearer_auth(&svc.owner_token)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(metrics.lines().any(|line| {
+        line.starts_with("signet_telemetry_export_errors_total{")
+            && line
+                .rsplit_once(' ')
+                .is_some_and(|(_, count)| count.parse::<u64>().is_ok_and(|n| n > 0))
+    }));
+    receiver_task.abort();
+    Ok(())
+}
+
+fn with_request_id(id: &str, template: &Value) -> Value {
+    let mut request = template.clone();
+    request["params"]["message"]["parts"][0]["data"]["request_id"] = json!(id);
+    request
+}
+
+fn verify_checkpoints(records: &[(String, Value)], history: &identity::History) -> Result<()> {
+    fn attr<'a>(log: &'a Value, key: &str) -> &'a Value {
+        &log["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["key"] == key)
+            .unwrap()["value"]
+    }
+    fn seq(log: &Value) -> u64 {
+        attr(log, "signet.seq")["intValue"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+    let mut logs = Vec::new();
+    for (_, body) in records.iter().filter(|(signal, _)| signal == "logs") {
+        for resource in body["resourceLogs"].as_array().unwrap() {
+            let attrs = resource["resource"]["attributes"].as_array().unwrap();
+            if !attrs.iter().any(|a| {
+                a["key"] == "signet.wallet_scid" && a["value"]["stringValue"] == history.scid
+            }) {
+                continue;
+            }
+            assert!(attrs.iter().any(|a| a["key"] == "service.instance.id"));
+            for scope in resource["scopeLogs"].as_array().unwrap() {
+                logs.extend(
+                    scope["logRecords"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|l| attr(l, "signet.tier")["stringValue"] == "critical"),
+                );
+            }
+        }
+    }
+    logs.sort_by_key(|l| seq(l));
+    let mut previous = Value::Null;
+    let mut count = 0;
+    for checkpoint in logs.iter().filter(|l| l["eventName"] == "audit.checkpoint") {
+        let token = attr(checkpoint, "signet.checkpoint_jws")["stringValue"]
+            .as_str()
+            .unwrap();
+        let (hdr, claims) = identity::inspect::<Value>(token)?;
+        identity::verify(token, &hdr, "signet-audit-checkpoint+jwt", history)?;
+        let range = claims["seq_start"].as_u64().unwrap()..=claims["seq_end"].as_u64().unwrap();
+        let batch: Vec<_> = logs
+            .iter()
+            .filter(|l| l["eventName"] != "audit.checkpoint" && range.contains(&seq(l)))
+            .map(|l| (*l).clone())
+            .collect();
+        assert_eq!(claims["iss"], history.did);
+        assert_eq!(claims["wallet_scid"], history.scid);
+        assert_eq!(claims["event_count"], batch.len());
+        assert_eq!(
+            claims["batch_sha256"],
+            identity::sha256_hex(&identity::canonical_json_bytes(&json!(batch))?)
+        );
+        assert_eq!(claims["prev_checkpoint_sha256"], previous);
+        count += 1;
+        assert_eq!(claims["checkpoint_seq"], count);
+        previous = json!(identity::sha256_hex(token.as_bytes()));
+    }
+    assert!(count >= 2, "expected a verifiable checkpoint chain");
     Ok(())
 }
 
@@ -947,7 +1353,19 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
     let bob_agent = LocalIdentity::create("https://bob.example/agent", false).await?;
     write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
 
-    let svc = runtime::open(&src_dir, pass(), Some(mirror.clone())).await?;
+    let svc = runtime::open_with_config(
+        &src_dir,
+        pass(),
+        RuntimeConfig {
+            history_dir: Some(mirror.clone()),
+            otel: Some(signet_core::telemetry::OtelConfig {
+                audit_checkpoints: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .await?;
     svc.connect_account(
         "alice-s3".into(),
         Credential::S3 {
@@ -989,6 +1407,19 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
         })
         .await?;
     svc.revoke_grant(&revoked_grant.id).await?;
+    svc.telemetry.flush().await;
+    let old_receipt = svc
+        .telemetry
+        .recent_events(&signet_core::telemetry::RecentEventsFilter {
+            category: Some("audit".into()),
+            ..Default::default()
+        })
+        .into_iter()
+        .next()
+        .unwrap()
+        .audit
+        .checkpoint_jws
+        .unwrap();
     svc.release_instance_lock();
     drop(svc);
 
@@ -1040,6 +1471,26 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
         &key.history,
     )?;
     assert_eq!(verified_hist.scid, old_scid);
+    let (hdr, claims) = identity::inspect::<Value>(&old_receipt)?;
+    assert_eq!(claims["wallet_scid"], verified_hist.scid);
+    // Select the matching verified historical DID document from the portable log.
+    let mut prefix = String::new();
+    let mut verified = false;
+    for line in key.history.lines() {
+        prefix.push_str(line);
+        prefix.push('\n');
+        if let Ok(history) = identity::validate_history(&old_wallet.did, &prefix)
+            && history.scid == verified_hist.scid
+            && identity::verify(&old_receipt, &hdr, "signet-audit-checkpoint+jwt", &history).is_ok()
+        {
+            verified = true;
+            break;
+        }
+    }
+    assert!(
+        verified,
+        "pre-move checkpoint must verify after rotation and domain rename"
+    );
 
     let new_did = key.did.clone();
     v.identity = Some(key.clone());

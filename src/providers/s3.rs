@@ -118,6 +118,24 @@ impl CapabilityAdapter for S3PresignGetAdapter {
         Ok(PolicyDecision::default())
     }
 
+    fn audit_target(&self, target: &Value) -> Option<String> {
+        let object = S3Object::parse(target.clone()).ok()?;
+        // Keys may themselves contain URLs or private path segments.
+        let key = if object
+            .key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_./".contains(&c))
+        {
+            object.key
+        } else {
+            format!(
+                "sha256-{}",
+                crate::identity::sha256_hex(object.key.as_bytes())
+            )
+        };
+        Some(format!("s3://{}/{key}", object.bucket))
+    }
+
     fn summarize_args(&self, args: &Value) -> Result<Value> {
         let o = S3Object::parse(args.clone())?;
         Ok(json!({

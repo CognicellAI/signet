@@ -285,6 +285,28 @@ class Web(BaseHTTPRequestHandler):
             )
             body += f'<article><h2>Recent wallet activity</h2>{t_rows}</article>'
 
+        # Bounded OpenTelemetry connection story (in-memory ring; zero secrets/URLs)
+        story_events = self.owner("events/recent?limit=12").get("events", [])
+        if story_events:
+            e_rows = "".join(
+                f'<div class="review-item" data-event-type="{escape(e["event_type"])}" '
+                f'data-trace-id="{escape(e["trace_id"])}" data-span-id="{escape(e["span_id"])}">'
+                f'<span class="mono">{escape(e["event_type"])} · {escape(e["outcome"])} · {fmt_ts(e["occurred_at"])}</span>'
+                + (
+                    f'<br><small class="quiet">op: {escape(e["op"])}</small>'
+                    if e.get("op")
+                    else ""
+                )
+                + (
+                    f'<br><small class="quiet">reason: {escape(e["reason_code"])}</small>'
+                    if e.get("reason_code")
+                    else ""
+                )
+                + f'<br><small class="mono quiet">trace: {escape(e["trace_id"][:12])}</small></div>'
+                for e in story_events
+            )
+            body += f'<article><h2>Connection story</h2><p class="quiet">Recent sanitized lifecycle &amp; policy events (zero secrets or upstream payloads).</p>{e_rows}</article>'
+
         body += f'<p><a href="{escape(self.cfg["app_origin"])}">Return to FinBrief</a></p>'
         self.page("My wallet", body, True)
 

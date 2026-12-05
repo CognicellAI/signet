@@ -9,6 +9,7 @@ use crate::{
     identity::SignedConnectRequest,
     policy::{CardVisibility, NewGrant, TaskApproval, TaskFilter},
     runtime::WalletService,
+    telemetry::{AuditFields, ConnectionEventDraft, RecentEventsFilter, TraceContext, now_unix_ns},
     vault::Credential,
 };
 use axum::{
@@ -75,18 +76,23 @@ fn browser_headers_safe(headers: &HeaderMap) -> bool {
     true
 }
 
-fn bearer_valid(headers: &HeaderMap, expected: &str) -> bool {
+fn bearer_error(headers: &HeaderMap, expected: &str) -> Option<&'static str> {
     let mut auths = headers.get_all(header::AUTHORIZATION).iter();
-    let Some(raw) = auths.next().and_then(|v| v.to_str().ok()) else {
-        return false;
+    let Some(raw) = auths.next() else {
+        return Some("missing_authorization");
     };
     if auths.next().is_some() {
-        return false;
+        return Some("duplicate_authorization");
     }
-    let Some(token) = raw.strip_prefix("Bearer ") else {
-        return false;
+    let Some(token) = raw
+        .to_str()
+        .ok()
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Some("malformed_bearer");
     };
-    ct_matches(token.trim(), expected)
+    (!ct_matches(token.trim(), expected)).then_some("invalid_owner_token")
 }
 
 fn api_error(status: StatusCode, msg: &str) -> Response {
@@ -95,20 +101,71 @@ fn api_error(status: StatusCode, msg: &str) -> Response {
 
 async fn guard(
     State(st): State<OwnerState>,
-    req: Request<axum::body::Body>,
+    mut req: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
+    let trace = TraceContext::ingress(&req, "owner");
+    let method = req.method().clone();
+    let start = now_unix_ns();
     let headers = req.headers();
-    if !host_allowed(headers, &st.allowed_hosts) || !browser_headers_safe(headers) {
-        return api_error(StatusCode::FORBIDDEN, "forbidden host or browser origin");
-    }
-    if !bearer_valid(headers, &st.service.owner_token) {
-        return api_error(
-            StatusCode::UNAUTHORIZED,
-            "missing or invalid owner bearer token",
+    let rejection = if !host_allowed(headers, &st.allowed_hosts) {
+        Some(("owner.csrf_blocked", "host_rejected", StatusCode::FORBIDDEN))
+    } else if !browser_headers_safe(headers) {
+        Some((
+            "owner.csrf_blocked",
+            if headers.contains_key(header::ORIGIN) {
+                "origin_present"
+            } else {
+                "sec_fetch_site_rejected"
+            },
+            StatusCode::FORBIDDEN,
+        ))
+    } else {
+        bearer_error(headers, &st.service.owner_token)
+            .map(|r| ("owner.auth_rejected", r, StatusCode::UNAUTHORIZED))
+    };
+    let response = if let Some((event, reason, status)) = rejection {
+        let origin = headers
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| url::Url::parse(s).ok())
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .map(|u| u.origin().ascii_serialization());
+        st.service
+            .telemetry
+            .metrics
+            .record_auth_failure("owner", reason);
+        st.service.telemetry.emit_event(
+            &trace,
+            ConnectionEventDraft {
+                category: "owner",
+                event_type: event,
+                outcome: "denied",
+                audit: AuditFields {
+                    csrf_origin: origin,
+                    ..Default::default()
+                },
+                decision: Some("deny".into()),
+                reason_code: Some(reason.into()),
+                ..Default::default()
+            },
         );
-    }
-    let mut res = next.run(req).await;
+        api_error(
+            status,
+            if status == StatusCode::FORBIDDEN {
+                "forbidden host or browser origin"
+            } else {
+                "missing or invalid owner bearer token"
+            },
+        )
+    } else {
+        req.extensions_mut().insert(trace.clone());
+        next.run(req).await
+    };
+    let mut res = st
+        .service
+        .telemetry
+        .finish_http(&trace, &method, start, response);
     res.headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     res.headers_mut()
@@ -143,9 +200,14 @@ async fn list_accounts(State(st): State<OwnerState>) -> Response {
 
 async fn connect_account(
     State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
     Json(req): Json<ConnectAccountRequest>,
 ) -> Response {
-    match st.service.connect_account(req.handle, req.credential).await {
+    match st
+        .service
+        .connect_account_traced(req.handle, req.credential, &trace)
+        .await
+    {
         Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
         Err(_) => api_error(
             StatusCode::BAD_REQUEST,
@@ -154,8 +216,12 @@ async fn connect_account(
     }
 }
 
-async fn delete_account(State(st): State<OwnerState>, Path(handle): Path<String>) -> Response {
-    match st.service.disconnect_account(&handle).await {
+async fn delete_account(
+    State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+    Path(handle): Path<String>,
+) -> Response {
+    match st.service.disconnect_account_traced(&handle, &trace).await {
         Ok(()) => Json(json!({ "deleted": handle })).into_response(),
         Err(_) => api_error(StatusCode::NOT_FOUND, "unknown account handle"),
     }
@@ -168,8 +234,12 @@ async fn list_agents(State(st): State<OwnerState>) -> Response {
     }
 }
 
-async fn disconnect_agent(State(st): State<OwnerState>, Path(did): Path<String>) -> Response {
-    match st.service.disconnect_agent(&did).await {
+async fn disconnect_agent(
+    State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+    Path(did): Path<String>,
+) -> Response {
+    match st.service.disconnect_agent_traced(&did, &trace).await {
         Ok(()) => Json(json!({ "disconnected": did })).into_response(),
         Err(_) => api_error(StatusCode::NOT_FOUND, "agent is unknown or not connected"),
     }
@@ -177,9 +247,14 @@ async fn disconnect_agent(State(st): State<OwnerState>, Path(did): Path<String>)
 
 async fn inspect_connect(
     State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
     Json(req): Json<SignedConnectRequest>,
 ) -> Response {
-    match st.service.inspect_connect_request(&req).await {
+    match st
+        .service
+        .inspect_connect_request_traced(&req, &trace)
+        .await
+    {
         Ok(inspected) => Json(inspected).into_response(),
         Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid connect request"),
     }
@@ -187,16 +262,21 @@ async fn inspect_connect(
 
 async fn confirm_connect(
     State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
     Json(req): Json<SignedConnectRequest>,
 ) -> Response {
-    match st.service.confirm_connect(&req).await {
+    match st.service.confirm_connect_traced(&req, &trace).await {
         Ok(confirmed) => (StatusCode::CREATED, Json(confirmed)).into_response(),
         Err(_) => api_error(StatusCode::BAD_REQUEST, "connect confirmation failed"),
     }
 }
 
-async fn create_grant(State(st): State<OwnerState>, Json(grant): Json<NewGrant>) -> Response {
-    match st.service.create_grant(&grant).await {
+async fn create_grant(
+    State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+    Json(grant): Json<NewGrant>,
+) -> Response {
+    match st.service.create_grant_traced(&grant, &trace).await {
         Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
         Err(_) => api_error(StatusCode::BAD_REQUEST, "wallet declined grant"),
     }
@@ -209,8 +289,12 @@ async fn list_grants(State(st): State<OwnerState>) -> Response {
     }
 }
 
-async fn revoke_grant(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
-    match st.service.revoke_grant(&id).await {
+async fn revoke_grant(
+    State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+    Path(id): Path<String>,
+) -> Response {
+    match st.service.revoke_grant_traced(&id, &trace).await {
         Ok(()) => Json(json!({ "revoked": id })).into_response(),
         Err(_) => api_error(
             StatusCode::BAD_REQUEST,
@@ -228,10 +312,11 @@ async fn list_tasks(State(st): State<OwnerState>, Query(filter): Query<TaskFilte
 
 async fn approve_task(
     State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
     Path(id): Path<String>,
     Json(approval): Json<TaskApproval>,
 ) -> Response {
-    match st.service.approve_task(&id, approval).await {
+    match st.service.approve_task_traced(&id, approval, &trace).await {
         Ok(task) => Json(task).into_response(),
         Err(_) => api_error(
             StatusCode::BAD_REQUEST,
@@ -240,11 +325,39 @@ async fn approve_task(
     }
 }
 
-async fn deny_task(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
-    match st.service.deny_task(&id).await {
+async fn deny_task(
+    State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+    Path(id): Path<String>,
+) -> Response {
+    match st.service.deny_task_traced(&id, &trace).await {
         Ok(task) => Json(task).into_response(),
         Err(_) => api_error(StatusCode::BAD_REQUEST, "task is not awaiting approval"),
     }
+}
+
+async fn recent_events(
+    State(st): State<OwnerState>,
+    Query(filter): Query<RecentEventsFilter>,
+) -> Response {
+    Json(json!({ "events": st.service.telemetry.recent_events(&filter) })).into_response()
+}
+
+async fn openmetrics(State(st): State<OwnerState>) -> Response {
+    let body = st
+        .service
+        .telemetry
+        .metrics
+        .render_openmetrics(st.service.telemetry.wallet_scid());
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
 }
 
 async fn events_sse(
@@ -291,7 +404,9 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}/approve", post(approve_task))
         .route("/tasks/{id}/deny", post(deny_task))
-        .route("/events", get(events_sse));
+        .route("/events", get(events_sse))
+        .route("/events/recent", get(recent_events))
+        .route("/metrics", get(openmetrics));
 
     Router::new()
         .nest("/api/v1", api)

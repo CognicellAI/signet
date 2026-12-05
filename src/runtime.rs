@@ -9,8 +9,8 @@ use crate::{
     custody::{CustodyBackend, LocalCustody},
     identity::{
         self, CONNECT_PROOF_TYP, ConnectPayload, ConnectProofClaims, Header,
-        PEER_ONBOARDING_PURPOSE, REQUEST_INTEGRITY_PURPOSE, REQUEST_PROOF_TYPS,
-        RequestProofClaims, SignedConnectRequest,
+        PEER_ONBOARDING_PURPOSE, REQUEST_INTEGRITY_PURPOSE, REQUEST_PROOF_TYPS, RequestProofClaims,
+        SignedConnectRequest,
     },
     policy::{
         AgentConnection, AgentSummary, CardVisibility, CreateTaskInput, GrantSummary,
@@ -21,6 +21,10 @@ use crate::{
     providers::{
         CapabilityRegistry, EgressClient, EnforcementBoundary, OperationSpec, ProviderStatus,
         validate_provider_operation,
+    },
+    telemetry::{
+        Attr, AuditFields, ConnectionEventDraft, OtelConfig, SpanRecord, TelemetrySink,
+        TraceContext, now_unix_ns,
     },
     transfer,
     vault::{AccountSummary, Credential, Vault, ensure_owner_only_dir},
@@ -170,6 +174,7 @@ pub struct RuntimeConfig {
     pub history_dir: Option<PathBuf>,
     pub approval_webhook: Option<url::Url>,
     pub egress: EgressClient,
+    pub otel: Option<OtelConfig>,
 }
 
 impl Default for RuntimeConfig {
@@ -180,6 +185,7 @@ impl Default for RuntimeConfig {
             history_dir: None,
             approval_webhook: None,
             egress: EgressClient::hardened().expect("build hardened egress client"),
+            otel: None,
         }
     }
 }
@@ -196,9 +202,54 @@ pub struct WalletService {
     events: broadcast::Sender<WalletEvent>,
     notifier: Arc<dyn ApprovalNotifier>,
     refresh_gate: Mutex<DidRefreshGate>,
+    pub telemetry: Arc<TelemetrySink>,
 }
 
 impl WalletService {
+    pub async fn sweep_expired(&self, now: i64) -> Result<()> {
+        let start = now_unix_ns();
+        let expired = self.store.sweep_expired_tasks(now).await?;
+        if expired.is_empty() {
+            return Ok(());
+        }
+        let trace = TraceContext::from_traceparent(None);
+        self.telemetry.record_span(SpanRecord {
+            trace_id: trace.trace_id.clone(),
+            span_id: trace.span_id.clone(),
+            parent_span_id: None,
+            name: "signet.task.sweep".into(),
+            kind: 1,
+            start_unix_ns: start,
+            end_unix_ns: now_unix_ns(),
+            ok: true,
+            status_message: None,
+            attributes: vec![Attr::int("signet.expired_tasks", expired.len() as i64)],
+        });
+        for task in expired {
+            self.telemetry
+                .metrics
+                .record_task_transition(&task.state, task.op.as_deref().unwrap_or("_OTHER"));
+            self.telemetry.emit_event(
+                &trace,
+                ConnectionEventDraft {
+                    category: "task",
+                    event_type: "task.expired",
+                    outcome: "denied",
+                    actor: Some("system:sweep".into()),
+                    surface: Some("cli"),
+                    agent_did: Some(task.iss.clone()),
+                    task_id: Some(task.id.clone()),
+                    grant_id: task.grant_id.clone(),
+                    op: task.op.clone(),
+                    reason_code: Some("approval_expired".into()),
+                    ..Default::default()
+                },
+            );
+            self.emit_task_event("task_updated", &task, None).await;
+        }
+        Ok(())
+    }
+
     pub fn subscribe_events(&self) -> broadcast::Receiver<WalletEvent> {
         self.events.subscribe()
     }
@@ -255,10 +306,55 @@ impl WalletService {
         handle: String,
         credential: Credential,
     ) -> Result<AccountSummary> {
+        self.connect_account_traced(handle, credential, &TraceContext::from_traceparent(None))
+            .await
+    }
+
+    pub async fn connect_account_traced(
+        &self,
+        handle: String,
+        credential: Credential,
+        trace: &TraceContext,
+    ) -> Result<AccountSummary> {
+        let result = self.connect_account_inner(handle, credential, trace).await;
+        if result.is_err() {
+            self.owner_failure(
+                trace,
+                "account",
+                "account.connect_failed",
+                "credential_rejected",
+                None,
+                None,
+            );
+        }
+        result
+    }
+    async fn connect_account_inner(
+        &self,
+        handle: String,
+        credential: Credential,
+        trace: &TraceContext,
+    ) -> Result<AccountSummary> {
         let provider = credential.provider_kind().to_owned();
         let operations = self.registry.operations_for_provider(&provider);
         ensure!(!operations.is_empty(), "unsupported credential provider");
         self.custody.connect(handle.clone(), credential).await?;
+        self.telemetry.emit_event(
+            trace,
+            ConnectionEventDraft {
+                category: "account",
+                event_type: "account.connected",
+                audit: AuditFields {
+                    provider: Some(provider.clone()),
+                    credential_handle: Some(handle.clone()),
+                    ..Default::default()
+                },
+                outcome: "ok",
+                op: Some(provider.clone()),
+                decision: Some("connected".into()),
+                ..Default::default()
+            },
+        );
         Ok(AccountSummary {
             handle,
             provider,
@@ -267,8 +363,32 @@ impl WalletService {
     }
 
     pub async fn disconnect_account(&self, handle: &str) -> Result<()> {
-        self.store.revoke_grants_for_credential(handle).await?;
-        self.custody.disconnect(handle).await
+        self.disconnect_account_traced(handle, &TraceContext::from_traceparent(None))
+            .await
+    }
+    pub async fn disconnect_account_traced(
+        &self,
+        handle: &str,
+        trace: &TraceContext,
+    ) -> Result<()> {
+        let revoked = self.store.revoke_grants_for_credential(handle).await?;
+        self.custody.disconnect(handle).await?;
+        self.telemetry.emit_event(
+            trace,
+            ConnectionEventDraft {
+                category: "account",
+                event_type: "account.disconnected",
+                outcome: "ok",
+                decision: Some("disconnected".into()),
+                audit: AuditFields {
+                    credential_handle: Some(handle.into()),
+                    revoked_grants: Some(i64::try_from(revoked).unwrap_or(i64::MAX)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        Ok(())
     }
 
     pub async fn history(&self, did: &str) -> Result<String> {
@@ -291,16 +411,126 @@ impl WalletService {
     }
 
     pub async fn disconnect_agent(&self, did: &str) -> Result<()> {
-        self.store.disconnect_agent(did).await
+        self.disconnect_agent_traced(did, &TraceContext::from_traceparent(None))
+            .await
+    }
+
+    pub async fn disconnect_agent_traced(&self, did: &str, trace: &TraceContext) -> Result<()> {
+        self.store.disconnect_agent(did).await?;
+        self.telemetry.emit_event(
+            trace,
+            ConnectionEventDraft {
+                category: "connect",
+                event_type: "agent.disconnected",
+                outcome: "ok",
+                agent_did: Some(did.to_owned()),
+                decision: Some("disconnected".into()),
+                ..Default::default()
+            },
+        );
+        Ok(())
+    }
+
+    fn owner_failure(
+        &self,
+        trace: &TraceContext,
+        category: &'static str,
+        event_type: &'static str,
+        reason: &str,
+        grant_id: Option<String>,
+        task_id: Option<String>,
+    ) {
+        self.telemetry.emit_event(
+            trace,
+            ConnectionEventDraft {
+                category,
+                event_type,
+                outcome: "denied",
+                reason_code: Some(reason.into()),
+                decision: Some("deny".into()),
+                surface: Some("owner"),
+                grant_id,
+                task_id,
+                ..Default::default()
+            },
+        );
     }
 
     pub async fn create_grant(&self, grant: &NewGrant) -> Result<GrantSummary> {
+        self.create_grant_traced(grant, &TraceContext::from_traceparent(None))
+            .await
+    }
+
+    pub async fn create_grant_traced(
+        &self,
+        grant: &NewGrant,
+        trace: &TraceContext,
+    ) -> Result<GrantSummary> {
+        let result = self.create_grant_inner(grant, trace).await;
+        if result.is_err() {
+            self.owner_failure(
+                trace,
+                "grant",
+                "grant.create_rejected",
+                "grant_rejected",
+                None,
+                None,
+            );
+        }
+        result
+    }
+    async fn create_grant_inner(
+        &self,
+        grant: &NewGrant,
+        trace: &TraceContext,
+    ) -> Result<GrantSummary> {
+        let child = trace.child();
+        let start_ns = now_unix_ns();
         let connected = self.custody.accounts().await;
         let cred_provider = connected
             .get(&grant.credential_handle)
             .ok_or_else(|| anyhow!("unknown credential handle"))?;
         validate_provider_operation(&self.registry, cred_provider, &grant.op)?;
-        self.store.create_grant(grant, &self.registry).await
+        let summary = self.store.create_grant(grant, &self.registry).await?;
+        let end_ns = now_unix_ns();
+        self.telemetry
+            .metrics
+            .record_grant_decision(&summary.op, "created");
+        self.telemetry.record_span(SpanRecord {
+            trace_id: child.trace_id.clone(),
+            span_id: child.span_id.clone(),
+            parent_span_id: child.parent_span_id.clone(),
+            name: "signet.owner.grant.create".into(),
+            kind: 1,
+            start_unix_ns: start_ns,
+            end_unix_ns: end_ns,
+            ok: true,
+            status_message: None,
+            attributes: vec![
+                Attr::str("signet.agent_did", &summary.agent_did),
+                Attr::str("signet.grant_id", &summary.id),
+                Attr::str("signet.op", &summary.op),
+            ],
+        });
+        self.telemetry.emit_event(
+            &child,
+            ConnectionEventDraft {
+                category: "grant",
+                event_type: "grant.created",
+                audit: self.grant_audit(&summary),
+                outcome: "ok",
+                agent_did: Some(summary.agent_did.clone()),
+                grant_id: Some(summary.id.clone()),
+                op: Some(summary.op.clone()),
+                decision: Some("allow".into()),
+                used_calls: Some(summary.used_calls),
+                limit_calls: Some(summary.limit_calls),
+                step_up: Some(summary.step_up),
+                duration_ms: Some((end_ns.saturating_sub(start_ns)) / 1_000_000),
+                ..Default::default()
+            },
+        );
+        Ok(summary)
     }
 
     pub async fn list_grants(&self) -> Result<Vec<GrantSummary>> {
@@ -308,7 +538,68 @@ impl WalletService {
     }
 
     pub async fn revoke_grant(&self, id: &str) -> Result<()> {
-        self.store.revoke_grant(id).await
+        self.revoke_grant_traced(id, &TraceContext::from_traceparent(None))
+            .await
+    }
+
+    pub async fn revoke_grant_traced(&self, id: &str, trace: &TraceContext) -> Result<()> {
+        let result = self.revoke_grant_inner(id, trace).await;
+        if result.is_err() {
+            self.owner_failure(
+                trace,
+                "grant",
+                "grant.revoke_failed",
+                "revoke_failed",
+                Some(id.into()),
+                None,
+            );
+        }
+        result
+    }
+    async fn revoke_grant_inner(&self, id: &str, trace: &TraceContext) -> Result<()> {
+        let child = trace.child();
+        let start_ns = now_unix_ns();
+        self.store.revoke_grant(id).await?;
+        let revoked = self
+            .store
+            .list_grants()
+            .await
+            .ok()
+            .and_then(|gs| gs.into_iter().find(|g| g.id == id));
+        let end_ns = now_unix_ns();
+        self.telemetry
+            .metrics
+            .record_grant_decision("grant", "revoked");
+        self.telemetry.record_span(SpanRecord {
+            trace_id: child.trace_id.clone(),
+            span_id: child.span_id.clone(),
+            parent_span_id: child.parent_span_id.clone(),
+            name: "signet.owner.grant.revoke".into(),
+            kind: 1,
+            start_unix_ns: start_ns,
+            end_unix_ns: end_ns,
+            ok: true,
+            status_message: None,
+            attributes: vec![Attr::str("signet.grant_id", id)],
+        });
+        self.telemetry.emit_event(
+            &child,
+            ConnectionEventDraft {
+                category: "grant",
+                event_type: "grant.revoked",
+                outcome: "ok",
+                agent_did: revoked.as_ref().map(|g| g.agent_did.clone()),
+                audit: revoked
+                    .as_ref()
+                    .map(|g| self.grant_audit(g))
+                    .unwrap_or_default(),
+                grant_id: Some(id.to_owned()),
+                decision: Some("revoked".into()),
+                duration_ms: Some((end_ns.saturating_sub(start_ns)) / 1_000_000),
+                ..Default::default()
+            },
+        );
+        Ok(())
     }
 
     pub async fn list_tasks(&self, filter: TaskFilter) -> Result<Vec<TaskRecord>> {
@@ -399,6 +690,7 @@ impl WalletService {
         &self,
         req: &SignedConnectRequest,
     ) -> Result<(
+        Header,
         RequestProofClaims,
         ConnectPayload,
         String,
@@ -424,30 +716,150 @@ impl WalletService {
             hist.deactivated,
             &hist.auth_keys,
         )?;
-        Ok((proof, payload, raw, hist))
+        Ok((hdr, proof, payload, raw, hist))
     }
 
     pub async fn inspect_connect_request(
         &self,
         req: &SignedConnectRequest,
     ) -> Result<InspectedConnect> {
-        let (proof, claims, _, hist) = self.verify_connect(req).await?;
-        Ok(InspectedConnect {
-            agent_did: proof.iss,
-            app_origin: claims.app_origin,
-            account_label: claims.account_label,
-            account_id_hash: claims.account_id_hash,
-            challenge: claims.challenge,
-            callback_url: claims.callback_url,
-            pre_rotation: hist.pre_rotation,
-            portable: hist.portable,
-        })
+        self.inspect_connect_request_traced(req, &TraceContext::from_traceparent(None))
+            .await
+    }
+
+    pub async fn inspect_connect_request_traced(
+        &self,
+        req: &SignedConnectRequest,
+        trace: &TraceContext,
+    ) -> Result<InspectedConnect> {
+        let child = trace.child();
+        let start_ns = now_unix_ns();
+        let res = self.verify_connect(req).await;
+        let end_ns = now_unix_ns();
+        let duration_ms = (end_ns.saturating_sub(start_ns)) / 1_000_000;
+        match res {
+            Ok((hdr, proof, claims, _, hist)) => {
+                self.telemetry.record_span(SpanRecord {
+                    trace_id: child.trace_id.clone(),
+                    span_id: child.span_id.clone(),
+                    parent_span_id: child.parent_span_id.clone(),
+                    name: "signet.owner.connect.inspect".into(),
+                    kind: 1,
+                    start_unix_ns: start_ns,
+                    end_unix_ns: end_ns,
+                    ok: true,
+                    status_message: None,
+                    attributes: vec![
+                        Attr::str("signet.agent_did", &proof.iss),
+                        Attr::str("signet.app_origin", &claims.app_origin),
+                    ],
+                });
+                self.telemetry.emit_event(
+                    &child,
+                    ConnectionEventDraft {
+                        category: "connect",
+                        event_type: "connect.inspected",
+                        audit: AuditFields::verified_proof(&hdr, &proof),
+                        outcome: "ok",
+                        agent_did: Some(proof.iss.clone()),
+                        app_origin: Some(claims.app_origin.clone()),
+                        account_label: Some(claims.account_label.clone()),
+                        decision: Some("inspected".into()),
+                        duration_ms: Some(duration_ms),
+                        ..Default::default()
+                    },
+                );
+                Ok(InspectedConnect {
+                    agent_did: proof.iss,
+                    app_origin: claims.app_origin,
+                    account_label: claims.account_label,
+                    account_id_hash: claims.account_id_hash,
+                    challenge: claims.challenge,
+                    callback_url: claims.callback_url,
+                    pre_rotation: hist.pre_rotation,
+                    portable: hist.portable,
+                })
+            }
+            Err(err) => {
+                self.telemetry
+                    .metrics
+                    .record_auth_failure("connect", "invalid_connect_request");
+                self.telemetry.record_span(SpanRecord {
+                    trace_id: child.trace_id.clone(),
+                    span_id: child.span_id.clone(),
+                    parent_span_id: child.parent_span_id.clone(),
+                    name: "signet.owner.connect.inspect".into(),
+                    kind: 1,
+                    start_unix_ns: start_ns,
+                    end_unix_ns: end_ns,
+                    ok: false,
+                    status_message: Some("invalid_connect_request".into()),
+                    attributes: vec![],
+                });
+                self.telemetry.emit_event(
+                    &child,
+                    ConnectionEventDraft {
+                        category: "connect",
+                        event_type: "connect.rejected",
+                        outcome: "denied",
+                        decision: Some("deny".into()),
+                        reason_code: Some("invalid_connect_request".into()),
+                        duration_ms: Some(duration_ms),
+                        ..Default::default()
+                    },
+                );
+                Err(err)
+            }
+        }
     }
 
     /// Browser-mediated Connect step 2: owner confirmed the exact `app_origin` + `account_label`.
     /// Pins Bob's `did:webvh`, marks Bob connected, and signs `signet-connect-proof+jwt`.
     pub async fn confirm_connect(&self, req: &SignedConnectRequest) -> Result<ConfirmedConnect> {
-        let (proof, claims, raw_history, _) = self.verify_connect(req).await?;
+        self.confirm_connect_traced(req, &TraceContext::from_traceparent(None))
+            .await
+    }
+
+    pub async fn confirm_connect_traced(
+        &self,
+        req: &SignedConnectRequest,
+        trace: &TraceContext,
+    ) -> Result<ConfirmedConnect> {
+        let child = trace.child();
+        let start_ns = now_unix_ns();
+        let (hdr, proof, claims, raw_history, _) = match self.verify_connect(req).await {
+            Ok(v) => v,
+            Err(err) => {
+                let end_ns = now_unix_ns();
+                self.telemetry
+                    .metrics
+                    .record_auth_failure("connect", "invalid_connect_request");
+                self.telemetry.record_span(SpanRecord {
+                    trace_id: child.trace_id.clone(),
+                    span_id: child.span_id.clone(),
+                    parent_span_id: child.parent_span_id.clone(),
+                    name: "signet.owner.connect.confirm".into(),
+                    kind: 1,
+                    start_unix_ns: start_ns,
+                    end_unix_ns: end_ns,
+                    ok: false,
+                    status_message: Some("invalid_connect_request".into()),
+                    attributes: vec![],
+                });
+                self.telemetry.emit_event(
+                    &child,
+                    ConnectionEventDraft {
+                        category: "connect",
+                        event_type: "connect.rejected",
+                        outcome: "denied",
+                        decision: Some("deny".into()),
+                        reason_code: Some("invalid_connect_request".into()),
+                        ..Default::default()
+                    },
+                );
+                return Err(err);
+            }
+        };
         let now = identity::now();
         let signed_card = self.build_signed_agent_card().await?;
         let card_sha256 = identity::sha256_hex(&identity::canonical_json_bytes(&signed_card)?);
@@ -474,14 +886,45 @@ impl WalletService {
                 &proof.iss,
                 &raw_history,
                 Some(AgentConnection {
-                    app_origin: claims.app_origin,
-                    account_label: claims.account_label,
-                    proof_jti: proof.jti,
+                    app_origin: claims.app_origin.clone(),
+                    account_label: claims.account_label.clone(),
+                    proof_jti: proof.jti.clone(),
                     challenge: claims.challenge,
                     proof_expires_at: proof.exp,
                 }),
             )
             .await?;
+        let end_ns = now_unix_ns();
+        self.telemetry.record_span(SpanRecord {
+            trace_id: child.trace_id.clone(),
+            span_id: child.span_id.clone(),
+            parent_span_id: child.parent_span_id.clone(),
+            name: "signet.owner.connect.confirm".into(),
+            kind: 1,
+            start_unix_ns: start_ns,
+            end_unix_ns: end_ns,
+            ok: true,
+            status_message: None,
+            attributes: vec![
+                Attr::str("signet.agent_did", &proof.iss),
+                Attr::str("signet.app_origin", &claims.app_origin),
+            ],
+        });
+        self.telemetry.emit_event(
+            &child,
+            ConnectionEventDraft {
+                category: "connect",
+                event_type: "connect.confirmed",
+                audit: AuditFields::verified_proof(&hdr, &proof),
+                outcome: "ok",
+                agent_did: Some(proof.iss),
+                app_origin: Some(claims.app_origin),
+                account_label: Some(claims.account_label),
+                decision: Some("allow".into()),
+                duration_ms: Some((end_ns.saturating_sub(start_ns)) / 1_000_000),
+                ..Default::default()
+            },
+        );
         Ok(ConfirmedConnect {
             connect_proof,
             callback_url: claims.callback_url,
@@ -489,7 +932,12 @@ impl WalletService {
         })
     }
 
-    async fn ensure_fresh_projection(&self, did: &str, kid: Option<&str>) -> Result<()> {
+    async fn ensure_fresh_projection(
+        &self,
+        did: &str,
+        kid: Option<&str>,
+        trace: &TraceContext,
+    ) -> Result<()> {
         let rec = self
             .store
             .get_agent(did)
@@ -532,7 +980,37 @@ impl WalletService {
 
         match self.history(did).await {
             Ok(raw) => {
-                self.store.upsert_agent(did, &raw, None).await?;
+                let refreshed = self.store.upsert_agent(did, &raw, None).await?;
+                let next = self
+                    .store
+                    .get_agent(did)
+                    .await?
+                    .ok_or_else(|| anyhow!("agent missing after refresh"))?;
+                let rotated = current.auth_keys != next.projection.auth_keys;
+                for event in ["agent.did_refreshed", "agent.deactivated"] {
+                    if event == "agent.deactivated"
+                        && (current.deactivated || !refreshed.deactivated)
+                    {
+                        continue;
+                    }
+                    self.telemetry.emit_event(
+                        trace,
+                        ConnectionEventDraft {
+                            category: "agent",
+                            event_type: event,
+                            outcome: "ok",
+                            actor: Some("system:refresh".into()),
+                            agent_did: Some(did.into()),
+                            rotated_key: Some(rotated),
+                            audit: AuditFields {
+                                old_version_id: Some(current.version_id.clone()),
+                                new_version_id: Some(refreshed.version_id.clone()),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                    );
+                }
                 *last_failed = None;
                 Ok(())
             }
@@ -549,29 +1027,158 @@ impl WalletService {
         auth_header: Option<&str>,
         raw_body: &[u8],
     ) -> Result<(Header, RequestProofClaims)> {
-        let raw_auth = auth_header.ok_or_else(|| anyhow!("missing Authorization header"))?;
+        self.verify_a2a_request_traced(auth_header, raw_body, &TraceContext::from_traceparent(None))
+            .await
+    }
+
+    pub async fn verify_a2a_request_traced(
+        &self,
+        auth_header: Option<&str>,
+        raw_body: &[u8],
+        trace: &TraceContext,
+    ) -> Result<(Header, RequestProofClaims)> {
+        let child = trace.child();
+        let start_ns = now_unix_ns();
+        let outcome = self.verify_a2a_inner(auth_header, raw_body, trace).await;
+        let end_ns = now_unix_ns();
+        let duration_ms = (end_ns.saturating_sub(start_ns)) / 1_000_000;
+        match outcome {
+            Ok((hdr, claims)) => {
+                self.telemetry.record_span(SpanRecord {
+                    trace_id: child.trace_id.clone(),
+                    span_id: child.span_id.clone(),
+                    parent_span_id: child.parent_span_id.clone(),
+                    name: "signet.auth.verify".into(),
+                    kind: 1,
+                    start_unix_ns: start_ns,
+                    end_unix_ns: end_ns,
+                    ok: true,
+                    status_message: None,
+                    attributes: vec![
+                        Attr::str("signet.agent_did", &claims.iss),
+                        Attr::str("signet.proof_typ", &hdr.typ),
+                        Attr::str("signet.caller_kid", &hdr.kid),
+                        Attr::str("signet.proof_purpose", &claims.purpose),
+                        Attr::str("signet.proof_jti", &claims.jti),
+                        Attr::str("signet.content_sha256", &claims.content_sha256),
+                        Attr::int("signet.proof_exp", claims.exp),
+                    ],
+                });
+                Ok((hdr, claims))
+            }
+            Err((err, reason, issuer)) => {
+                self.telemetry.metrics.record_auth_failure("a2a", reason);
+                self.telemetry.record_span(SpanRecord {
+                    trace_id: child.trace_id.clone(),
+                    span_id: child.span_id.clone(),
+                    parent_span_id: child.parent_span_id.clone(),
+                    name: "signet.auth.verify".into(),
+                    kind: 1,
+                    start_unix_ns: start_ns,
+                    end_unix_ns: end_ns,
+                    ok: false,
+                    status_message: Some(reason.to_owned()),
+                    attributes: issuer
+                        .as_deref()
+                        .filter(|did| {
+                            did.starts_with("did:webvh:")
+                                && did.len() <= 512
+                                && did
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b":._%-".contains(&b))
+                        })
+                        .map(|iss| vec![Attr::str("signet.claimed_agent_did", iss)])
+                        .unwrap_or_default(),
+                });
+                self.telemetry.emit_event(
+                    &child,
+                    ConnectionEventDraft {
+                        category: "a2a",
+                        event_type: "a2a.auth_rejected",
+                        outcome: "denied",
+
+                        decision: Some("deny".into()),
+                        reason_code: Some(reason.to_owned()),
+                        duration_ms: Some(duration_ms),
+                        ..Default::default()
+                    },
+                );
+                Err(err)
+            }
+        }
+    }
+
+    async fn verify_a2a_inner(
+        &self,
+        auth_header: Option<&str>,
+        raw_body: &[u8],
+        trace: &TraceContext,
+    ) -> std::result::Result<
+        (Header, RequestProofClaims),
+        (anyhow::Error, &'static str, Option<String>),
+    > {
+        let raw_auth = auth_header.ok_or_else(|| {
+            (
+                anyhow!("missing Authorization header"),
+                "missing_authorization",
+                None,
+            )
+        })?;
         let token = raw_auth
             .strip_prefix("Bearer ")
             .or_else(|| raw_auth.strip_prefix("SignetProof "))
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("expected Authorization: Bearer <jws> or SignetProof <jws>"))?;
+            .ok_or_else(|| {
+                (
+                    anyhow!("expected Authorization: Bearer <jws> or SignetProof <jws>"),
+                    "malformed_authorization",
+                    None,
+                )
+            })?;
 
-        let (hdr, claims) = identity::inspect::<RequestProofClaims>(token)?;
+        let (hdr, claims) = identity::inspect::<RequestProofClaims>(token)
+            .map_err(|e| (e, "malformed_proof", None))?;
+        let iss = claims.iss.clone();
         let now = identity::now();
-        claims.check(&self.store.wallet_did(), raw_body, now)?;
-        self.ensure_fresh_projection(&claims.iss, Some(&hdr.kid))
-            .await?;
+        claims
+            .validate_claims(
+                &self.store.wallet_did(),
+                raw_body,
+                now,
+                &[identity::REQUEST_INTEGRITY_PURPOSE],
+            )
+            .map_err(|reason| (anyhow!(reason), reason, None))?;
+        self.ensure_fresh_projection(&claims.iss, Some(&hdr.kid), trace)
+            .await
+            .map_err(|e| {
+                let reason = if e.downcast_ref::<PolicyDenied>().is_some() {
+                    "unconnected_agent"
+                } else {
+                    "did_resolution_failed"
+                };
+                (e, reason, Some(iss.clone()))
+            })?;
 
         let rec = self
             .store
             .get_agent(&claims.iss)
-            .await?
-            .ok_or_else(|| PolicyDenied("unconnected agent".into()))?;
-        ensure!(
-            rec.summary.connected && !rec.summary.deactivated,
-            PolicyDenied("agent disconnected or deactivated".to_owned())
-        );
+            .await
+            .map_err(|e| (e, "store_error", Some(iss.clone())))?
+            .ok_or_else(|| {
+                (
+                    anyhow::Error::from(PolicyDenied("unconnected agent".into())),
+                    "unconnected_agent",
+                    Some(iss.clone()),
+                )
+            })?;
+        if !(rec.summary.connected && !rec.summary.deactivated) {
+            return Err((
+                PolicyDenied("agent disconnected or deactivated".to_owned()).into(),
+                "unconnected_agent",
+                Some(iss),
+            ));
+        }
         identity::verify_with_keys(
             token,
             &hdr,
@@ -579,17 +1186,56 @@ impl WalletService {
             &rec.projection.did,
             rec.projection.deactivated,
             &rec.projection.auth_keys,
-        )?;
+        )
+        .map_err(|e| (e, "invalid_signature", Some(iss.clone())))?;
 
         let fresh_nonce = self
             .store
             .record_nonce(&claims.iss, &claims.jti, claims.exp + 30)
-            .await?;
-        ensure!(fresh_nonce, "replayed request proof jti");
+            .await
+            .map_err(|e| (e, "store_error", Some(iss.clone())))?;
+        if !fresh_nonce {
+            return Err((
+                anyhow!("replayed request proof jti"),
+                "replay_jti",
+                Some(iss),
+            ));
+        }
         Ok((hdr, claims))
     }
 
-    async fn execute_working_task(&self, task: TaskRecord) -> Result<TaskRecord> {
+    fn grant_audit(&self, grant: &GrantSummary) -> AuditFields {
+        let adapter = self.registry.get(&grant.op).ok();
+        AuditFields {
+            grant_version: Some(grant.version),
+            pinned_kid: grant.pinned_kid.clone(),
+            credential_handle: Some(grant.credential_handle.clone()),
+            grant_expires_at: Some(grant.expires_at),
+            provider: adapter.as_ref().map(|a| a.provider_kind().into()),
+            enforcement_boundary: adapter
+                .as_ref()
+                .map(|a| boundary_label(a.meta().boundary).into()),
+            target_ref: adapter.as_ref().and_then(|a| a.audit_target(&grant.target)),
+            budget_spent: grant.budget_max.map(|_| grant.budget_spent),
+            budget_max: grant.budget_max,
+            budget_unit: adapter
+                .as_ref()
+                .and_then(|a| a.meta().budget_field)
+                .map(|field| {
+                    grant.target["currency"]
+                        .as_str()
+                        .map(|c| format!("minor:{c}"))
+                        .unwrap_or_else(|| field.into())
+                }),
+            ..Default::default()
+        }
+    }
+
+    async fn execute_working_task(
+        &self,
+        task: TaskRecord,
+        trace: &TraceContext,
+    ) -> Result<TaskRecord> {
         let op = task
             .op
             .as_deref()
@@ -602,16 +1248,25 @@ impl WalletService {
             .credential_handle
             .as_deref()
             .ok_or_else(|| anyhow!("working task missing credential_handle"))?;
-        let grants = self.store.list_grants().await?;
-        let grant = grants
-            .into_iter()
-            .find(|g| g.id == gid)
-            .ok_or_else(|| anyhow!("grant missing during execution"))?;
+        let fallback;
+        let grant = if let Some(snapshot) = task.decided_grant.as_deref() {
+            snapshot
+        } else {
+            fallback = self
+                .store
+                .list_grants()
+                .await?
+                .into_iter()
+                .find(|g| g.id == gid)
+                .ok_or_else(|| anyhow!("missing execution grant"))?;
+            &fallback
+        };
         let args = task
             .payload
             .get("args")
             .ok_or_else(|| anyhow!("task missing args"))?;
         let adapter = self.registry.get(op)?;
+        let provider = adapter.provider_kind();
         let remaining_seconds = grant.expires_at.saturating_sub(identity::now()).max(0) as u64;
         let idem_key = adapter.meta().supports_idempotency_key.then(|| {
             identity::sha256_hex(
@@ -619,7 +1274,9 @@ impl WalletService {
             )
         });
 
-        match adapter
+        let child = trace.child();
+        let start_ns = now_unix_ns();
+        let exec_res = adapter
             .execute(
                 self.custody.as_ref(),
                 &self.egress,
@@ -629,9 +1286,40 @@ impl WalletService {
                 args,
                 remaining_seconds,
             )
-            .await
-        {
+            .await;
+        let end_ns = now_unix_ns();
+        let duration_ms = (end_ns.saturating_sub(start_ns)) / 1_000_000;
+
+        match exec_res {
             Ok(dispatch) => {
+                let audit = AuditFields {
+                    canonical_request_digest: Some(task.canonical_request_digest.clone()),
+                    artifact_sha256: identity::canonical_json_bytes(&dispatch.payload)
+                        .ok()
+                        .map(|b| identity::sha256_hex(&b)),
+                    artifact_expires_at: dispatch.artifact_expires_at,
+                    provider_status: dispatch.provider_status.map(i64::from),
+                    ..self.grant_audit(grant)
+                };
+                self.telemetry
+                    .metrics
+                    .record_provider_execution(provider, op, "ok");
+                self.telemetry.record_span(SpanRecord {
+                    trace_id: child.trace_id.clone(),
+                    span_id: child.span_id.clone(),
+                    parent_span_id: child.parent_span_id.clone(),
+                    name: "signet.provider.execute".into(),
+                    kind: 1,
+                    start_unix_ns: start_ns,
+                    end_unix_ns: end_ns,
+                    ok: true,
+                    status_message: None,
+                    attributes: vec![
+                        Attr::str("signet.provider", provider),
+                        Attr::str("signet.op", op),
+                        Attr::str("signet.boundary", boundary_label(adapter.meta().boundary)),
+                    ],
+                });
                 let completed = self
                     .store
                     .transition_task(
@@ -643,10 +1331,51 @@ impl WalletService {
                         &self.registry,
                     )
                     .await?;
+                self.telemetry
+                    .metrics
+                    .record_task_transition(&completed.state, op);
+                self.telemetry.emit_event(
+                    &child,
+                    ConnectionEventDraft {
+                        category: "task",
+                        event_type: "task.completed",
+                        audit,
+                        outcome: "ok",
+                        agent_did: Some(completed.iss.clone()),
+                        grant_id: completed.grant_id.clone(),
+                        task_id: Some(completed.id.clone()),
+                        context_id: Some(completed.context_id.clone()),
+                        request_id: Some(completed.request_id.clone()),
+                        op: completed.op.clone(),
+                        decision: Some("allow".into()),
+                        used_calls: Some(grant.used_calls),
+                        limit_calls: Some(grant.limit_calls),
+                        duration_ms: Some(duration_ms),
+                        ..Default::default()
+                    },
+                );
                 self.emit_task_event("task_updated", &completed, None).await;
                 Ok(completed)
             }
             Err(err) => {
+                self.telemetry
+                    .metrics
+                    .record_provider_execution(provider, op, "error");
+                self.telemetry.record_span(SpanRecord {
+                    trace_id: child.trace_id.clone(),
+                    span_id: child.span_id.clone(),
+                    parent_span_id: child.parent_span_id.clone(),
+                    name: "signet.provider.execute".into(),
+                    kind: 1,
+                    start_unix_ns: start_ns,
+                    end_unix_ns: end_ns,
+                    ok: false,
+                    status_message: Some("provider_error".into()),
+                    attributes: vec![
+                        Attr::str("signet.provider", provider),
+                        Attr::str("signet.op", op),
+                    ],
+                });
                 let release_quota = err
                     .downcast_ref::<ProviderStatus>()
                     .is_some_and(|s| (400..500).contains(&s.0));
@@ -661,6 +1390,33 @@ impl WalletService {
                         &self.registry,
                     )
                     .await?;
+                self.telemetry
+                    .metrics
+                    .record_task_transition(&failed.state, op);
+                self.telemetry.emit_event(
+                    &child,
+                    ConnectionEventDraft {
+                        category: "task",
+                        event_type: "task.failed",
+                        audit: AuditFields {
+                            canonical_request_digest: Some(task.canonical_request_digest.clone()),
+                            provider_status: err
+                                .downcast_ref::<ProviderStatus>()
+                                .map(|s| i64::from(s.0)),
+                            ..self.grant_audit(grant)
+                        },
+                        outcome: "failed",
+                        agent_did: Some(failed.iss.clone()),
+                        grant_id: failed.grant_id.clone(),
+                        task_id: Some(failed.id.clone()),
+                        context_id: Some(failed.context_id.clone()),
+                        request_id: Some(failed.request_id.clone()),
+                        op: failed.op.clone(),
+                        reason_code: Some("provider_error".into()),
+                        duration_ms: Some(duration_ms),
+                        ..Default::default()
+                    },
+                );
                 self.emit_task_event("task_updated", &failed, None).await;
                 Ok(failed)
             }
@@ -692,26 +1448,50 @@ impl WalletService {
         payload_val: Value,
         fallback_request_id: Option<&str>,
     ) -> Result<TaskRecord> {
+        self.handle_send_message_task_traced(
+            hdr,
+            claims,
+            payload_val,
+            fallback_request_id,
+            &TraceContext::from_traceparent(None),
+        )
+        .await
+    }
+
+    pub async fn handle_send_message_task_traced(
+        &self,
+        hdr: &Header,
+        claims: &RequestProofClaims,
+        payload_val: Value,
+        fallback_request_id: Option<&str>,
+        trace: &TraceContext,
+    ) -> Result<TaskRecord> {
         let payload: SendMessagePayload = serde_json::from_value(payload_val.clone())?;
         ensure!(
             payload.wallet_did == self.store.wallet_did(),
             "payload wallet_did mismatch"
         );
+        let a2a_message_id = fallback_request_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let request_id = payload
             .request_id
-            .or_else(|| {
-                fallback_request_id
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-            })
+            .or_else(|| a2a_message_id.clone())
             .ok_or_else(|| anyhow!("SendMessage requires data.request_id or message.messageId"))?;
-        let canonical_digest =
-            identity::sha256_hex(&identity::canonical_json_bytes(&payload_val)?);
+        let a2a_message_id = a2a_message_id.filter(|id| identity::valid_request_id(id));
+        let canonical_digest = identity::sha256_hex(&identity::canonical_json_bytes(&payload_val)?);
+        let op_label = payload
+            .op
+            .as_deref()
+            .and_then(|op| self.registry.get(op).ok())
+            .map(|a| a.operation())
+            .unwrap_or("_OTHER")
+            .to_owned();
         let input = CreateTaskInput {
             iss: claims.iss.clone(),
             caller_kid: hdr.kid.clone(),
-            request_id,
+            request_id: request_id.clone(),
             canonical_request_digest: canonical_digest,
             action: payload.action,
             op: payload.op,
@@ -720,9 +1500,112 @@ impl WalletService {
             jit_grant: payload.jit_grant,
         };
 
-        let task = match self.store.create_or_get_task(&input, &self.registry).await? {
-            IdempotentTaskResult::Existing(existing) => existing,
-            IdempotentTaskResult::PendingAuth(pending) => {
+        let child = trace.child();
+        let start_ns = now_unix_ns();
+        let created = self.store.create_or_get_task(&input, &self.registry).await;
+        let end_ns = now_unix_ns();
+        let policy_ms = (end_ns.saturating_sub(start_ns)) / 1_000_000;
+
+        let task = match created {
+            Ok(IdempotentTaskResult::Existing(existing)) => {
+                self.telemetry
+                    .metrics
+                    .record_grant_decision(&op_label, "replay");
+                self.telemetry.record_span(SpanRecord {
+                    trace_id: child.trace_id.clone(),
+                    span_id: child.span_id.clone(),
+                    parent_span_id: child.parent_span_id.clone(),
+                    name: "signet.policy.check".into(),
+                    kind: 1,
+                    start_unix_ns: start_ns,
+                    end_unix_ns: end_ns,
+                    ok: true,
+                    status_message: None,
+                    attributes: vec![
+                        Attr::str("signet.decision", "replay"),
+                        Attr::str("signet.task_id", &existing.id),
+                    ],
+                });
+                self.telemetry.emit_event(
+                    &child,
+                    ConnectionEventDraft {
+                        category: "task",
+                        event_type: "task.idempotent_replay",
+                        audit: AuditFields {
+                            canonical_request_digest: Some(
+                                existing.canonical_request_digest.clone(),
+                            ),
+                            ..existing
+                                .decided_grant
+                                .as_deref()
+                                .map(|g| self.grant_audit(g))
+                                .unwrap_or_default()
+                        },
+                        outcome: "ok",
+                        agent_did: Some(existing.iss.clone()),
+                        grant_id: existing.grant_id.clone(),
+                        task_id: Some(existing.id.clone()),
+                        context_id: Some(existing.context_id.clone()),
+                        request_id: Some(existing.request_id.clone()),
+                        a2a_message_id,
+                        op: existing.op.clone(),
+                        decision: Some("replay".into()),
+                        duration_ms: Some(policy_ms),
+                        ..Default::default()
+                    },
+                );
+                existing
+            }
+            Ok(IdempotentTaskResult::PendingAuth(pending)) => {
+                self.telemetry
+                    .metrics
+                    .record_grant_decision(&op_label, "require_approval");
+                self.telemetry
+                    .metrics
+                    .record_task_transition(&pending.state, &op_label);
+                self.telemetry.record_span(SpanRecord {
+                    trace_id: child.trace_id.clone(),
+                    span_id: child.span_id.clone(),
+                    parent_span_id: child.parent_span_id.clone(),
+                    name: "signet.policy.check".into(),
+                    kind: 1,
+                    start_unix_ns: start_ns,
+                    end_unix_ns: end_ns,
+                    ok: true,
+                    status_message: None,
+                    attributes: vec![
+                        Attr::str("signet.decision", "require_approval"),
+                        Attr::str("signet.task_id", &pending.id),
+                    ],
+                });
+                self.telemetry.emit_event(
+                    &child,
+                    ConnectionEventDraft {
+                        category: "task",
+                        event_type: "task.auth_required",
+                        audit: AuditFields {
+                            canonical_request_digest: Some(
+                                pending.canonical_request_digest.clone(),
+                            ),
+                            ..pending
+                                .decided_grant
+                                .as_deref()
+                                .map(|g| self.grant_audit(g))
+                                .unwrap_or_default()
+                        },
+                        outcome: "pending",
+                        agent_did: Some(pending.iss.clone()),
+                        grant_id: pending.grant_id.clone(),
+                        task_id: Some(pending.id.clone()),
+                        context_id: Some(pending.context_id.clone()),
+                        request_id: Some(pending.request_id.clone()),
+                        a2a_message_id,
+                        op: pending.op.clone(),
+                        decision: Some("require_approval".into()),
+                        duration_ms: Some(policy_ms),
+                        ..Default::default()
+                    },
+                );
                 let summary = pending.op.as_deref().and_then(|op| {
                     let args = pending.payload.get("args")?;
                     self.registry.get(op).ok()?.summarize_args(args).ok()
@@ -731,8 +1614,81 @@ impl WalletService {
                     .await;
                 pending
             }
-            IdempotentTaskResult::ExecuteNow(working) => {
-                self.execute_working_task(working).await?
+            Ok(IdempotentTaskResult::ExecuteNow(working)) => {
+                self.telemetry
+                    .metrics
+                    .record_grant_decision(&op_label, "allow");
+                self.telemetry.record_span(SpanRecord {
+                    trace_id: child.trace_id.clone(),
+                    span_id: child.span_id.clone(),
+                    parent_span_id: child.parent_span_id.clone(),
+                    name: "signet.policy.check".into(),
+                    kind: 1,
+                    start_unix_ns: start_ns,
+                    end_unix_ns: end_ns,
+                    ok: true,
+                    status_message: None,
+                    attributes: vec![
+                        Attr::str("signet.decision", "allow"),
+                        Attr::str("signet.task_id", &working.id),
+                    ],
+                });
+                self.execute_working_task(working, &child).await?
+            }
+            Err(err) => {
+                let reason = classify_policy_error(&err);
+                let evaluated = err
+                    .downcast_ref::<crate::policy::DeniedGrant>()
+                    .map(|v| &v.grant);
+                self.telemetry
+                    .metrics
+                    .record_grant_decision(&op_label, reason);
+                self.telemetry.record_span(SpanRecord {
+                    trace_id: child.trace_id.clone(),
+                    span_id: child.span_id.clone(),
+                    parent_span_id: child.parent_span_id.clone(),
+                    name: "signet.policy.check".into(),
+                    kind: 1,
+                    start_unix_ns: start_ns,
+                    end_unix_ns: end_ns,
+                    ok: false,
+                    status_message: Some(reason.to_owned()),
+                    attributes: vec![
+                        Attr::str("signet.agent_did", &claims.iss),
+                        Attr::str("signet.reason_code", reason),
+                    ],
+                });
+                self.telemetry.emit_event(
+                    &child,
+                    ConnectionEventDraft {
+                        category: "a2a",
+                        event_type: if reason == "request_conflict" {
+                            "a2a.conflict"
+                        } else {
+                            "a2a.policy_denied"
+                        },
+                        outcome: "denied",
+                        agent_did: Some(claims.iss.clone()),
+                        audit: AuditFields {
+                            canonical_request_digest: Some(input.canonical_request_digest.clone()),
+                            ..evaluated.map(|g| self.grant_audit(g)).unwrap_or_default()
+                        },
+                        used_calls: evaluated.map(|g| g.used_calls),
+                        limit_calls: evaluated.map(|g| g.limit_calls),
+                        grant_id: input
+                            .grant_id
+                            .clone()
+                            .filter(|id| identity::valid_request_id(id)),
+                        request_id: Some(request_id).filter(|id| identity::valid_request_id(id)),
+                        a2a_message_id,
+                        op: Some(op_label),
+                        decision: Some("deny".into()),
+                        reason_code: Some(reason.to_owned()),
+                        duration_ms: Some(policy_ms),
+                        ..Default::default()
+                    },
+                );
+                return Err(err);
             }
         };
         Ok(task)
@@ -757,13 +1713,57 @@ impl WalletService {
         claims: &RequestProofClaims,
         task_id: &str,
     ) -> Result<Value> {
+        self.handle_get_task_traced(claims, task_id, &TraceContext::from_traceparent(None))
+            .await
+    }
+
+    pub async fn handle_get_task_traced(
+        &self,
+        claims: &RequestProofClaims,
+        task_id: &str,
+        trace: &TraceContext,
+    ) -> Result<Value> {
         let task = self
             .store
             .get_task(task_id)
             .await?
             .ok_or_else(|| anyhow!("unknown task"))?;
-        ensure!(task.iss == claims.iss, "caller does not own task");
-        Ok(task.to_a2a_task(identity::now()))
+        if task.iss != claims.iss {
+            self.telemetry.emit_event(
+                trace,
+                ConnectionEventDraft {
+                    category: "a2a",
+                    event_type: "a2a.policy_denied",
+                    outcome: "denied",
+                    agent_did: Some(claims.iss.clone()),
+                    task_id: Some(task_id.to_owned()),
+                    decision: Some("deny".into()),
+                    reason_code: Some("task_not_owned".into()),
+                    ..Default::default()
+                },
+            );
+            anyhow::bail!("caller does not own task");
+        }
+        let now = identity::now();
+        if task.artifact.is_some() && task.artifact_expires_at.is_some_and(|exp| now >= exp) {
+            self.telemetry.emit_event(
+                trace,
+                ConnectionEventDraft {
+                    category: "task",
+                    event_type: "task.expired_view",
+                    outcome: "ok",
+                    agent_did: Some(task.iss.clone()),
+                    grant_id: task.grant_id.clone(),
+                    task_id: Some(task.id.clone()),
+                    context_id: Some(task.context_id.clone()),
+                    request_id: Some(task.request_id.clone()),
+                    op: task.op.clone(),
+                    reason_code: Some("artifact_expired".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        Ok(task.to_a2a_task(now))
     }
 
     /// Handle A2A 1.0 `CancelTask` after HTTP proof verification.
@@ -771,6 +1771,16 @@ impl WalletService {
         &self,
         claims: &RequestProofClaims,
         task_id: &str,
+    ) -> Result<Value> {
+        self.handle_cancel_task_traced(claims, task_id, &TraceContext::from_traceparent(None))
+            .await
+    }
+
+    pub async fn handle_cancel_task_traced(
+        &self,
+        claims: &RequestProofClaims,
+        task_id: &str,
+        trace: &TraceContext,
     ) -> Result<Value> {
         let canceled = self
             .store
@@ -782,12 +1792,63 @@ impl WalletService {
                 &self.registry,
             )
             .await?;
+        let op_label = canceled.op.as_deref().unwrap_or("unknown");
+        self.telemetry
+            .metrics
+            .record_task_transition(&canceled.state, op_label);
+        self.telemetry.emit_event(
+            trace,
+            ConnectionEventDraft {
+                category: "task",
+                event_type: "task.canceled",
+                outcome: "ok",
+                agent_did: Some(canceled.iss.clone()),
+                grant_id: canceled.grant_id.clone(),
+                task_id: Some(canceled.id.clone()),
+                context_id: Some(canceled.context_id.clone()),
+                request_id: Some(canceled.request_id.clone()),
+                op: canceled.op.clone(),
+                decision: Some("canceled".into()),
+                ..Default::default()
+            },
+        );
         self.emit_task_event("task_updated", &canceled, None).await;
         Ok(canceled.to_a2a_task(identity::now()))
     }
 
     /// Owner approves a `TASK_STATE_AUTH_REQUIRED` task (optionally narrowing limits).
     pub async fn approve_task(&self, task_id: &str, approval: TaskApproval) -> Result<TaskRecord> {
+        self.approve_task_traced(task_id, approval, &TraceContext::from_traceparent(None))
+            .await
+    }
+
+    pub async fn approve_task_traced(
+        &self,
+        task_id: &str,
+        approval: TaskApproval,
+        trace: &TraceContext,
+    ) -> Result<TaskRecord> {
+        let result = self.approve_task_inner(task_id, approval, trace).await;
+        if result.is_err() {
+            self.owner_failure(
+                trace,
+                "task",
+                "task.approval_rejected",
+                "approval_rejected",
+                None,
+                Some(task_id.into()),
+            );
+        }
+        result
+    }
+    async fn approve_task_inner(
+        &self,
+        task_id: &str,
+        approval: TaskApproval,
+        trace: &TraceContext,
+    ) -> Result<TaskRecord> {
+        let child = trace.child();
+        let start_ns = now_unix_ns();
         let before = self
             .store
             .get_task(task_id)
@@ -812,7 +1873,8 @@ impl WalletService {
                 .ok_or_else(|| anyhow!("unknown credential handle"))?;
             validate_provider_operation(&self.registry, provider, op)?;
         }
-        self.ensure_fresh_projection(&before.iss, None).await?;
+        self.ensure_fresh_projection(&before.iss, None, trace)
+            .await?;
 
         let approved = self
             .store
@@ -824,15 +1886,95 @@ impl WalletService {
                 &self.registry,
             )
             .await?;
+        let end_ns = now_unix_ns();
+
+        self.telemetry.record_span(SpanRecord {
+            trace_id: child.trace_id.clone(),
+            span_id: child.span_id.clone(),
+            parent_span_id: child.parent_span_id.clone(),
+            name: "signet.owner.task.approve".into(),
+            kind: 1,
+            start_unix_ns: start_ns,
+            end_unix_ns: end_ns,
+            ok: true,
+            status_message: None,
+            attributes: vec![
+                Attr::str("signet.agent_did", &approved.iss),
+                Attr::str("signet.task_id", &approved.id),
+            ],
+        });
+        if before.grant_id.is_none()
+            && let Some(gid) = approved.grant_id.as_deref()
+        {
+            self.telemetry.emit_event(
+                &child,
+                ConnectionEventDraft {
+                    category: "grant",
+                    event_type: "grant.created",
+                    used_calls: approved.decided_grant.as_ref().map(|g| g.used_calls),
+                    limit_calls: approved.decided_grant.as_ref().map(|g| g.limit_calls),
+                    step_up: approved.decided_grant.as_ref().map(|g| g.step_up),
+                    audit: approved
+                        .decided_grant
+                        .as_deref()
+                        .map(|g| self.grant_audit(g))
+                        .unwrap_or_default(),
+                    outcome: "ok",
+                    agent_did: Some(approved.iss.clone()),
+                    grant_id: Some(gid.to_owned()),
+                    task_id: Some(approved.id.clone()),
+                    op: approved.op.clone(),
+                    decision: Some("allow".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        self.telemetry.emit_event(
+            &child,
+            ConnectionEventDraft {
+                category: "task",
+                event_type: "task.approved",
+                surface: Some("owner"),
+                audit: AuditFields {
+                    canonical_request_digest: Some(approved.canonical_request_digest.clone()),
+                    ..approved
+                        .decided_grant
+                        .as_deref()
+                        .map(|g| self.grant_audit(g))
+                        .unwrap_or_default()
+                },
+                outcome: "ok",
+                agent_did: Some(approved.iss.clone()),
+                grant_id: approved.grant_id.clone(),
+                task_id: Some(approved.id.clone()),
+                context_id: Some(approved.context_id.clone()),
+                request_id: Some(approved.request_id.clone()),
+                op: approved.op.clone(),
+                decision: Some("allow".into()),
+                duration_ms: Some((end_ns.saturating_sub(start_ns)) / 1_000_000),
+                ..Default::default()
+            },
+        );
 
         if approved.state == STATE_WORKING {
-            return self.execute_working_task(approved).await;
+            return self.execute_working_task(approved, &child).await;
         }
         self.emit_task_event("task_updated", &approved, None).await;
         Ok(approved)
     }
 
     pub async fn deny_task(&self, task_id: &str) -> Result<TaskRecord> {
+        self.deny_task_traced(task_id, &TraceContext::from_traceparent(None))
+            .await
+    }
+
+    pub async fn deny_task_traced(
+        &self,
+        task_id: &str,
+        trace: &TraceContext,
+    ) -> Result<TaskRecord> {
+        let child = trace.child();
+        let start_ns = now_unix_ns();
         let denied = self
             .store
             .transition_task(
@@ -842,8 +1984,102 @@ impl WalletService {
                 &self.registry,
             )
             .await?;
+        let end_ns = now_unix_ns();
+        let op_label = denied.op.as_deref().unwrap_or("unknown");
+        self.telemetry
+            .metrics
+            .record_task_transition(&denied.state, op_label);
+        self.telemetry.record_span(SpanRecord {
+            trace_id: child.trace_id.clone(),
+            span_id: child.span_id.clone(),
+            parent_span_id: child.parent_span_id.clone(),
+            name: "signet.owner.task.deny".into(),
+            kind: 1,
+            start_unix_ns: start_ns,
+            end_unix_ns: end_ns,
+            ok: true,
+            status_message: None,
+            attributes: vec![
+                Attr::str("signet.agent_did", &denied.iss),
+                Attr::str("signet.task_id", &denied.id),
+            ],
+        });
+        self.telemetry.emit_event(
+            &child,
+            ConnectionEventDraft {
+                category: "task",
+                event_type: "task.denied",
+                surface: Some("owner"),
+                audit: AuditFields {
+                    canonical_request_digest: Some(denied.canonical_request_digest.clone()),
+                    ..denied
+                        .decided_grant
+                        .as_deref()
+                        .map(|g| self.grant_audit(g))
+                        .unwrap_or_default()
+                },
+                outcome: "denied",
+                agent_did: Some(denied.iss.clone()),
+                grant_id: denied.grant_id.clone(),
+                task_id: Some(denied.id.clone()),
+                context_id: Some(denied.context_id.clone()),
+                request_id: Some(denied.request_id.clone()),
+                op: denied.op.clone(),
+                decision: Some("deny".into()),
+                reason_code: Some("owner_denied".into()),
+                duration_ms: Some((end_ns.saturating_sub(start_ns)) / 1_000_000),
+                ..Default::default()
+            },
+        );
+        if denied.grant_id.is_none() {
+            self.telemetry.emit_event(
+                &child,
+                ConnectionEventDraft {
+                    category: "agent",
+                    event_type: "agent.cooldown_triggered",
+                    surface: Some("owner"),
+                    outcome: "ok",
+                    agent_did: Some(denied.iss.clone()),
+                    task_id: Some(denied.id.clone()),
+                    reason_code: Some("owner_denied".into()),
+                    ..Default::default()
+                },
+            );
+        }
         self.emit_task_event("task_updated", &denied, None).await;
         Ok(denied)
+    }
+}
+
+fn classify_policy_error(err: &anyhow::Error) -> &'static str {
+    if err
+        .downcast_ref::<crate::policy::RequestConflict>()
+        .is_some()
+    {
+        return "request_conflict";
+    }
+    if let Some(limited) = err.downcast_ref::<crate::policy::RateLimited>() {
+        return match limited.0 {
+            "agent in denial cooldown" => "denial_cooldown",
+            _ => "pending_tasks_limit",
+        };
+    }
+    let msg = err.to_string();
+    if msg == "pinned_kid_mismatch" {
+        return "pinned_kid_mismatch";
+    }
+    if msg.contains("grant_revoked") || msg.contains("revoked") {
+        "grant_revoked"
+    } else if msg.contains("grant_expired") || msg.contains("expired") {
+        "grant_expired"
+    } else if msg.contains("grant_quota_exhausted") || msg.contains("call limit") {
+        "grant_quota_exhausted"
+    } else if msg.contains("budget") {
+        "grant_budget_exceeded"
+    } else if err.downcast_ref::<PolicyDenied>().is_some() {
+        "policy_denied"
+    } else {
+        "invalid_request"
     }
 }
 
@@ -871,7 +2107,7 @@ pub async fn open_with_config(
     let sqlite = SqlitePolicyStore::open(
         &dir.join("policy.sqlite"),
         identity.did.clone(),
-        scid,
+        scid.clone(),
         config.public_base_url.as_deref(),
     )
     .await?;
@@ -888,10 +2124,19 @@ pub async fn open_with_config(
     .execute(&sqlite.pool)
     .await?;
 
+    let otel_cfg = match config.otel {
+        Some(c) => c,
+        None => OtelConfig::from_env(None, None)?,
+    };
+    let did = identity.did.clone();
+    let custody: Arc<dyn CustodyBackend> =
+        Arc::new(LocalCustody::new(dir.join("wallet.age"), pass, vault));
+    let telemetry = TelemetrySink::start_with_custody(otel_cfg, did, scid, Some(custody.clone()))?;
+
     let (notifier, events) = BroadcastWebhookNotifier::new(config.approval_webhook)?;
     Ok(Arc::new(WalletService {
         store: Arc::new(sqlite),
-        custody: Arc::new(LocalCustody::new(dir.join("wallet.age"), pass, vault)),
+        custody,
         registry: CapabilityRegistry::default_registry(),
         egress: config.egress,
         public_history: std::sync::RwLock::new(public_history),
@@ -901,6 +2146,7 @@ pub async fn open_with_config(
         events,
         notifier: Arc::new(notifier),
         refresh_gate: Mutex::new(DidRefreshGate::default()),
+        telemetry,
     }))
 }
 
