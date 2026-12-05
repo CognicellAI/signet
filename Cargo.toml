@@ -1,5 +1,6 @@
 [package]
 name = "signet-core"
+default-run = "signet-core"
 version = "0.2.0"
 edition = "2024"
 publish = false
@@ -25,6 +26,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_json_canonicalizer = "0.3.2"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
 subtle = "2"
@@ -43,3 +45,15 @@ lto = true
 strip = true
 codegen-units = 1
 panic = "abort"
+
+[features]
+import = ["dep:serde_yaml_ng"]
+
+[dependencies.serde_yaml_ng]
+version = "0.10"
+optional = true
+
+[[bin]]
+name = "signet-import"
+path = "src/bin/signet-import.rs"
+required-features = ["import"]

@@ -42,7 +42,7 @@ Every A2A 1.0 JSON-RPC request (`SendMessage`, `GetTask`, `CancelTask`, `Subscri
    - Mutated content under the same `request_id` fails closed (`409 Conflict`).
 2. **Reserve-before-dispatch:** Quota (`used_calls += 1`) and cumulative budget (`budget_spent += amount`) are reserved inside SQLite before network dispatch. When `supports_idempotency_key` is true, upstream `Idempotency-Key` is derived deterministically from `SHA-256(wallet_scid || iss || request_id)`.
 3. **Universal `CapabilityAdapter` enforcement boundaries:**
-   - **`WalletExecuted`:** Adapter constructs the upstream HTTP request from scratch against a hardcoded allowlisted HTTPS origin via `EgressClient` (no proxy, no redirects, guarded DNS), injects credentials at dispatch, and returns strictly allowlisted output fields (stripping PII and upstream headers).
+   - **`WalletExecuted`:** Adapter constructs the upstream HTTP request from scratch against a built-in or owner-pinned HTTPS origin via `EgressClient` (no proxy, no redirects, guarded DNS), injects credentials at dispatch, and returns strictly allowlisted output fields (stripping PII and upstream headers).
    - **`TargetEnforced { max_ttl_secs }`:** Wallet performs pure local cryptography (e.g., AWS S3 SigV4 presigned GET) bounded by `min(grant_remaining, max_ttl_secs)`. Owner UI states that issued artifacts remain active until expiry. After `artifact_expires_at`, `GetTask` and retries redact the expired artifact (`artifact.expired: true`) and never silently re-mint.
 4. **Unified A2A 1.0 `Task` states:** `TASK_STATE_SUBMITTED`, `TASK_STATE_AUTH_REQUIRED`, `TASK_STATE_WORKING`, `TASK_STATE_COMPLETED`, `TASK_STATE_FAILED`, `TASK_STATE_CANCELED`, `TASK_STATE_REJECTED`.
 
@@ -57,3 +57,6 @@ Every A2A 1.0 JSON-RPC request (`SendMessage`, `GetTask`, `CancelTask`, `Subscri
 | `TargetEnforced` expiry redaction | Expired S3 presigned URL returns `artifact.expired: true` with URL omitted; new `request_id` required to mint again (respecting `limit_calls` and revocation). |
 | Portability (Case 5A & Case 5B) | Service Move (same DID) and Portable Domain Rename (`did:webvh` rename, immutable `wallet_scid`, dead old host) both preserve active/revoked grants, reject old DID `aud`, and block source issuance. |
 | Multi-owner isolation | Two connected owners (Alice & Carol) against one shared agent DID: cross-wallet calls fail `aud` check, and each owner's tasks/grants/artifacts remain strictly isolated. |
+| Declarative grant and transfer | Changing the installed manifest or either SQLite pin prevents dispatch. Backup restores reviewed definitions with revoked grants. The stdio bridge signs the same wallet A2A request and uses the same approval and budget rules. |
+| Provider authorization | Owner-initiated OAuth checks the resource, issuer, state, and PKCE verifier. Concurrent requests share a refresh and custody persists its rotated token before sending the provider request. |
+| Pinned MCP output | Only a result conforming to the installed schema is projected. Tool errors, unapproved text fallbacks, resource links, and catalog notifications cannot become artifacts. |

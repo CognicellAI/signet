@@ -100,6 +100,7 @@ pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: boo
     )
     .await?;
     check(&store.pool).await?;
+    store.capability_registry().await?;
     let temp = tempfile::tempdir_in(dir)?;
     let db = temp.path().join("snapshot.sqlite");
     sqlx::query("VACUUM INTO ?")
@@ -209,6 +210,7 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     )
     .await?;
     check(&store.pool).await?;
+    store.restore_manifests().await?;
     let now = identity::now();
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("UPDATE agents SET refreshed=0")
@@ -256,6 +258,9 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     let _lock = lock(dir)?;
     fs::rename(&final_db, dir.join("policy.sqlite"))?;
     set_owner_only_file(&dir.join("policy.sqlite"))?;
+    if path.join("manifests").exists() {
+        fs::rename(path.join("manifests"), dir.join("manifests"))?;
+    }
     for name in ["did.jsonl", "wallet.age"] {
         fs::rename(path.join(name), dir.join(name))?;
         set_owner_only_file(&dir.join(name))?;

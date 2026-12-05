@@ -1207,6 +1207,7 @@ impl WalletService {
     fn grant_audit(&self, grant: &GrantSummary) -> AuditFields {
         let adapter = self.registry.get(&grant.op).ok();
         AuditFields {
+            manifest_sha256: grant.manifest_sha256.clone(),
             grant_version: Some(grant.version),
             pinned_kid: grant.pinned_kid.clone(),
             credential_handle: Some(grant.credential_handle.clone()),
@@ -1225,7 +1226,7 @@ impl WalletService {
                     grant.target["currency"]
                         .as_str()
                         .map(|c| format!("minor:{c}"))
-                        .unwrap_or_else(|| field.into())
+                        .unwrap_or(field)
                 }),
             ..Default::default()
         }
@@ -1276,17 +1277,23 @@ impl WalletService {
 
         let child = trace.child();
         let start_ns = now_unix_ns();
-        let exec_res = adapter
-            .execute(
-                self.custody.as_ref(),
-                &self.egress,
-                cred_handle,
-                idem_key.as_deref(),
-                &grant.target,
-                args,
-                remaining_seconds,
-            )
-            .await;
+        let exec_res = async {
+            self.store
+                .verify_dispatch_manifest(grant, adapter.manifest_digest())
+                .await?;
+            adapter
+                .execute(
+                    self.custody.as_ref(),
+                    &self.egress,
+                    cred_handle,
+                    idem_key.as_deref(),
+                    &grant.target,
+                    args,
+                    remaining_seconds,
+                )
+                .await
+        }
+        .await;
         let end_ns = now_unix_ns();
         let duration_ms = (end_ns.saturating_sub(start_ns)) / 1_000_000;
 
@@ -1358,6 +1365,11 @@ impl WalletService {
                 Ok(completed)
             }
             Err(err) => {
+                let reason = match err.to_string().as_str() {
+                    "manifest_drift" => "manifest_drift",
+                    "upstream_tool_error" => "upstream_tool_error",
+                    _ => "provider_error",
+                };
                 self.telemetry
                     .metrics
                     .record_provider_execution(provider, op, "error");
@@ -1370,7 +1382,7 @@ impl WalletService {
                     start_unix_ns: start_ns,
                     end_unix_ns: end_ns,
                     ok: false,
-                    status_message: Some("provider_error".into()),
+                    status_message: Some(reason.into()),
                     attributes: vec![
                         Attr::str("signet.provider", provider),
                         Attr::str("signet.op", op),
@@ -1412,7 +1424,7 @@ impl WalletService {
                         context_id: Some(failed.context_id.clone()),
                         request_id: Some(failed.request_id.clone()),
                         op: failed.op.clone(),
-                        reason_code: Some("provider_error".into()),
+                        reason_code: Some(reason.into()),
                         duration_ms: Some(duration_ms),
                         ..Default::default()
                     },
@@ -2065,6 +2077,9 @@ fn classify_policy_error(err: &anyhow::Error) -> &'static str {
         };
     }
     let msg = err.to_string();
+    if msg == "manifest_drift" {
+        return "manifest_drift";
+    }
     if msg == "pinned_kid_mismatch" {
         return "pinned_kid_mismatch";
     }
@@ -2134,10 +2149,11 @@ pub async fn open_with_config(
     let telemetry = TelemetrySink::start_with_custody(otel_cfg, did, scid, Some(custody.clone()))?;
 
     let (notifier, events) = BroadcastWebhookNotifier::new(config.approval_webhook)?;
+    let registry = sqlite.capability_registry().await?;
     Ok(Arc::new(WalletService {
         store: Arc::new(sqlite),
         custody,
-        registry: CapabilityRegistry::default_registry(),
+        registry,
         egress: config.egress,
         public_history: std::sync::RwLock::new(public_history),
         history_dir: config.history_dir,

@@ -1,0 +1,575 @@
+use super::*;
+use axum::{Form, http::HeaderMap};
+use signet_core::{
+    http_auth::HttpAuthScheme,
+    policy::SqlitePolicyStore,
+    providers::{CapabilityAdapter, declarative::DeclarativeAdapter},
+};
+use std::{collections::HashMap, io::Write, process::Stdio};
+
+const COMMENT_DOC: &str = include_str!("../../examples/connectors/github.issue.comment.v1.json");
+
+async fn mock(app: Router) -> Result<EgressClient> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    EgressClient::loopback_for_test(&origin)
+}
+async fn install(dir: &Path, w: &LocalIdentity, raw: &[u8]) -> Result<String> {
+    let db =
+        SqlitePolicyStore::open(&dir.join("policy.sqlite"), w.did.clone(), w.scid()?, None).await?;
+    let digest = db.install_manifest(raw).await?;
+    db.pool.close().await;
+    Ok(digest)
+}
+fn setup_credential(scheme: Value) -> Result<Credential> {
+    Ok(serde_json::from_value(
+        json!({"type":"http_auth","provider":"github","origin":"https://api.github.com","auth":scheme}),
+    )?)
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signed_bridge_approval_budget_preflight_digest_and_transfer() -> Result<()> {
+    let dir = tempdir()?;
+    let wd = dir.path().join("wallet");
+    let bd = dir.path().join("agent");
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir(&mirror)?;
+    let w = init_wallet_dir(&wd, "https://alice.example", false).await?;
+    let b = init_wallet_dir(&bd, "https://bob.example", false).await?;
+    write_mirror(&mirror, &b.did, &b.history)?;
+    let mut m: Value = serde_json::from_str(COMMENT_DOC)?;
+    // Model an upstream that charges units per comment and verifies them before posting.
+    m["input_schema"]["properties"]["units"] = json!({"type":"integer","minimum":1,"maximum":30});
+    m["input_schema"]["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("units"));
+    m["param_bindings"]["units"] = json!({"in":"query"});
+    m["budget_field"] = json!("units");
+    m["grant_target_schema"]["properties"]["threshold"] = json!({"type":"integer","minimum":0});
+    m["step_up_rules"] = json!([{"op":"step_up_above","arg":"units","target":"threshold"}]);
+    m["preflight"] = json!({"method":"GET","path":"/capacity","assertions":[{"pointer":"/available","op":"gte","arg":"units"}]});
+    let bytes = serde_json::to_vec(&m)?;
+    let digest = install(&wd, &w, &bytes).await?;
+    assert_eq!(
+        digest,
+        install(&wd, &w, &serde_json::to_vec_pretty(&m)?).await?
+    );
+    let count = Arc::new(AtomicUsize::new(0));
+    let n = count.clone();
+    let e=mock(Router::new().route("/capacity",get(||async{Json(json!({"available":4}))})).route("/repos/acme/app/issues/42/comments",post(move |h:HeaderMap,Json(body):Json<Value>|async move{
+        assert_eq!(h["authorization"],"Bearer private");assert_eq!(body,json!({"body":"check"}));n.fetch_add(1,Ordering::SeqCst);
+        (StatusCode::CREATED,Json(json!({"id":7,"html_url":"https://example.org/comment/7","secret":"do not copy"})))
+    }))).await?;
+    let svc = runtime::open_with_config(
+        &wd,
+        pass(),
+        RuntimeConfig {
+            history_dir: Some(mirror),
+            egress: e,
+            ..Default::default()
+        },
+    )
+    .await?;
+    svc.connect_account(
+        "alice".into(),
+        setup_credential(json!({"scheme":"bearer","token":"private"}))?,
+    )
+    .await?;
+    browser_connect(&svc, &b, "https://bob.example", "test").await?;
+    let target = json!({"owner":"acme","repo":"app","issue":42,"threshold":3});
+    let grant=svc.create_grant(&serde_json::from_value(json!({"agent_did":b.did,"credential_handle":"alice","op":COMMENT,"target":target,"limit_calls":10,"budget_max":8,"expires_at":identity::now()+600}))?).await?;
+    assert_eq!(grant.manifest_sha256.as_deref(), Some(digest.as_str()));
+    let base = format!("http://{}", spawn_public_a2a(svc.clone()).await?);
+    let client = reqwest::Client::new();
+    let args = json!({"owner":"acme","repo":"app","issue":42,"body":"check","units":4});
+    let invoke = |rid: &str, args: Value| json!({"jsonrpc":"2.0","id":rid,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","messageId":rid,"parts":[{"data":{"wallet_did":w.did,"request_id":rid,"grant_id":grant.id,"op":COMMENT,"action":"invoke","args":args}}]}}});
+    let (_, r) = send_a2a_rpc(
+        &client,
+        &base,
+        &b,
+        &w.did,
+        &invoke("first", args.clone()),
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    let task = &r["result"]["task"];
+    assert_eq!(task["status"]["state"], STATE_AUTH_REQUIRED);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    let result = svc
+        .approve_task(
+            task["id"].as_str().unwrap(),
+            serde_json::from_value(json!({}))?,
+        )
+        .await?;
+    assert_eq!(
+        result.artifact,
+        Some(json!({"comment_id":7,"url":"https://example.org/comment/7"}))
+    );
+    let mut small = args.clone();
+    small["units"] = json!(1);
+    let frame = json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":COMMENT,"arguments":{"request_id":"bridge-1","args":small}}});
+    let passfile = dir.path().join("pass");
+    transfer::private_write(&passfile, b"test-passphrase-15chars", false)?;
+    let file = wd.join("manifests").join(format!("{digest}.json"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_signet-mcp-bridge"))
+        .arg("--dir")
+        .arg(&bd)
+        .arg("--passphrase-file")
+        .arg(&passfile)
+        .arg("--wallet")
+        .arg(&w.did)
+        .arg("--endpoint")
+        .arg(format!("{base}/a2a"))
+        .arg("--manifest")
+        .arg(&file)
+        .arg("--grant")
+        .arg(&grant.id)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    writeln!(child.stdin.take().unwrap(), "{frame}")?;
+    let out = child.wait_with_output()?;
+    assert!(out.status.success());
+    let msg: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(msg["result"]["structuredContent"]["state"], STATE_COMPLETED);
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    let (_, r) = send_a2a_rpc(
+        &client,
+        &base,
+        &b,
+        &w.did,
+        &invoke("over-budget", args.clone()),
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert_ne!(r["result"]["task"]["status"]["state"], STATE_COMPLETED);
+    m["path_template"] = json!("/other/{owner}/{repo}/{issue}");
+    std::fs::write(&file, serde_json::to_vec(&m)?)?;
+    let (_, r) = send_a2a_rpc(
+        &client,
+        &base,
+        &b,
+        &w.did,
+        &invoke("drift", small.clone()),
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert_ne!(r["result"]["task"]["status"]["state"], STATE_COMPLETED);
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    std::fs::write(&file, &bytes)?;
+    let db =
+        SqlitePolicyStore::open(&wd.join("policy.sqlite"), w.did.clone(), w.scid()?, None).await?;
+    for (table, filter, key) in [
+        ("grants", "id", grant.id.as_str()),
+        ("manifests", "operation", COMMENT),
+    ] {
+        let sql = format!("UPDATE {table} SET manifest_sha256=? WHERE {filter}=?");
+        sqlx::query(&sql)
+            .bind("unreviewed")
+            .bind(key)
+            .execute(&db.pool)
+            .await?;
+        let (_, r) = send_a2a_rpc(
+            &client,
+            &base,
+            &b,
+            &w.did,
+            &invoke(&format!("{table}-drift"), small.clone()),
+            REQUEST_PROOF_TYP,
+        )
+        .await?;
+        assert_ne!(r["result"]["task"]["status"]["state"], STATE_COMPLETED);
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        sqlx::query(&sql)
+            .bind(&digest)
+            .bind(key)
+            .execute(&db.pool)
+            .await?;
+    }
+    db.pool.close().await;
+    svc.release_instance_lock();
+    let archive = dir.path().join("backup");
+    transfer::export(&wd, &archive, &pass(), false).await?;
+    let dest = dir.path().join("restored");
+    transfer::restore(&dest, &archive, &pass(), false).await?;
+    assert_eq!(
+        std::fs::read(dest.join("manifests").join(format!("{digest}.json")))?,
+        bytes
+    );
+    let s = runtime::open(&dest, pass(), None).await?;
+    assert_eq!(
+        s.registry.get(COMMENT)?.manifest_digest(),
+        Some(digest.as_str())
+    );
+    assert!(s.list_grants().await?[0].revoked);
+    let handoff = dir.path().join("handoff");
+    transfer::export(&wd, &handoff, &pass(), true).await?;
+    assert!(transfer::active(&wd).is_err());
+    let moved = dir.path().join("moved");
+    transfer::restore(&moved, &handoff, &pass(), true).await?;
+    let resumed = runtime::open(&moved, pass(), None).await?;
+    let grant = resumed.list_grants().await?.remove(0);
+    assert!(!grant.revoked);
+    assert_eq!(grant.manifest_sha256.as_deref(), Some(digest.as_str()));
+    resumed
+        .store
+        .verify_dispatch_manifest(&grant, resumed.registry.get(COMMENT)?.manifest_digest())
+        .await?;
+    Ok(())
+}
+#[tokio::test]
+async fn pinned_mcp_result_gate_and_preflight_block() -> Result<()> {
+    let dir = tempdir()?;
+    let wd = dir.path().join("wallet");
+    init_wallet_dir(&wd, "https://alice.example", false).await?;
+    let svc = runtime::open(&wd, pass(), None).await?;
+    svc.connect_account(
+        "alice".into(),
+        setup_credential(json!({"scheme":"bearer","token":"sentinel"}))?,
+    )
+    .await?;
+    let base: Value = serde_json::from_str(COMMENT_DOC)?;
+    let mut m = base.clone();
+    m["transport"] = json!("mcp_http");
+    m["method"] = json!("POST");
+    m["tool"] = json!("post");
+    m["protocol_version"] = json!("2025-11-25");
+    m["path_template"] = json!("/mcp");
+    m["param_bindings"] = json!({});
+    m["success_status"] = json!(200);
+    m["upstream_output_schema"] = json!({"type":"object","additionalProperties":false,"properties":{"id":{"type":"integer"},"html_url":{"type":"string"}},"required":["id","html_url"]});
+    let args = json!({"owner":"A","repo":"R","issue":1,"body":"hello"});
+    let target = json!({"owner":"A","repo":"R","issue":1});
+    let data = json!({"id":1,"html_url":"https://example.org"});
+    for (result, fallback, ok) in [
+        (
+            json!({"structuredContent":data,"content":[{"type":"text","text":"untrusted"}]}),
+            false,
+            true,
+        ),
+        (
+            json!({"isError":true,"content":[{"type":"text","text":"untrusted"}]}),
+            false,
+            false,
+        ),
+        (
+            json!({"structuredContent":data,"content":[{"type":"resource_link","uri":"https://example.org"}]}),
+            false,
+            false,
+        ),
+        (
+            json!({"content":[{"type":"text","text":data.to_string()}]}),
+            true,
+            true,
+        ),
+        (
+            json!({"content":[{"type":"text","text":data.to_string()}]}),
+            false,
+            false,
+        ),
+        (
+            json!({"content":[{"type":"text","text":"not json"}]}),
+            true,
+            false,
+        ),
+        (Value::Null, false, false),
+    ] {
+        m["parse_text_json"] = json!(fallback);
+        let a = DeclarativeAdapter::parse(&serde_json::to_vec(&m)?)?;
+        let e = mock(Router::new().route(
+            "/mcp",
+            post(move |h: HeaderMap, Json(req): Json<Value>| async move {
+                assert_eq!(h["mcp-protocol-version"], "2025-11-25");
+                assert_eq!(h["authorization"], "Bearer sentinel");
+                assert_eq!(req["method"], "tools/call");
+                Json(if result.is_null() {
+                    json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
+                } else {
+                    json!({"jsonrpc":"2.0","id":req["id"],"result":result})
+                })
+            }),
+        ))
+        .await?;
+        let r = a
+            .execute(svc.custody.as_ref(), &e, "alice", None, &target, &args, 60)
+            .await;
+        if ok {
+            assert_eq!(
+                r?.payload,
+                json!({"comment_id":1,"url":"https://example.org"})
+            )
+        } else {
+            assert!(!r.err().unwrap().to_string().contains("untrusted"))
+        }
+    }
+    let mut m = base;
+    m["preflight"] = json!({"method":"GET","path":"/check","assertions":[{"pointer":"/id","op":"exact","arg":"issue"}]});
+    let a = DeclarativeAdapter::parse(&serde_json::to_vec(&m)?)?;
+    let e = mock(Router::new().route("/check", get(|| async { Json(json!({"id":2})) }))).await?;
+    let err = a
+        .execute(svc.custody.as_ref(), &e, "alice", None, &target, &args, 60)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        err.downcast_ref::<signet_core::providers::ProviderStatus>()
+            .unwrap()
+            .0,
+        409
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let challenge = Arc::new(Mutex::new(String::new()));
+    let expected = challenge.clone();
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let n = refreshes.clone();
+    let e=mock(Router::new()
+        .route("/.well-known/oauth-protected-resource/api",get(||async{Json(json!({"resource":"https://api.github.com/api","authorization_servers":["https://as.example/tenant"]}))}))
+        .route("/.well-known/oauth-authorization-server/tenant",get(||async{Json(json!({"issuer":"https://as.example/tenant","authorization_endpoint":"https://as.example/authorize","token_endpoint":"https://as.example/token","code_challenge_methods_supported":["S256"],"authorization_response_iss_parameter_supported":true}))}))
+        .route("/token",post(move|h:HeaderMap,Form(body):Form<HashMap<String,String>>|{
+            let challenge=expected.clone();let n=n.clone();async move{
+                assert_eq!(body["resource"],"https://api.github.com/api");
+                assert_eq!(h["authorization"],format!("Basic {}",base64::engine::general_purpose::STANDARD.encode("client:client-secret")));
+                assert!(!body.contains_key("client_secret") && !body.contains_key("client_id"));
+                Json(if body["grant_type"]=="authorization_code"{
+                    assert_eq!(body["code"],"good");assert_eq!(*challenge.lock().await,B64.encode(Sha256::digest(body["code_verifier"].as_bytes())));
+                    json!({"token_type":"bearer","access_token":"initial","expires_in":1,"refresh_token":"rotate-once"})
+                }else{
+                    assert_eq!(body["refresh_token"],"rotate-once");assert_eq!(n.fetch_add(1,Ordering::SeqCst),0);tokio::time::sleep(Duration::from_millis(25)).await;
+                    json!({"token_type":"bearer","access_token":"rotated","expires_in":3600,"refresh_token":"next"})
+                })
+            }
+        }))).await?;
+    let dir = tempdir()?;
+    let wd = dir.path().join("wallet");
+    init_wallet_dir(&wd, "https://alice.example", false).await?;
+    let svc = runtime::open_with_config(
+        &wd,
+        pass(),
+        RuntimeConfig {
+            egress: e.clone(),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let addr = spawn_owner_api(svc.clone()).await?;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    let setup = json!({"client_auth_method":"client_secret_basic","client_secret":"client-secret","client_id":"client","issuer":"https://as.example/tenant","resource":"https://api.github.com/api","provider":"github","handle":"alice","scopes":["read"]});
+    assert_eq!(
+        client
+            .post(format!("{base}/api/v1/oauth/start"))
+            .json(&setup)
+            .send()
+            .await?
+            .status(),
+        401
+    );
+    let form_url = format!("{base}/oauth/connect");
+    assert_eq!(client.get(&form_url).send().await?.status(), 200);
+    let form = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("owner", svc.owner_token.as_str()),
+            ("provider", "github"),
+            ("handle", "form"),
+            ("issuer", "https://as.example/tenant"),
+            ("resource", "https://api.github.com/api"),
+            ("method", "none"),
+            ("client_id", "form-client"),
+            ("secret", ""),
+            ("scopes", "read"),
+        ])
+        .finish();
+    let browser = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let submit = |origin: &str| {
+        browser
+            .post(&form_url)
+            .header("origin", origin)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(form.clone())
+    };
+    assert_eq!(submit("https://other.example").send().await?.status(), 403);
+    let reply = submit(&base).send().await?;
+    assert_eq!(reply.status(), 303);
+    assert!(
+        reply.headers()["location"]
+            .to_str()?
+            .starts_with("https://as.example/authorize?")
+    );
+    let start = || async {
+        let r: Value = client
+            .post(format!("{base}/api/v1/oauth/start"))
+            .bearer_auth(&svc.owner_token)
+            .json(&setup)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let url = url::Url::parse(r["authorization_url"].as_str().unwrap())?;
+        let q: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(q["code_challenge_method"], "S256");
+        assert_eq!(q["resource"], "https://api.github.com/api");
+        assert_eq!(q["scope"], "read");
+        assert_eq!(q["redirect_uri"], format!("{base}/oauth/callback"));
+        *challenge.lock().await = q["code_challenge"].clone();
+        anyhow::Ok(q["state"].clone())
+    };
+    let callback = |state: String, issuer: &str| {
+        client.get(
+            url::Url::parse_with_params(
+                &format!("{base}/oauth/callback"),
+                [("code", "good"), ("state", state.as_str()), ("iss", issuer)],
+            )
+            .unwrap(),
+        )
+    };
+    assert_eq!(
+        callback("unsolicited".into(), "https://as.example/tenant")
+            .send()
+            .await?
+            .status(),
+        400
+    );
+    let wrong = start().await?;
+    assert_eq!(
+        callback(wrong.clone(), "https://other.example")
+            .send()
+            .await?
+            .status(),
+        400
+    );
+    assert_eq!(
+        callback(wrong, "https://as.example/tenant")
+            .send()
+            .await?
+            .status(),
+        400
+    );
+    let state = start().await?;
+    assert_eq!(
+        callback(state.clone(), "https://as.example/tenant")
+            .send()
+            .await?
+            .status(),
+        200
+    );
+    assert_eq!(
+        callback(state, "https://as.example/tenant")
+            .send()
+            .await?
+            .status(),
+        400
+    );
+    let inject = || async {
+        let mut req = e.client().get("https://api.github.com/api").build()?;
+        svc.custody
+            .inject_http_auth("alice", "github", "oauth2", &mut req, &e)
+            .await?;
+        assert_eq!(req.headers()["authorization"], "Bearer rotated");
+        anyhow::Ok(())
+    };
+    tokio::try_join!(inject(), inject())?;
+    assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+    let mut wrong = e.client().get("https://other.example/api").build()?;
+    assert!(
+        svc.custody
+            .inject_http_auth("alice", "github", "oauth2", &mut wrong, &e)
+            .await
+            .is_err()
+    );
+    let v = Vault::open(&wd.join("wallet.age"), &pass())?;
+    let Credential::HttpAuth { auth, .. } = &v.credentials["alice"] else {
+        panic!()
+    };
+    let HttpAuthScheme::OAuth2 { refresh_token, .. } = auth.as_ref() else {
+        panic!()
+    };
+    assert_eq!(refresh_token.as_str(), "next");
+    Ok(())
+}
+
+#[test]
+fn connector_schema_jcs_grant_bounds_and_header_validation() -> Result<()> {
+    use signet_core::http_auth::{HttpAuthScheme, header};
+    let pasted: HttpAuthScheme = serde_json::from_value(
+        json!({"scheme":"oauth2","token_url":"https://issuer.example/token","client_id":"client","client_auth_method":"none","refresh_token":"example"}),
+    )?;
+    pasted.validate()?;
+    assert_eq!(serde_json::to_value(pasted)?["scheme"], "oauth2");
+    for name in [
+        "Host",
+        "Cookie",
+        "Origin",
+        "Content-Type",
+        "Authorization",
+        "X-Forwarded-Host",
+        "X-HTTP-Method-Override",
+    ] {
+        assert!(header(name).is_err())
+    }
+    for (value, name, expected) in [
+        (
+            json!({"scheme":"basic","username":"abc","password":"def"}),
+            "authorization",
+            "Basic YWJjOmRlZg==",
+        ),
+        (
+            json!({"scheme":"header_key","header_name":"x-api-key","prefix":"Key ","key":"sample"}),
+            "x-api-key",
+            "Key sample",
+        ),
+    ] {
+        let auth: HttpAuthScheme = serde_json::from_value(value)?;
+        auth.validate()?;
+        let mut req = reqwest::Request::new(
+            reqwest::Method::GET,
+            url::Url::parse("https://provider.example")?,
+        );
+        auth.attach(&mut req)?;
+        assert_eq!(req.headers()[name], expected);
+        assert!(req.headers()[name].is_sensitive());
+        assert!(auth.attach(&mut req).is_err());
+    }
+    let duplicate = COMMENT_DOC.replace("\"minLength\": 1,", "\"minLength\": 2, \"minLength\": 1,");
+    assert!(DeclarativeAdapter::parse(duplicate.as_bytes()).is_err());
+    assert!(
+        DeclarativeAdapter::parse(
+            COMMENT_DOC
+                .replace("100000000", "9007199254740993")
+                .as_bytes()
+        )
+        .is_err()
+    );
+    let a = DeclarativeAdapter::parse(include_bytes!(
+        "../../examples/connectors/stripe.refund.create.v1.json"
+    ))?;
+    let args = json!({"charge":"ch_demo","amount_cents":450,"currency":"usd"});
+    let target = a.invocation_target(&args)?;
+    let mut wide = target.clone();
+    wide["max_amount_cents"] = json!(460);
+    assert!(a.validate_approval_target(&target, &wide).is_err());
+    wide["max_amount_cents"] = json!(300);
+    a.validate_approval_target(&target, &wide)?;
+    assert!(a.evaluate_grant(&wide, &args).is_err());
+    let mut m: Value = serde_json::from_str(COMMENT_DOC)?;
+    m["target_matchers"][1]["op"] = json!("prefix");
+    m["grant_target_schema"]["properties"]["owner"] =
+        json!({"type":"array","items":{"type":"string"}});
+    m["target_matchers"][0]["op"] = json!("in_grant_array");
+    let adapter = DeclarativeAdapter::parse(&serde_json::to_vec(&m)?)?;
+    let args = json!({"owner":"acme","repo":"web-ui","issue":1,"body":"hello"});
+    let target = json!({"owner":["acme","internal"],"repo":"web-","issue":1});
+    adapter.evaluate_grant(&target, &args)?;
+    let mut wrong = args.clone();
+    wrong["owner"] = json!("other");
+    assert!(adapter.evaluate_grant(&target, &wrong).is_err());
+    Ok(())
+}

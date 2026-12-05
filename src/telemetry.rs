@@ -353,6 +353,8 @@ pub struct AuditFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enforcement_boundary: Option<String>,
