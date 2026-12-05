@@ -339,11 +339,12 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
                 assert_eq!(h["authorization"],format!("Basic {}",base64::engine::general_purpose::STANDARD.encode("client:client-secret")));
                 assert!(!body.contains_key("client_secret") && !body.contains_key("client_id"));
                 Json(if body["grant_type"]=="authorization_code"{
-                    assert_eq!(body["redirect_uri"],*registered.lock().await);
-                    assert_eq!(body["code"],"good");assert_eq!(*challenge.lock().await,B64.encode(Sha256::digest(body["code_verifier"].as_bytes())));
-                    json!({"token_type":"bearer","access_token":"initial","expires_in":1,"refresh_token":"rotate-once"})
+                    if body["code"]=="compat" { assert_eq!(body["redirect_uri"],*registered.lock().await); }
+                    else { assert!(!body.contains_key("redirect_uri")); }
+                    assert!(matches!(body["code"].as_str(),"good"|"compat"));assert_eq!(*challenge.lock().await,B64.encode(Sha256::digest(body["code_verifier"].as_bytes())));
+                    json!({"scope":"read","token_type":"bearer","access_token":"initial","expires_in":1,"refresh_token":"rotate-once"})
                 }else{
-                    assert_eq!(body["refresh_token"],"rotate-once");assert_eq!(n.fetch_add(1,Ordering::SeqCst),0);tokio::time::sleep(Duration::from_millis(25)).await;
+                    assert_eq!(body["scope"],"read");assert_eq!(body["refresh_token"],"rotate-once");assert_eq!(n.fetch_add(1,Ordering::SeqCst),0);tokio::time::sleep(Duration::from_millis(25)).await;
                     json!({"token_type":"bearer","access_token":"rotated","expires_in":3600,"refresh_token":"next"})
                 })
             }
@@ -364,7 +365,7 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
     let base = format!("http://{addr}");
     let client = reqwest::Client::new();
     *redirect.lock().await = format!("{base}/oauth/callback");
-    let setup = json!({"client_auth_method":"client_secret_basic","client_secret":"client-secret","client_id":"client","issuer":"https://as.example/tenant","resource":"https://api.github.com/api","provider":"github","handle":"alice","scopes":["read"]});
+    let setup = json!({"client_auth_method":"client_secret_basic","client_secret":"client-secret","client_id":"client","issuer":"https://as.example/tenant","resource":"https://api.github.com/api","provider":"github","handle":"alice","scopes":["read","profile"]});
     assert_eq!(
         client
             .post(format!("{base}/api/v1/oauth/start"))
@@ -413,7 +414,7 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
         let q: HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(q["code_challenge_method"], "S256");
         assert_eq!(q["resource"], "https://api.github.com/api");
-        assert_eq!(q["scope"], "read");
+        assert_eq!(q["scope"], "read profile");
         assert_eq!(q["redirect_uri"], format!("{base}/oauth/callback"));
         *challenge.lock().await = q["code_challenge"].clone();
         anyhow::Ok(q["state"].clone())
@@ -525,6 +526,30 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
     ] {
         assert!(!audit.contains(private));
     }
+    let mut compat = setup.clone();
+    compat["oauth20_token_redirect_uri"] = json!(true);
+    compat["handle"] = json!("compat-account");
+    let reply: Value = client
+        .post(format!("{base}/api/v1/oauth/start"))
+        .bearer_auth(&svc.owner_token)
+        .json(&compat)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let authorization = url::Url::parse(reply["authorization_url"].as_str().unwrap())?;
+    let params: HashMap<_, _> = authorization.query_pairs().into_owned().collect();
+    *challenge.lock().await = params["code_challenge"].clone();
+    let response = url::Url::parse_with_params(
+        &format!("{base}/oauth/callback"),
+        [
+            ("code", "compat"),
+            ("state", &params["state"]),
+            ("iss", "https://as.example/tenant"),
+        ],
+    )?;
+    assert_eq!(client.get(response).send().await?.status(), 200);
     let inject = || async {
         let mut req = e.client().get("https://api.github.com/api").build()?;
         svc.custody

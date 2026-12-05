@@ -26,6 +26,9 @@ pub struct Connect {
     pub issuer: String,
     pub resource: String,
     pub client_id: String,
+    /// Compatibility for issuers that require RFC 6749 section 4.1.3.
+    #[serde(default)]
+    pub oauth20_token_redirect_uri: bool,
     pub client_auth_method: ClientAuthMethod,
     pub client_secret: Option<Secret>,
     #[serde(default)]
@@ -129,7 +132,7 @@ impl Flow {
         e: &EgressClient,
         reply: Callback,
     ) -> Result<(String, Credential), &'static str> {
-        let p = self
+        let mut p = self
             .pending
             .lock()
             .unwrap()
@@ -148,20 +151,22 @@ impl Flow {
             .code
             .filter(|v| !v.is_empty())
             .ok_or("oauth_code_missing")?;
+        let mut params = BTreeMap::from([
+            ("grant_type", "authorization_code".into()),
+            ("code", code),
+            ("code_verifier", p.verifier.to_string()),
+        ]);
+        if p.setup.oauth20_token_redirect_uri {
+            params.insert("redirect_uri", self.callback.clone());
+        }
         let t = p
             .client
-            .exchange(
-                e,
-                BTreeMap::from([
-                    ("grant_type", "authorization_code".into()),
-                    ("code", code),
-                    ("redirect_uri", self.callback.clone()),
-                    ("code_verifier", p.verifier.to_string()),
-                ]),
-            )
+            .exchange(e, params)
             .await
             .map_err(|_| "oauth_exchange_failed")?;
         let expiry = t.expiry().map_err(|_| "oauth_token_invalid")?;
+        p.client.scopes = crate::http_auth::granted_scopes(&p.client.scopes, t.scope.as_deref())
+            .map_err(|_| "oauth_scope_rejected")?;
         let auth = HttpAuthScheme::OAuth2 {
             client: p.client,
             access_token: Some(t.access_token),

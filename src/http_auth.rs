@@ -121,6 +121,29 @@ fn safe_secret(value: &str) -> bool {
     !value.is_empty() && value.len() <= 16384 && value.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
+// RFC 6749 section 3.3: scope tokens are case sensitive and separated by ASCII spaces.
+fn valid_scope_token(value: &str) -> bool {
+    safe_secret(value) && !value.bytes().any(|b| matches!(b, b'"' | b'\\'))
+}
+
+pub(crate) fn granted_scopes(requested: &[String], response: Option<&str>) -> Result<Vec<String>> {
+    let Some(scope) = response else {
+        return Ok(requested.to_vec());
+    };
+    let mut granted = Vec::new();
+    for token in scope.split(' ') {
+        ensure!(valid_scope_token(token), "invalid OAuth scope response");
+        ensure!(
+            requested.is_empty() || requested.iter().any(|s| s == token),
+            "OAuth scope exceeds request"
+        );
+        if !granted.iter().any(|s| s == token) {
+            granted.push(token.to_owned());
+        }
+    }
+    Ok(granted)
+}
+
 impl OAuthClient {
     pub fn validate(&self) -> Result<()> {
         https_url(&self.token_url)?;
@@ -137,7 +160,7 @@ impl OAuthClient {
             https_url(resource)?;
         }
         ensure!(
-            self.scopes.iter().all(|s| safe_secret(s)),
+            self.scopes.iter().all(|s| valid_scope_token(s)),
             "invalid OAuth scopes"
         );
         Ok(())
@@ -212,6 +235,7 @@ impl OAuthClient {
 pub struct TokenReply {
     pub access_token: Secret,
     pub refresh_token: Option<Secret>,
+    pub(crate) scope: Option<String>,
     token_type: String,
     expires_in: i64,
 }
@@ -285,16 +309,17 @@ impl HttpAuthScheme {
         else {
             bail!("not an OAuth credential")
         };
-        let r = client
-            .exchange(
-                egress,
-                BTreeMap::from([
-                    ("grant_type", "refresh_token".into()),
-                    ("refresh_token", refresh_token.to_string()),
-                ]),
-            )
-            .await?;
+        let mut params = BTreeMap::from([
+            ("grant_type", "refresh_token".into()),
+            ("refresh_token", refresh_token.to_string()),
+        ]);
+        if !client.scopes.is_empty() {
+            params.insert("scope", client.scopes.join(" "));
+        }
+        let r = client.exchange(egress, params).await?;
+        let scopes = granted_scopes(&client.scopes, r.scope.as_deref())?;
         *access_token_expires_at = Some(r.expiry()?);
+        client.scopes = scopes;
         *access_token = Some(r.access_token);
         if let Some(t) = r.refresh_token {
             *refresh_token = t;
@@ -338,5 +363,26 @@ impl HttpAuthScheme {
         value.set_sensitive(true);
         req.headers_mut().insert(name, value);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+    #[test]
+    fn preserves_omitted_scopes_and_rejects_widening() {
+        let request = vec!["read".to_owned(), "profile".to_owned()];
+        assert_eq!(granted_scopes(&request, None).unwrap(), request);
+        assert_eq!(granted_scopes(&request, Some("read")).unwrap(), ["read"]);
+        assert_eq!(granted_scopes(&[], Some("profile")).unwrap(), ["profile"]);
+        for response in [
+            "read write",
+            "Read",
+            "read  profile",
+            "read\tprofile",
+            "read\"",
+        ] {
+            assert!(granted_scopes(&request, Some(response)).is_err());
+        }
     }
 }
