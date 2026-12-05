@@ -1,5 +1,7 @@
 # Signet v3 Refactor Proposal: A2A 1.0 Deterministic Wallet Agent
 
+**Current transport scope.** Agents invoke the wallet over A2A. Remote MCP is an implemented provider transport. The separate local MCP client bridge is an experimental prototype with further development deferred. [ADR-0011](decisions/0011-a2a-wallet-ingress-and-provider-transports.md)
+
 > **Status:** Accepted direction for `v3-a2a` branch implementation (supersedes ADR-0006 and refines ADR-0005, `AGENTS.md`, `README.md`, and `delegated-use.md`)  
 > **Date:** December 2026  
 > **Scope:** Protocol, lifecycle, and `signet-core` refactor toward a strict A2A 1.0 deterministic Wallet Agent—preserving Layer-1 custody and the universal `CapabilityAdapter` execution engine, collapsing protocol/state-machine sprawl, and requiring **zero changes to KennelAMS** and **zero Signet-specific code in AGS**.

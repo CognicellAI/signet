@@ -30,4 +30,4 @@ Full architectural analysis and tradeoffs are recorded in [the Signet v3 Proposa
 
 - `signet-core` shrinks from ~6,427 LOC to ~4,500 LOC while staying a single `<10 MB` Rust binary with SQLite and local `age` custody.
 - KennelAMS requires **zero changes** (app-orchestrated outbound); AGS requires only generic `purpose: "request-integrity"` signing and policy-scoped recipient authorization.
-- Local MCP tooling is deferred cleanly to a future Layer-3 adapter or external `signet-mcp-bridge` CLI.
+- The external stdio bridge is an experimental prototype. Its support status and evidence are recorded separately. [ADR-0011](0011-a2a-wallet-ingress-and-provider-transports.md)

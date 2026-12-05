@@ -1,5 +1,17 @@
 # Signet Acceptance Evidence
 
+## Declarative connectors on main
+
+**Accepted · 5 December 2026.** The GitHub run verified a bounded REST read and comment write using bearer custody. The Linear run verified an OAuth-backed MCP create and read. Both used signed A2A calls from Bob’s real KennelAMS staging agent. [GitHub acceptance record](../../examples/connectors/README.md#acceptance-evidence) · [Linear connectors merged to main](https://github.com/CognicellAI/signet/pull/3)
+
+| Linear checkpoint | Verification |
+|---|---|
+| Create | With an existing pairing and a one-use grant, Bob created one issue. Signet returned the provider’s native ID, title, and URL. |
+| Read and approval | Bob signed a new read using that returned ID. The wallet paused for Alice for 50.5 seconds and completed the read 1.3 seconds after her approval. Both wallet task receipts contain identical ID, title, and URL. |
+| Return to FinBrief | The app resumed the original agent task in its original context. Its completed job stored the exact text of the agent’s final artifact. The agent’s prose incorrectly said approval was unnecessary. The wallet recorded the approval before execution. |
+
+The staging test reused Alice’s existing OAuth connection. The regression suite verifies the same field contract against a controlled MCP fixture, including rejection of a missing required field. At acceptance, all 24 Rust tests passed with all features and all-target Clippy passed with warnings denied. The local caller bridge has independent prototype evidence. [Connector tests](../../tests/support/connectors.rs) · [Experimental bridge](../experimental/local-mcp-bridge.md)
+
 ## 1. Signet v3 · A2A 1.0 Deterministic Wallet Agent (`v3-a2a` · 4 December 2026)
 
 Verifies [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) and [`docs/v3-a2a-wallet-agent-proposal.md`](../v3-a2a-wallet-agent-proposal.md) on `signet` branch **`v3-a2a`** (`56b4917`) and `AgentGovernanceSystem` branch **`feat/request-integrity-proof`** (`d5c52ee`), with **zero changes to KennelAMS**. [A2A Wire Contract](../contracts/a2a-v1.md) · [Runbook](mvp.md)

@@ -1,9 +1,9 @@
 # Signet MVP & Milestone 1 interoperability profile (v2 · Superseded)
 
 > **Superseded on `v3-a2a` by [`docs/contracts/a2a-v1.md`](a2a-v1.md) ([ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md)).**  
-> *This document is retained for reference against the v2 MCP / ADR-0005 / ADR-0006 implementation on `main`.*
+> *This document is retained for reference against the v2 MCP / ADR-0005 / ADR-0006 implementation preceding v3.*
 
-This is the v1 wire and headless API profile implemented by `signet-core` on `main` ([ADR-0005](../decisions/0005-api-driven-headless-architecture.md)).
+This is the v1 wire and headless API profile implemented by the historical v2 wallet ([ADR-0005](../decisions/0005-api-driven-headless-architecture.md)).
 
 ## Headless Owner Control API (`127.0.0.1:8091/api/v1`)
 

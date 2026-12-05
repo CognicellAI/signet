@@ -11,7 +11,7 @@ Full standards research and slicing design live in [Pluggable PEP/PDP Policy Eng
 ## Proposed Decision
 
 1. **Separate stateful enforcement (PEP) from rule evaluation (`PolicyDecisionPoint` PDP):**
-   - Keep `WalletService` + `SqlitePolicyStore` as the stateful **PEP** owning `did:webvh` proof verification, `jti` anti-replay, `(iss, request_id)` business idempotency, `manifest_sha256` verification, atomic `BEGIN IMMEDIATE` quota/budget reservation and `4xx` rollback, denial cooldowns, and `TASK_STATE_AUTH_REQUIRED` human approval.
+   - Keep `WalletService` + `SqlitePolicyStore` as the stateful **PEP** owning `did:webvh` proof verification, `jti` anti-replay, `(iss, request_id)` business idempotency, `manifest_sha256` verification, atomic `BEGIN IMMEDIATE` quota/budget reservation and reservation release on proven pre-dispatch failures, denial cooldowns, and `TASK_STATE_AUTH_REQUIRED` human approval.
    - Extract a pluggable **`PolicyDecisionPoint` (`PDP`)** trait returning a three-valued verdict (`Allow | StepUp | Deny`) plus typed narrowing `PolicyObligations` (`max_ttl_secs`, `max_budget_amount`, `max_limit_calls`, `max_approval_ttl_secs`) and provenance (`pdp_engine`, `policy_id`, `policy_revision`, `decision_id`, `reason_code`).
 2. **Enforce narrow-only composition and deny-biased fail-closed semantics:**
    - Compose `EffectiveDecision = OwnerGrantCheck ⊓ PdpOverlayCheck` (`Deny < StepUp < Allow`, `min(...)` over bounds): a PDP can never widen a grant, bypass `Grant.step_up == true`, or authorize an action without an active owner grant.
