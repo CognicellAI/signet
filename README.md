@@ -32,5 +32,6 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
 
 ## Roadmap (Proposed)
 
+- **Try an imported read operation:** [Read one private GitHub issue’s state](examples/github-issue-state/README.md) uses an OpenAPI-derived GET, an origin-bound bearer token and an exact one-use grant.
 - **Declarative 3rd-party capability proxying ([ADR-0009](docs/decisions/0009-declarative-capability-manifests.md) · [Proposal](docs/proposals/declarative-third-party-capability-proxying.md)):** Generic `HttpAuth` (`bearer`, `header_key`, `basic`, `oauth2`) + hash-pinned `CapabilityManifest`s compiled offline from OpenAPI 3.x and upstream MCP `tools/list` snapshots (`signet-import`), retiring compiled vendor adapters while keeping protocol crypto primitives in Rust.
 - **Pluggable PEP/PDP authorization boundary ([ADR-0010](docs/decisions/0010-pluggable-pep-pdp-boundary.md) · [Proposal](docs/proposals/pluggable-pep-pdp-policy-engine.md)):** `PolicyDecisionPoint` trait separating stateful SQLite enforcement (PEP) from narrow-only rule overlays (`LocalGrantPdp`, built-in OpenID AuthZEN 1.0, and feature-gated embedded Rego/Cedar).

@@ -41,6 +41,15 @@ fn pass() -> SecretString {
 }
 
 async fn init_wallet_dir(dir: &Path, address: &str, p256: bool) -> Result<LocalIdentity> {
+    init_wallet_dir_with_pass(dir, address, p256, &pass()).await
+}
+
+async fn init_wallet_dir_with_pass(
+    dir: &Path,
+    address: &str,
+    p256: bool,
+    phrase: &SecretString,
+) -> Result<LocalIdentity> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -55,7 +64,7 @@ async fn init_wallet_dir(dir: &Path, address: &str, p256: bool) -> Result<LocalI
         identity: Some(id.clone()),
         ..Default::default()
     }
-    .save(&dir.join("wallet.age"), &pass(), true)?;
+    .save(&dir.join("wallet.age"), phrase, true)?;
     transfer::private_write(&dir.join("did.jsonl"), id.history.as_bytes(), false)?;
     Ok(id)
 }
@@ -2317,3 +2326,6 @@ fn sigv4_presign_url_includes_expected_query_params() -> Result<()> {
     assert!(STATE_REJECTED.starts_with("TASK_STATE_"));
     Ok(())
 }
+
+#[path = "support/imported_read.rs"]
+mod imported_read;

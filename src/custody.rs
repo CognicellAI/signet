@@ -175,6 +175,13 @@ impl CustodyBackend for LocalCustody {
             "credential provider mismatch"
         );
         let secret: &str = match cred {
+            Credential::HttpBearer { origin, token } => {
+                ensure!(
+                    request.url().origin().ascii_serialization() == *origin,
+                    "credential destination mismatch"
+                );
+                token.as_str()
+            }
             Credential::Stripe { api_key } => api_key.as_str(),
             Credential::Github { token } => token.as_str(),
             Credential::S3 { .. } => anyhow::bail!("S3 credentials do not use bearer injection"),

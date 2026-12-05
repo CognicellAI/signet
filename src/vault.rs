@@ -8,6 +8,10 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 #[derive(Serialize, Deserialize, Clone, Zeroize, ZeroizeOnDrop)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Credential {
+    HttpBearer {
+        origin: String,
+        token: Zeroizing<String>,
+    },
     Stripe {
         api_key: Zeroizing<String>,
     },
@@ -30,8 +34,9 @@ pub struct AccountSummary {
 }
 
 impl Credential {
-    pub fn provider_kind(&self) -> &'static str {
+    pub fn provider_kind(&self) -> &str {
         match self {
+            Self::HttpBearer { origin, .. } => origin,
             Self::Stripe { .. } => "stripe",
             Self::Github { .. } => "github",
             Self::S3 { .. } => "s3",
@@ -40,6 +45,16 @@ impl Credential {
 
     pub fn validate(&self) -> Result<()> {
         match self {
+            Self::HttpBearer { origin, token } => {
+                validate_bearer_origin(origin)?;
+                ensure!(
+                    !token.is_empty()
+                        && token.len() <= 4096
+                        && token.bytes().all(|b| (0x21..=0x7e).contains(&b)),
+                    "invalid bearer token"
+                );
+                Ok(())
+            }
             Self::Stripe { api_key } => {
                 ensure!(
                     !api_key.is_empty()
@@ -88,6 +103,16 @@ impl Credential {
             }
         }
     }
+}
+
+/// A credential authority is a canonical HTTPS origin without a path or user info.
+pub fn validate_bearer_origin(origin: &str) -> Result<()> {
+    let url = Url::parse(origin)?;
+    ensure!(
+        url.scheme() == "https" && url.origin().ascii_serialization() == origin,
+        "canonical HTTPS origin required"
+    );
+    Ok(())
 }
 
 pub fn validate_s3_endpoint(raw: &str) -> Result<()> {

@@ -1,0 +1,6 @@
+{
+  "operation": "github.issue.state.v1",
+  "description": "Read the open or closed state of one GitHub issue",
+  "exact_target": ["owner", "repo", "issue_number"],
+  "output": {"field": "state", "allowed": ["open", "closed"]}
+}

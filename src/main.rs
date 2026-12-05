@@ -50,6 +50,8 @@ enum Command {
         #[arg(long)]
         p256: bool,
     },
+    /// Install an immutable, origin-bound read operation in a stopped wallet.
+    InstallManifest { input: PathBuf },
     /// Run the headless wallet (loopback Owner Control API + public A2A 1.0 Agent Surface).
     Serve {
         #[arg(long, default_value = "127.0.0.1:8091")]
@@ -242,6 +244,26 @@ async fn main() -> Result<()> {
             .save(&c.dir.join("wallet.age"), &pass, true)?;
             private_write(&c.dir.join("did.jsonl"), history.as_bytes(), false)?;
             println!("{did}");
+        }
+        Command::InstallManifest { input } => {
+            ensure_owner_only_dir(&c.dir)?;
+            let _lock = transfer::lock(&c.dir)?;
+            transfer::active(&c.dir)?;
+            let wallet = Vault::open(&c.dir.join("wallet.age"), &pass)?;
+            let key = wallet.identity.context("missing wallet identity")?;
+            let mut bytes = Vec::new();
+            fs::File::open(input)?
+                .take(16_385)
+                .read_to_end(&mut bytes)?;
+            let manifest = signet_core::providers::declarative::ReadManifest::parse(&bytes)?;
+            let store = SqlitePolicyStore::open(
+                &c.dir.join("policy.sqlite"),
+                key.did.clone(),
+                key.scid()?,
+                None,
+            )
+            .await?;
+            println!("{}", store.install_read_manifest(&manifest).await?);
         }
         Command::Serve {
             owner: addr,

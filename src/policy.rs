@@ -466,6 +466,53 @@ impl SqlitePolicyStore {
         Ok(Some(Box::new(Self::row_to_grant(&row)?)))
     }
 
+    /// Operation names are immutable: a changed manifest needs a new operation and grant.
+    pub async fn install_read_manifest(
+        &self,
+        manifest: &crate::providers::declarative::ReadManifest,
+    ) -> Result<String> {
+        use crate::providers::CapabilityAdapter;
+        ensure!(
+            !CapabilityRegistry::default_registry().is_valid_operation(manifest.operation()),
+            "operation reserved by built-in adapter"
+        );
+        let digest = manifest.digest()?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("INSERT INTO read_manifests(operation, sha256, document) VALUES (?, ?, ?) ON CONFLICT(operation) DO NOTHING")
+            .bind(manifest.operation()).bind(&digest).bind(serde_json::to_string(manifest)?)
+            .execute(&mut *tx).await?;
+        let installed: String =
+            sqlx::query_scalar("SELECT sha256 FROM read_manifests WHERE operation=?")
+                .bind(manifest.operation())
+                .fetch_one(&mut *tx)
+                .await?;
+        ensure!(
+            installed == digest,
+            "operation already pinned to a different manifest"
+        );
+        tx.commit().await?;
+        Ok(digest)
+    }
+
+    pub async fn capability_registry(&self) -> Result<CapabilityRegistry> {
+        use crate::providers::{CapabilityAdapter, declarative::ReadManifest};
+        let mut registry = CapabilityRegistry::default_registry();
+        for (op, digest, document) in sqlx::query_as::<_, (String, String, String)>(
+            "SELECT operation, sha256, document FROM read_manifests",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        {
+            let manifest = ReadManifest::parse(document.as_bytes())?;
+            ensure!(
+                manifest.operation() == op && manifest.digest()? == digest,
+                "manifest drift"
+            );
+            registry.register_read_manifest(manifest)?;
+        }
+        Ok(registry)
+    }
+
     pub async fn open(
         path: &Path,
         wallet_did: String,

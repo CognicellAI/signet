@@ -5,6 +5,7 @@
 //! `CapabilityRegistry::default_registry()`—without modifying `CustodyBackend`, `PolicyStore`,
 //! A2A transport, or Owner Control API handlers.
 
+pub mod declarative;
 pub mod github;
 pub mod s3;
 pub mod stripe;
@@ -153,10 +154,10 @@ impl EgressClient {
 
 #[async_trait]
 pub trait CapabilityAdapter: Send + Sync {
-    fn operation(&self) -> &'static str;
-    fn provider_kind(&self) -> &'static str;
+    fn operation(&self) -> &str;
+    fn provider_kind(&self) -> &str;
     fn meta(&self) -> AdapterMeta;
-    fn description(&self) -> &'static str;
+    fn description(&self) -> &str;
     fn input_schema(&self) -> Value;
     fn grant_target_schema(&self) -> Value;
     fn output_schema(&self) -> Value;
@@ -212,6 +213,13 @@ impl CapabilityRegistry {
         Self {
             adapters: Arc::new(map),
         }
+    }
+
+    pub fn register_read_manifest(&mut self, manifest: declarative::ReadManifest) -> Result<()> {
+        let name = manifest.operation().to_owned();
+        ensure!(!self.is_valid_operation(&name), "duplicate operation");
+        Arc::make_mut(&mut self.adapters).insert(name, Arc::new(manifest));
+        Ok(())
     }
 
     pub fn get(&self, operation: &str) -> Result<&Arc<dyn CapabilityAdapter>> {

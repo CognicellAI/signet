@@ -1,0 +1,20 @@
+{
+  "description": "Read the open or closed state of one GitHub issue",
+  "method": "GET",
+  "operation": "github.issue.state.v1",
+  "origin": "https://api.github.com",
+  "output": {
+    "allowed": [
+      "open",
+      "closed"
+    ],
+    "field": "state"
+  },
+  "parameters": {
+    "issue_number": "integer",
+    "owner": "string",
+    "repo": "string"
+  },
+  "path": "/repos/{owner}/{repo}/issues/{issue_number}",
+  "version": 1
+}

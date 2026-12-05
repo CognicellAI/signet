@@ -2133,11 +2133,12 @@ pub async fn open_with_config(
         Arc::new(LocalCustody::new(dir.join("wallet.age"), pass, vault));
     let telemetry = TelemetrySink::start_with_custody(otel_cfg, did, scid, Some(custody.clone()))?;
 
+    let registry = sqlite.capability_registry().await?;
     let (notifier, events) = BroadcastWebhookNotifier::new(config.approval_webhook)?;
     Ok(Arc::new(WalletService {
         store: Arc::new(sqlite),
         custody,
-        registry: CapabilityRegistry::default_registry(),
+        registry,
         egress: config.egress,
         public_history: std::sync::RwLock::new(public_history),
         history_dir: config.history_dir,
