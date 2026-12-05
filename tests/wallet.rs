@@ -2317,3 +2317,6 @@ fn sigv4_presign_url_includes_expected_query_params() -> Result<()> {
     assert!(STATE_REJECTED.starts_with("TASK_STATE_"));
     Ok(())
 }
+
+#[path = "support/connectors.rs"]
+mod connectors;

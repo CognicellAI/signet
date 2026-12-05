@@ -1,0 +1,762 @@
+mod document;
+mod mcp;
+mod schema;
+use super::{
+    AdapterMeta, BeforeDispatch, CapabilityAdapter, DispatchResult, EgressClient,
+    EnforcementBoundary, PolicyDecision, ProviderStatus, bounded_json,
+};
+use crate::{custody::CustodyBackend, http_auth, identity};
+use anyhow::{Context, Result, bail, ensure};
+use async_trait::async_trait;
+use schema::{Schema, slug};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use url::Url;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u32,
+    operation: String,
+    provider: String,
+    transport: String,
+    auth_scheme: String,
+    origin: String,
+    method: String,
+    path_template: String,
+    redirects: bool,
+    supports_idempotency_key: bool,
+    idempotency_header: Option<String>,
+    budget_field: Option<String>,
+    param_bindings: BTreeMap<String, Binding>,
+    input_schema: Value,
+    grant_target_schema: Value,
+    target_matchers: Vec<Matcher>,
+    step_up_rules: Vec<Matcher>,
+    target_ref_template: String,
+    output_schema: Value,
+    output_projection: BTreeMap<String, String>,
+    preflight: Option<Preflight>,
+    success_status: Option<u16>,
+    tool: Option<String>,
+    protocol_version: Option<String>,
+    upstream_output_schema: Option<Value>,
+    #[serde(default)]
+    parse_text_json: bool,
+    #[serde(default)]
+    initialize_session: bool,
+    #[serde(default)]
+    discard_unlisted_upstream_fields: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    #[serde(rename = "in")]
+    location: String,
+    pointer: Option<String>,
+    name: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Matcher {
+    arg: String,
+    target: String,
+    op: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preflight {
+    method: String,
+    path: String,
+    assertions: Vec<Assertion>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assertion {
+    pointer: String,
+    op: String,
+    arg: Option<String>,
+    target: Option<String>,
+    add_arg: Option<String>,
+}
+
+pub struct DeclarativeAdapter {
+    m: Manifest,
+    input: Schema,
+    target: Schema,
+    output: Schema,
+    upstream: Option<Schema>,
+    digest: String,
+}
+fn scalar(value: &Value) -> Result<String> {
+    match value {
+        Value::String(s) => Ok(s.clone()),
+        Value::Bool(_) | Value::Number(_) => Ok(value.to_string()),
+        _ => bail!("expected scalar"),
+    }
+}
+fn template(pattern: &str, mut value: impl FnMut(&str) -> Result<String>) -> Result<String> {
+    let mut result = String::new();
+    let mut rest = pattern;
+    while let Some((literal, after)) = rest.split_once('{') {
+        ensure!(!literal.contains('}'), "invalid template");
+        result.push_str(literal);
+        let (key, tail) = after.split_once('}').context("unclosed template")?;
+        ensure!(slug(key), "invalid binding");
+        result.push_str(&value(key)?);
+        rest = tail;
+    }
+    ensure!(!rest.contains('}'), "invalid template");
+    result.push_str(rest);
+    Ok(result)
+}
+fn path(pattern: &str, mut arg: impl FnMut(&str) -> Result<String>) -> Result<String> {
+    let p = template(pattern, |key| {
+        let s = arg(key)?;
+        ensure!(slug(&s), "invalid path argument");
+        Ok(s)
+    })?;
+    ensure!(
+        p == "/" || p.strip_prefix('/').is_some_and(|p| p.split('/').all(slug)),
+        "invalid API path"
+    );
+    Ok(p)
+}
+fn parse_schema(v: &Value) -> Result<Schema> {
+    let s: Schema = serde_json::from_value(v.clone())?;
+    s.check()?;
+    ensure!(s.kind == "object", "root schema must be object");
+    Ok(s)
+}
+fn ptr(raw: &str) -> Result<Vec<&str>> {
+    let keys = raw
+        .strip_prefix('/')
+        .context("expected JSON pointer")?
+        .split('/')
+        .collect::<Vec<_>>();
+    ensure!(keys.iter().all(|k| slug(k)), "unsupported JSON pointer");
+    Ok(keys)
+}
+fn set_pointer(root: &mut Map<String, Value>, pointer: &str, v: Value) -> Result<()> {
+    let keys = ptr(pointer)?;
+    let mut obj = root;
+    for k in &keys[..keys.len() - 1] {
+        obj = obj
+            .entry(k.to_string())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .context("overlapping bindings")?;
+    }
+    ensure!(
+        obj.insert(keys.last().unwrap().to_string(), v).is_none(),
+        "duplicate binding"
+    );
+    Ok(())
+}
+impl DeclarativeAdapter {
+    pub fn parse(raw: &[u8]) -> Result<Self> {
+        ensure!(raw.len() <= 128 * 1024, "manifest too large");
+        let document::Document(doc) = serde_json::from_slice(raw)?;
+        let digest = identity::sha256_hex(&serde_json_canonicalizer::to_vec(&doc)?);
+        let m: Manifest = serde_json::from_value(doc)?;
+        ensure!(
+            m.version == 1
+                && slug(&m.operation)
+                && !m.operation.starts_with("signet.")
+                && slug(&m.provider)
+                && !m.redirects,
+            "invalid manifest"
+        );
+        http_auth::origin(&m.origin)?;
+        ensure!(
+            matches!(
+                m.auth_scheme.as_str(),
+                "bearer" | "basic" | "header_key" | "oauth2"
+            ),
+            "invalid auth scheme"
+        );
+        let input = parse_schema(&m.input_schema)?;
+        let target = parse_schema(&m.grant_target_schema)?;
+        let output = parse_schema(&m.output_schema)?;
+        let upstream = m
+            .upstream_output_schema
+            .as_ref()
+            .map(parse_schema)
+            .transpose()?;
+        let is_mcp = m.transport == "mcp_http";
+        ensure!(is_mcp || m.transport == "http", "invalid transport");
+        ensure!(
+            matches!(
+                m.method.as_str(),
+                "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+            ),
+            "invalid HTTP method"
+        );
+        ensure!(
+            m.success_status.is_none_or(|s| (200..300).contains(&s)),
+            "invalid success status"
+        );
+        ensure!(
+            m.supports_idempotency_key == m.idempotency_header.is_some(),
+            "idempotency header required"
+        );
+        if let Some(h) = &m.idempotency_header {
+            http_auth::header(h)?;
+        }
+        let mut bound = BTreeSet::new();
+        path(&m.path_template, |k| {
+            bound.insert(k.to_string());
+            Ok("value".into())
+        })?;
+        if is_mcp {
+            ensure!(
+                m.method == "POST"
+                    && bound.is_empty()
+                    && m.param_bindings.is_empty()
+                    && m.tool.as_deref().is_some_and(slug)
+                    && matches!(
+                        m.protocol_version.as_deref(),
+                        Some("2025-11-25" | "2026-07-28")
+                    )
+                    && (!m.initialize_session
+                        || m.protocol_version.as_deref() == Some("2025-11-25"))
+                    && upstream.is_some()
+                    && m.preflight.is_none(),
+                "invalid pinned MCP tool"
+            );
+        } else {
+            ensure!(
+                m.tool.is_none()
+                    && upstream.is_none()
+                    && m.protocol_version.is_none()
+                    && !m.parse_text_json
+                    && !m.initialize_session
+                    && !m.discard_unlisted_upstream_fields,
+                "unexpected MCP fields"
+            );
+            ensure!(
+                m.param_bindings.len() == input.properties.len(),
+                "unbound input"
+            );
+            let mut destinations = BTreeSet::new();
+            let mut body = Map::new();
+            let mut seen_form = false;
+            for (k, b) in &m.param_bindings {
+                ensure!(
+                    input.properties.contains_key(k) && (b.location == "path") == bound.contains(k),
+                    "binding mismatch"
+                );
+                let name = b.name.as_deref().unwrap_or(k);
+                ensure!(
+                    destinations.insert((
+                        b.location.clone(),
+                        if b.location == "json_body" {
+                            b.pointer.clone().context("JSON pointer required")?
+                        } else {
+                            name.to_ascii_lowercase()
+                        }
+                    )),
+                    "duplicate binding"
+                );
+                match b.location.as_str() {
+                    "path" => ensure!(input.required.contains(k), "path argument must be required"),
+                    "preflight" => ensure!(
+                        m.preflight.as_ref().is_some_and(|p| p
+                            .assertions
+                            .iter()
+                            .any(|a| a.arg.as_ref() == Some(k))),
+                        "unchecked preflight-only input"
+                    ),
+                    "query" => ensure!(slug(name), "invalid query binding"),
+                    "header" => {
+                        let h = http_auth::header(name)?;
+                        ensure!(
+                            matches!(
+                                h.as_str(),
+                                "if-match"
+                                    | "if-none-match"
+                                    | "accept-language"
+                                    | "if-modified-since"
+                                    | "if-unmodified-since"
+                            ),
+                            "unsupported argument header"
+                        );
+                        ensure!(
+                            m.idempotency_header
+                                .as_ref()
+                                .is_none_or(|x| !x.eq_ignore_ascii_case(h.as_str())),
+                            "idempotency header collision"
+                        );
+                    }
+                    "json_body" => {
+                        set_pointer(&mut body, b.pointer.as_deref().unwrap(), Value::Null)?
+                    }
+                    "form" => {
+                        ensure!(slug(name), "invalid form binding");
+                        seen_form = true
+                    }
+                    _ => bail!("unknown binding location"),
+                }
+            }
+            ensure!(
+                bound.iter().all(|k| m.param_bindings.contains_key(k))
+                    && (body.is_empty() || !seen_form)
+                    && (m.method != "GET" || (body.is_empty() && !seen_form)),
+                "invalid request bindings"
+            );
+        }
+        for r in m.target_matchers.iter().chain(&m.step_up_rules) {
+            let arg = input
+                .properties
+                .get(&r.arg)
+                .context("unknown policy input")?;
+            let bound = target
+                .properties
+                .get(&r.target)
+                .context("unknown policy target")?;
+            let valid = match r.op.as_str() {
+                "exact" => arg.kind == bound.kind,
+                "lte" | "step_up_above" => arg.kind == "integer" && bound.kind == "integer",
+                "prefix" => arg.kind == "string" && bound.kind == "string",
+                "in_grant_array" => {
+                    bound.kind == "array"
+                        && bound.items.as_ref().is_some_and(|s| s.kind == arg.kind)
+                }
+                _ => false,
+            };
+            ensure!(valid, "invalid policy matcher types");
+        }
+        ensure!(
+            m.target_matchers.iter().all(|r| matches!(
+                r.op.as_str(),
+                "exact" | "prefix" | "in_grant_array" | "lte" | "step_up_above"
+            )) && m.step_up_rules.iter().all(|r| r.op == "step_up_above"),
+            "unknown policy matcher"
+        );
+        ensure!(
+            target.properties.keys().all(|k| m
+                .target_matchers
+                .iter()
+                .chain(&m.step_up_rules)
+                .any(|r| r.target == *k)),
+            "unmatched grant bound"
+        );
+        if let Some(k) = &m.budget_field {
+            ensure!(
+                input.required.contains(k) && input.properties[k].kind == "integer",
+                "invalid budget field"
+            );
+        }
+        template(&m.target_ref_template, |k| {
+            ensure!(target.properties.contains_key(k), "unknown audit field");
+            Ok("x".into())
+        })?;
+        ensure!(
+            m.target_ref_template.len() <= 256
+                && !m.target_ref_template.chars().any(char::is_control),
+            "invalid target reference"
+        );
+        ensure!(
+            !m.output_projection.is_empty()
+                && m.output_projection.keys().eq(output.properties.keys()),
+            "projection does not cover output schema"
+        );
+        for p in m.output_projection.values() {
+            ptr(p)?;
+        }
+        if let Some(f) = &m.preflight {
+            ensure!(
+                f.method == "GET" && !f.assertions.is_empty(),
+                "invalid read-only preflight"
+            );
+            path(&f.path, |k| {
+                ensure!(
+                    input.properties.contains_key(k),
+                    "unknown preflight binding"
+                );
+                Ok("x".into())
+            })?;
+            for a in &f.assertions {
+                ptr(&a.pointer)?;
+                ensure!(
+                    matches!(a.op.as_str(), "exact" | "lte" | "gte")
+                        && a.arg.is_some() != a.target.is_some()
+                        && a.arg
+                            .as_ref()
+                            .is_none_or(|k| input.properties.contains_key(k))
+                        && a.target
+                            .as_ref()
+                            .is_none_or(|k| target.properties.contains_key(k))
+                        && a.add_arg
+                            .as_ref()
+                            .is_none_or(|k| input.properties.contains_key(k)),
+                    "invalid preflight assertion"
+                );
+            }
+        }
+        Ok(Self {
+            m,
+            input,
+            target,
+            output,
+            upstream,
+            digest,
+        })
+    }
+    pub fn version(&self) -> u32 {
+        self.m.version
+    }
+    fn url(&self, pattern: &str, args: &Value) -> Result<Url> {
+        let p = path(pattern, |k| {
+            scalar(args.get(k).context("missing path argument")?)
+        })?;
+        Ok(http_auth::origin(&self.m.origin)?.join(&p)?)
+    }
+    fn project(&self, raw: &Value) -> Result<Value> {
+        let mut out = Map::new();
+        for (k, p) in &self.m.output_projection {
+            if let Some(v) = raw.pointer(p) {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        let projected = Value::Object(out);
+        self.output.validate(&projected)?;
+        Ok(projected)
+    }
+    async fn authenticated_request(
+        &self,
+        req: reqwest::RequestBuilder,
+        c: &dyn CustodyBackend,
+        e: &EgressClient,
+        h: &str,
+    ) -> Result<reqwest::Request> {
+        let mut req = req.header("User-Agent", "signet-core").build()?;
+        c.inject_http_auth(h, &self.m.provider, &self.m.auth_scheme, &mut req, e)
+            .await?;
+        Ok(req)
+    }
+    async fn fetch(e: &EgressClient, req: reqwest::Request) -> Result<(u16, Value)> {
+        let resp = e.send(req).await?;
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            return Err(ProviderStatus(status).into());
+        };
+        Ok((status, bounded_json(resp).await?))
+    }
+    async fn prepare(
+        &self,
+        c: &dyn CustodyBackend,
+        e: &EgressClient,
+        h: &str,
+        idem: Option<&str>,
+        target: &Value,
+        args: &Value,
+    ) -> Result<(reqwest::Request, String)> {
+        self.evaluate_grant(target, args)?;
+        if let Some(f) = &self.m.preflight {
+            let lookup = self
+                .authenticated_request(e.client().get(self.url(&f.path, args)?), c, e, h)
+                .await?;
+            let (_, doc) = Self::fetch(e, lookup).await?;
+            for a in &f.assertions {
+                let observed = doc.pointer(&a.pointer).context("missing preflight field")?;
+                let limit = a
+                    .arg
+                    .as_ref()
+                    .and_then(|k| args.get(k))
+                    .or_else(|| a.target.as_ref().and_then(|k| target.get(k)))
+                    .context("missing assertion bound")?;
+                let ok = if a.op == "exact" && a.add_arg.is_none() {
+                    observed == limit
+                } else {
+                    let add = match &a.add_arg {
+                        Some(k) => args[k].as_i64().context("invalid preflight addition")?,
+                        None => 0,
+                    };
+                    let n = observed
+                        .as_i64()
+                        .and_then(|x| x.checked_add(add))
+                        .context("invalid preflight amount")?;
+                    let bound = limit.as_i64().context("invalid preflight limit")?;
+                    match a.op.as_str() {
+                        "lte" => n <= bound,
+                        "gte" => n >= bound,
+                        _ => n == bound,
+                    }
+                };
+                if !ok {
+                    return Err(ProviderStatus(409).into());
+                }
+            }
+        }
+        let mut url = self.url(&self.m.path_template, args)?;
+        let mut body = Map::new();
+        let mut form = Vec::new();
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (k, b) in &self.m.param_bindings {
+            let Some(v) = args.get(k) else { continue };
+            let n = b.name.as_deref().unwrap_or(k);
+            match b.location.as_str() {
+                "path" | "preflight" => {}
+                "query" => {
+                    url.query_pairs_mut().append_pair(n, &scalar(v)?);
+                }
+                "json_body" => set_pointer(&mut body, b.pointer.as_deref().unwrap(), v.clone())?,
+                "form" => form.push((n.to_string(), scalar(v)?)),
+                "header" => {
+                    headers.insert(http_auth::header(n)?, scalar(v)?.parse()?);
+                }
+                _ => bail!("unknown binding"),
+            }
+        }
+        if let Some(n) = &self.m.idempotency_header {
+            headers.insert(
+                http_auth::header(n)?,
+                idem.context("missing idempotency key")?.parse()?,
+            );
+        }
+        let mut req = e
+            .client()
+            .request(self.m.method.parse()?, url)
+            .headers(headers);
+        let id = identity::nonce();
+        if self.m.transport == "mcp_http" {
+            req=req.header("MCP-Protocol-Version",self.m.protocol_version.as_ref().unwrap()).header("Accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":self.m.tool,"arguments":args}}));
+        } else if !body.is_empty() {
+            req = req.json(&body);
+        } else if !form.is_empty() {
+            req = req
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(
+                    form_urlencoded::Serializer::new(String::new())
+                        .extend_pairs(form)
+                        .finish(),
+                );
+        }
+        Ok((self.authenticated_request(req, c, e, h).await?, id))
+    }
+}
+#[async_trait]
+impl CapabilityAdapter for DeclarativeAdapter {
+    fn manifest_digest(&self) -> Option<&str> {
+        Some(&self.digest)
+    }
+    fn operation(&self) -> &str {
+        &self.m.operation
+    }
+    fn provider_kind(&self) -> &str {
+        &self.m.provider
+    }
+    fn description(&self) -> &str {
+        &self.m.operation
+    }
+    fn input_schema(&self) -> Value {
+        self.m.input_schema.clone()
+    }
+    fn grant_target_schema(&self) -> Value {
+        self.m.grant_target_schema.clone()
+    }
+    fn output_schema(&self) -> Value {
+        self.m.output_schema.clone()
+    }
+    fn meta(&self) -> AdapterMeta {
+        AdapterMeta {
+            boundary: EnforcementBoundary::WalletExecuted,
+            supports_idempotency_key: self.m.supports_idempotency_key,
+            budget_field: self.m.budget_field.clone(),
+        }
+    }
+    fn validate_args(&self, v: &Value) -> Result<()> {
+        self.input.validate(v)
+    }
+    fn validate_grant_target(&self, v: &Value) -> Result<()> {
+        self.target.validate(v)
+    }
+    fn summarize_args(&self, v: &Value) -> Result<Value> {
+        self.validate_args(v)?;
+        Ok(json!({"operation":self.operation(),"args":v}))
+    }
+    fn audit_target(&self, v: &Value) -> Option<String> {
+        template(&self.m.target_ref_template, |k| {
+            let s = scalar(v.get(k).context("missing target")?)?;
+            ensure!(slug(&s), "unsafe audit value");
+            Ok(s)
+        })
+        .ok()
+    }
+    fn audit_execution_target(&self, args: &Value) -> Option<String> {
+        self.validate_args(args).ok()?;
+        template(&self.m.target_ref_template, |key| {
+            let mut matches = self
+                .m
+                .target_matchers
+                .iter()
+                .chain(&self.m.step_up_rules)
+                .filter(|rule| rule.target == key);
+            let source = &matches.next().context("missing audit binding")?.arg;
+            ensure!(
+                matches.all(|rule| rule.arg == *source),
+                "ambiguous audit binding"
+            );
+            let value = scalar(args.get(source).context("missing audit identifier")?)?;
+            ensure!(slug(&value), "unsafe audit identifier");
+            Ok(value)
+        })
+        .ok()
+    }
+    fn invocation_target(&self, args: &Value) -> Result<Value> {
+        self.validate_args(args)?;
+        let mut target = Map::new();
+        for rule in self.m.target_matchers.iter().chain(&self.m.step_up_rules) {
+            if let Some(value) = args.get(&rule.arg) {
+                let bound = if rule.op == "in_grant_array" {
+                    json!([value])
+                } else {
+                    value.clone()
+                };
+                if let Some(prior) = target.insert(rule.target.clone(), bound.clone()) {
+                    ensure!(prior == bound, "ambiguous invocation target");
+                }
+            }
+        }
+        let target = Value::Object(target);
+        self.validate_grant_target(&target)?;
+        Ok(target)
+    }
+    fn validate_approval_target(&self, requested: &Value, approved: &Value) -> Result<()> {
+        self.validate_grant_target(requested)?;
+        self.validate_grant_target(approved)?;
+        for rule in self.m.target_matchers.iter().chain(&self.m.step_up_rules) {
+            if let Some(original) = requested.get(&rule.target) {
+                let next = approved
+                    .get(&rule.target)
+                    .context("cannot remove requested constraint")?;
+                let narrower = match rule.op.as_str() {
+                    "exact" => next == original,
+                    "prefix" => next
+                        .as_str()
+                        .context("invalid prefix")?
+                        .starts_with(original.as_str().context("invalid prefix")?),
+                    "lte" | "step_up_above" => {
+                        next.as_i64().context("invalid bound")?
+                            <= original.as_i64().context("invalid bound")?
+                    }
+                    "in_grant_array" => next
+                        .as_array()
+                        .context("invalid allowlist")?
+                        .iter()
+                        .all(|v| original.as_array().is_some_and(|a| a.contains(v))),
+                    _ => false,
+                };
+                ensure!(narrower, "cannot widen requested constraint");
+            }
+        }
+        Ok(())
+    }
+    fn evaluate_grant(&self, target: &Value, args: &Value) -> Result<PolicyDecision> {
+        self.validate_grant_target(target)?;
+        self.validate_args(args)?;
+        let mut d = PolicyDecision::default();
+        for rule in self.m.target_matchers.iter().chain(&self.m.step_up_rules) {
+            let Some(limit) = target.get(&rule.target) else {
+                continue;
+            };
+            let v = args
+                .get(&rule.arg)
+                .context("missing constrained argument")?;
+            let ok = match rule.op.as_str() {
+                "exact" => v == limit,
+                "prefix" => v
+                    .as_str()
+                    .context("expected text")?
+                    .starts_with(limit.as_str().context("expected prefix")?),
+                "lte" => {
+                    v.as_i64().context("expected integer")?
+                        <= limit.as_i64().context("expected upper bound")?
+                }
+                "in_grant_array" => limit.as_array().context("expected allowlist")?.contains(v),
+                "step_up_above" => {
+                    d.dynamic_step_up |= v.as_i64().context("expected integer")?
+                        > limit.as_i64().context("expected threshold")?;
+                    true
+                }
+                _ => bail!("invalid matcher"),
+            };
+            ensure!(ok, "target outside grant");
+        }
+        if let Some(k) = &self.m.budget_field {
+            d.budget_amount = args[k]
+                .as_i64()
+                .filter(|n| *n >= 0)
+                .context("invalid budget amount")?;
+        }
+        Ok(d)
+    }
+    async fn execute(
+        &self,
+        c: &dyn CustodyBackend,
+        e: &EgressClient,
+        h: &str,
+        idem: Option<&str>,
+        target: &Value,
+        args: &Value,
+        _remaining: u64,
+    ) -> Result<DispatchResult> {
+        let (req, id) = self
+            .prepare(c, e, h, idem, target, args)
+            .await
+            .context(BeforeDispatch("pre_dispatch_failure"))?;
+        let (status, mut raw) = if self.m.initialize_session {
+            self.call_with_session(c, e, h, req, &id).await?
+        } else {
+            Self::fetch(e, req).await?
+        };
+        ensure!(
+            self.m.success_status.is_none_or(|s| s == status),
+            "unexpected provider status"
+        );
+        if self.m.transport == "mcp_http" {
+            ensure!(
+                raw["jsonrpc"] == "2.0" && raw["id"] == id && raw.get("error").is_none(),
+                "invalid upstream RPC result"
+            );
+            let r = raw.get_mut("result").context("missing tool result")?;
+            ensure!(
+                r.get("isError").is_none_or(|v| v == false),
+                "upstream_tool_error"
+            );
+            let blocks = r
+                .get("content")
+                .map(|v| v.as_array().context("invalid tool content"))
+                .transpose()?;
+            ensure!(
+                blocks.is_none_or(|a| a.iter().all(|b| b["type"] == "text")),
+                "unsupported tool content"
+            );
+            raw = if let Some(v) = r.get("structuredContent") {
+                v.clone()
+            } else {
+                let a = blocks.context("missing structured result")?;
+                ensure!(
+                    self.m.parse_text_json && a.len() == 1,
+                    "missing structured result"
+                );
+                serde_json::from_str(a[0]["text"].as_str().context("invalid text result")?)
+                    .context("invalid tool JSON")?
+            };
+            let upstream = self.upstream.as_ref().unwrap();
+            if self.m.discard_unlisted_upstream_fields {
+                raw.as_object_mut()
+                    .context("expected tool result object")?
+                    .retain(|key, _| upstream.properties.contains_key(key));
+            }
+            upstream.validate(&raw)?;
+        }
+        Ok(DispatchResult {
+            payload: self.project(&raw)?,
+            provider_status: Some(status),
+            artifact_expires_at: None,
+        })
+    }
+}

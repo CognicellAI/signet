@@ -5,7 +5,7 @@ use crate::{
     identity::{self, AgentProjection},
     providers::CapabilityRegistry,
 };
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -160,6 +160,8 @@ fn default_approval_ttl() -> i64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GrantSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_sha256: Option<String>,
     pub id: String,
     pub wallet_scid: String,
     pub agent_did: String,
@@ -408,6 +410,12 @@ pub trait PolicyStore: Send + Sync {
     // Wire Replay Protection (1)
     async fn record_nonce(&self, iss: &str, jti: &str, expires_at: i64) -> Result<bool>;
 
+    async fn verify_dispatch_manifest(
+        &self,
+        grant: &GrantSummary,
+        active: Option<&str>,
+    ) -> Result<()>;
+
     // Grants (4)
     async fn create_grant(
         &self,
@@ -446,6 +454,7 @@ pub fn format_utc(ts: i64) -> String {
 }
 
 pub struct SqlitePolicyStore {
+    pub(crate) manifest_dir: std::path::PathBuf,
     pub pool: SqlitePool,
     wallet_did: std::sync::RwLock<String>,
     wallet_scid: String,
@@ -486,6 +495,18 @@ impl SqlitePolicyStore {
         for stmt in schema.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             sqlx::query(stmt).execute(&pool).await?;
         }
+        let mut migration = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let has_pin: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pragma_table_info('grants') WHERE name='manifest_sha256'",
+        )
+        .fetch_one(&mut *migration)
+        .await?;
+        if has_pin == 0 {
+            sqlx::query("ALTER TABLE grants ADD COLUMN manifest_sha256 TEXT")
+                .execute(&mut *migration)
+                .await?;
+        }
+        migration.commit().await?;
         crate::vault::set_owner_only_file(path)?;
 
         let existing_scid: Option<String> =
@@ -530,6 +551,10 @@ impl SqlitePolicyStore {
         .await?;
 
         Ok(Self {
+            manifest_dir: path
+                .parent()
+                .context("missing wallet directory")?
+                .join("manifests"),
             pool,
             wallet_did: std::sync::RwLock::new(wallet_did),
             wallet_scid,
@@ -566,6 +591,7 @@ impl SqlitePolicyStore {
     fn row_to_grant(row: &sqlx::sqlite::SqliteRow) -> Result<GrantSummary> {
         let expires_at: i64 = row.try_get("expires_at")?;
         Ok(GrantSummary {
+            manifest_sha256: row.try_get("manifest_sha256")?,
             id: row.try_get("id")?,
             wallet_scid: row.try_get("wallet_scid")?,
             agent_did: row.try_get("agent_did")?,
@@ -628,6 +654,11 @@ impl SqlitePolicyStore {
         );
         if let Some(bmax) = g.budget_max {
             ensure!(bmax > 0, "budget_max must be positive");
+            let adapter = registry.get(&g.op)?;
+            ensure!(
+                adapter.manifest_digest().is_none() || adapter.meta().budget_field.is_some(),
+                "operation has no budget unit"
+            );
         }
         ensure!(
             (1..=MAX_APPROVAL_TTL_SECS).contains(&g.approval_ttl),
@@ -641,6 +672,24 @@ impl SqlitePolicyStore {
 
 #[async_trait]
 impl PolicyStore for SqlitePolicyStore {
+    async fn verify_dispatch_manifest(
+        &self,
+        grant: &GrantSummary,
+        active: Option<&str>,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let pin: Option<String> = sqlx::query_scalar(
+            "SELECT manifest_sha256 FROM grants WHERE id=? AND op=? AND revoked=0 AND expires_at>unixepoch()"
+        )
+        .bind(&grant.id)
+        .bind(&grant.op)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| PolicyDenied("inactive execution grant".into()))?;
+        ensure!(pin == grant.manifest_sha256, "manifest_drift");
+        self.verify_pin(&mut tx, &grant.op, active, pin.as_deref())
+            .await
+    }
     fn wallet_did(&self) -> String {
         self.wallet_did.read().expect("wallet_did rwlock").clone()
     }
@@ -899,6 +948,8 @@ impl PolicyStore for SqlitePolicyStore {
         let target_json = serde_json::to_string(&grant.target)?;
 
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let pin = registry.get(&grant.op)?.manifest_digest();
+        self.verify_pin(&mut tx, &grant.op, pin, pin).await?;
         let agent_ok: Option<i64> =
             sqlx::query_scalar("SELECT connected FROM agents WHERE did=?1 AND deactivated=0")
                 .bind(&grant.agent_did)
@@ -909,8 +960,8 @@ impl PolicyStore for SqlitePolicyStore {
         sqlx::query(
             "INSERT INTO grants (id, wallet_scid, agent_did, pinned_kid, credential_handle, op, target_json,
              limit_calls, used_calls, budget_max, budget_spent, step_up, approval_ttl, expires_at,
-             revoked, version, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?9,0,?10,?11,?12,0,1,?13,?13)",
+             revoked, version, created_at, updated_at, manifest_sha256)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?9,0,?10,?11,?12,0,1,?13,?13,?14)",
         )
         .bind(&id)
         .bind(&self.wallet_scid)
@@ -925,6 +976,7 @@ impl PolicyStore for SqlitePolicyStore {
         .bind(grant.approval_ttl)
         .bind(grant.expires_at)
         .bind(now)
+        .bind(pin)
         .execute(&mut *tx)
         .await?;
 
@@ -1168,10 +1220,24 @@ impl PolicyStore for SqlitePolicyStore {
                 last_denial_reason = "pinned_kid_mismatch".into();
                 continue;
             }
+            self.verify_pin(
+                &mut tx,
+                op,
+                adapter.manifest_digest(),
+                g.manifest_sha256.as_deref(),
+            )
+            .await
+            .map_err(|err| {
+                err.context(DeniedGrant {
+                    grant: g.clone(),
+                    reason: "manifest_drift".into(),
+                })
+            })?;
             match adapter.evaluate_grant(&g.target, args) {
                 Ok(decision) => {
-                    if let Some(bmax) = g.budget_max
-                        && g.budget_spent + decision.budget_amount > bmax
+                    if g.budget_spent
+                        .checked_add(decision.budget_amount)
+                        .is_none_or(|spent| spent > g.budget_max.unwrap_or(i64::MAX))
                     {
                         last_denial_reason = "grant_budget_exceeded".into();
                         continue;
@@ -1234,7 +1300,7 @@ impl PolicyStore for SqlitePolicyStore {
                 "UPDATE grants
                  SET used_calls = used_calls + 1, budget_spent = budget_spent + ?1, version = version + 1, updated_at = ?2
                  WHERE id = ?3 AND revoked = 0 AND expires_at > ?2 AND used_calls < limit_calls
-                   AND (budget_max IS NULL OR budget_spent + ?1 <= budget_max)",
+                   AND ?1 <= COALESCE(budget_max, 9223372036854775807) - budget_spent",
             )
             .bind(decision.budget_amount)
             .bind(now)
@@ -1422,12 +1488,19 @@ impl PolicyStore for SqlitePolicyStore {
                         .payload
                         .get("args")
                         .ok_or_else(|| anyhow!("task missing args"))?;
+                    self.verify_pin(
+                        &mut tx,
+                        op,
+                        adapter.manifest_digest(),
+                        grant.manifest_sha256.as_deref(),
+                    )
+                    .await?;
                     let decision = adapter.evaluate_grant(&grant.target, args)?;
                     let reserve = sqlx::query(
                         "UPDATE grants
                          SET used_calls = used_calls + 1, budget_spent = budget_spent + ?1, version = version + 1, updated_at = ?2
                          WHERE id = ?3 AND revoked = 0 AND expires_at > ?2 AND used_calls < limit_calls
-                           AND (budget_max IS NULL OR budget_spent + ?1 <= budget_max)",
+                           AND ?1 <= COALESCE(budget_max, 9223372036854775807) - budget_spent",
                     )
                     .bind(decision.budget_amount)
                     .bind(now)
@@ -1457,18 +1530,14 @@ impl PolicyStore for SqlitePolicyStore {
                         .ok_or_else(|| anyhow!("task missing args"))?;
                     let default_target = if task.action == "request_grant" {
                         requested_args.clone()
-                    } else if op == crate::providers::STRIPE_REFUND {
-                        // Derive default target from the specific refund request so JIT grants stay minimal.
-                        let call = crate::providers::StripeRefund::parse(requested_args.clone())?;
-                        json!({
-                            "max_amount_cents": call.amount_cents,
-                            "currency": call.currency,
-                            "charge": call.charge,
-                        })
                     } else {
-                        requested_args.clone()
+                        adapter.invocation_target(requested_args)?
                     };
-                    let target = approval.target.clone().unwrap_or(default_target);
+                    let target = approval
+                        .target
+                        .clone()
+                        .unwrap_or_else(|| default_target.clone());
+                    adapter.validate_approval_target(&default_target, &target)?;
                     let jit = task.jit_grant.as_ref();
                     let req_limit = jit.map(|j| j.requested_limit).unwrap_or(1);
                     let req_ttl = jit.map(|j| j.requested_ttl_secs).unwrap_or(DEFAULT_JIT_TTL_SECS);
@@ -1508,14 +1577,16 @@ impl PolicyStore for SqlitePolicyStore {
                         approval_ttl,
                     };
                     Self::validate_new_grant(&new_grant, registry)?;
+                    let pin = adapter.manifest_digest();
+                    self.verify_pin(&mut tx, op, pin, pin).await?;
 
                     let gid = format!("grt_{}", identity::nonce());
                     let target_json = serde_json::to_string(&target)?;
                     sqlx::query(
                         "INSERT INTO grants (id, wallet_scid, agent_did, pinned_kid, credential_handle, op, target_json,
                          limit_calls, used_calls, budget_max, budget_spent, step_up, approval_ttl, expires_at,
-                         revoked, version, created_at, updated_at)
-                         VALUES (?1,?2,?3,NULL,?4,?5,?6,?7,0,?8,0,?9,?10,?11,0,1,?12,?12)",
+                         revoked, version, created_at, updated_at, manifest_sha256)
+                         VALUES (?1,?2,?3,NULL,?4,?5,?6,?7,0,?8,0,?9,?10,?11,0,1,?12,?12,?13)",
                     )
                     .bind(&gid)
                     .bind(&self.wallet_scid)
@@ -1529,6 +1600,7 @@ impl PolicyStore for SqlitePolicyStore {
                     .bind(approval_ttl)
                     .bind(expires_at)
                     .bind(now)
+                    .bind(pin)
                     .execute(&mut *tx)
                     .await?;
 
@@ -1749,8 +1821,10 @@ impl PolicyStore for SqlitePolicyStore {
                     .bind(&task_id)
                     .fetch_one(&mut *tx)
                     .await?;
+                let mut failed = Self::row_to_task(&updated)?;
+                failed.decided_grant = Self::decision_snapshot(&mut tx, &failed).await?;
                 tx.commit().await?;
-                Self::row_to_task(&updated)
+                Ok(failed)
             }
         }
     }

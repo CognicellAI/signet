@@ -1,14 +1,14 @@
 # ADR-0009 · Declarative Capability Manifests and Generic HTTP Custody
 
-**Proposed · 5 December 2026** *(Refines [ADR-0007](0007-a2a-wallet-agent-architecture.md) once implemented and verified.)*
+**Accepted · 5 December 2026** · Refines [ADR-0007](0007-a2a-wallet-agent-architecture.md).
 
 ## Context
 
-`ADR-0007` established the `CapabilityAdapter` seam (`WalletExecuted` vs. `TargetEnforced`) and `PolicyStore` in SQLite. Today, adding any third-party `WalletExecuted` provider requires writing compiled Rust (`src/providers/stripe.rs`, `src/providers/github.rs`) and adding provider-specific variants to `vault::Credential`.
+`ADR-0007` established the `CapabilityAdapter` seam (`WalletExecuted` vs. `TargetEnforced`) and `PolicyStore` in SQLite. Before declarative manifests, adding a third-party `WalletExecuted` provider requires writing compiled Rust (`src/providers/stripe.rs`, `src/providers/github.rs`) and adding provider-specific variants to `vault::Credential`.
 
 Full research and architecture details live in [Declarative Third-Party Capability Proxying](../proposals/declarative-third-party-capability-proxying.md), [OpenAPI vs. MCP Research](../research/openapi-vs-mcp-capability-generation.md), and [Core Engine Architecture](../architecture/core-engine.md).
 
-## Proposed Decision
+## Decision
 
 1. **Separate vendor integrations from `signet-core` via hash-pinned `CapabilityManifest`s:**
    - Keep **only protocol crypto primitives** (`TargetEnforced`: AWS SigV4 presigning, future SD-JWT/Verifiable Presentations, and signed payment mandates) compiled inside `signet-core`.
@@ -17,7 +17,27 @@ Full research and architecture details live in [Declarative Third-Party Capabili
 2. **Generalize `CustodyBackend` HTTP credentials (`Credential::HttpAuth`):**
    - Add reusable auth profiles (`bearer`, `header_key` with protected-header denylist, `basic`, and `oauth2` with RFC 6749 §2.3.1 single `client_auth_method` and vault-contained singleflight refresh over `EgressClient::hardened()`).
 
-## Consequences & Verification
+## Consequences
 
-- `signet-core` stays a lightweight, zero-LLM single binary (`<10 MB` best-effort target) with zero runtime OpenAPI/YAML parsers or vendor lock-in.
-- Remains **Proposed** until Slices 1–4 in [the declarative proxying proposal](../proposals/declarative-third-party-capability-proxying.md) have passing conformance and integration test evidence in `tests/wallet.rs`.
+The runtime executes owner-reviewed, hash-pinned manifests. OpenAPI parsing and MCP catalog import run in a separate tool. The default release of `signet-core` at implementation commit `8bd5ebf` measured 9,822,016 bytes on the development machine. Compiled GitHub and Stripe adapters continue to serve existing grants. Retiring them requires output-parity and grant-migration tests.
+
+A proven pre-dispatch failure releases the reserved call and spend. An ambiguous post-dispatch result records `outcome_unknown` and retains both reservations. An identical retry recovers the original task. [Delegated-use contract](../../delegated-use.md)
+
+### Connector corrections
+
+The builder owns provider-specific input names, response fields and their meaning. A field change requires a reviewed, versioned manifest. Existing grants retain their original digest. The executor supports optional MCP session negotiation and a manifest-declared allowlist for extra upstream fields. It rejects missing or invalid required fields, including when a plausible substitute appears elsewhere in a response. [Linear connector example and regression contract](../../examples/connectors/README.md#patch-a-connector-when-a-provider-changes)
+
+## Acceptance evidence
+
+On 5 December 2026, `cargo test --locked --all-features` passed all 22 tests at `8bd5ebf` (3 telemetry, 3 importer, 16 integration). All-target, all-feature Clippy passed with warnings denied. Independent wire verification passed the Ed25519, P-256, and AGS request-proof fixtures. [Wire verifier](../../scripts/verify-wire.py)
+
+| Slice | Evidence |
+|---|---|
+| HTTP execution and custody | Signed A2A invocations exercised grant bounds, budget, step-up approval, manifest drift, and encrypted transfer. Failure cases covered preflight, refresh, timeout, invalid responses, and one-use grant accounting. [Connector integration tests](../../tests/support/connectors.rs) |
+| OpenAPI import | The importer compiled a GitHub issue fixture, required a reviewed policy overlay, resolved local composition, and rejected unsupported operations. [Importer tests](../../src/bin/signet-import.rs) · [GitHub fixture](../../tests/fixtures/import/github-issue.json) |
+| Outbound MCP | A stateless MCP fixture exercised catalog selection, structured output projection, tool errors, rejected resource links and catalog notifications, and the explicit JSON text fallback. [Importer tests](../../src/bin/signet-import.rs) · [Connector integration tests](../../tests/support/connectors.rs) |
+| Headless OAuth and local bridge | A loopback issuer exercised owner-authenticated initiation, PKCE, issuer and state validation, callback redaction, and singleflight token refresh. The stdio bridge completed a signed A2A invocation. [Connector integration tests](../../tests/support/connectors.rs) |
+
+**Live provider evidence.** Bob’s staging KennelAMS DID agent used Alice’s disposable wallet and separate one-use grants to read a GitHub issue and post a comment. GitHub confirmed the projected issue state and the comment’s author, body, and destination. Cleanup deleted the comment and verified a subsequent 404. This run used bearer authentication. [Recorded task IDs and provider checks](../../examples/connectors/README.md#acceptance-evidence)
+
+**Follow-up.** Track limits on fresh attempts per authenticated agent and concurrent provider work per wallet credential. [GitHub issue #1](https://github.com/CognicellAI/signet/issues/1)

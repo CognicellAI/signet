@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "operation": "stripe.refund.create.v1",
+  "provider": "stripe",
+  "transport": "http",
+  "auth_scheme": "bearer",
+  "origin": "https://api.stripe.com",
+  "method": "POST",
+  "path_template": "/v1/refunds",
+  "redirects": false,
+  "supports_idempotency_key": true,
+  "idempotency_header": "Idempotency-Key",
+  "budget_field": "amount_cents",
+  "param_bindings": {
+    "charge": {
+      "in": "form"
+    },
+    "amount_cents": {
+      "in": "form",
+      "name": "amount"
+    },
+    "currency": {
+      "in": "preflight"
+    },
+    "reason": {
+      "in": "form"
+    }
+  },
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "charge": {
+        "type": "string",
+        "asciiClass": "slug",
+        "maxLength": 255
+      },
+      "amount_cents": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100000000
+      },
+      "currency": {
+        "type": "string",
+        "asciiClass": "slug",
+        "minLength": 3,
+        "maxLength": 3
+      },
+      "reason": {
+        "type": "string",
+        "enum": [
+          "duplicate",
+          "fraudulent",
+          "requested_by_customer"
+        ]
+      }
+    },
+    "required": [
+      "charge",
+      "amount_cents",
+      "currency"
+    ]
+  },
+  "grant_target_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "charge": {
+        "type": "string",
+        "asciiClass": "slug",
+        "maxLength": 255
+      },
+      "currency": {
+        "type": "string",
+        "asciiClass": "slug",
+        "minLength": 3,
+        "maxLength": 3
+      },
+      "max_amount_cents": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100000000
+      },
+      "step_up_above_cents": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "currency",
+      "max_amount_cents"
+    ]
+  },
+  "target_matchers": [
+    {
+      "arg": "charge",
+      "target": "charge",
+      "op": "exact"
+    },
+    {
+      "arg": "amount_cents",
+      "target": "max_amount_cents",
+      "op": "lte"
+    },
+    {
+      "arg": "currency",
+      "target": "currency",
+      "op": "exact"
+    }
+  ],
+  "step_up_rules": [
+    {
+      "arg": "amount_cents",
+      "target": "step_up_above_cents",
+      "op": "step_up_above"
+    }
+  ],
+  "target_ref_template": "stripe:charge:{charge}",
+  "output_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "refund_id": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string"
+      },
+      "currency": {
+        "type": "string",
+        "asciiClass": "slug",
+        "minLength": 3,
+        "maxLength": 3
+      },
+      "amount_cents": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100000000
+      },
+      "charge": {
+        "type": "string",
+        "asciiClass": "slug",
+        "maxLength": 255
+      }
+    },
+    "required": [
+      "refund_id",
+      "status",
+      "amount_cents",
+      "currency",
+      "charge"
+    ]
+  },
+  "output_projection": {
+    "refund_id": "/id",
+    "status": "/status",
+    "currency": "/currency",
+    "amount_cents": "/amount",
+    "charge": "/charge"
+  },
+  "success_status": 200,
+  "preflight": {
+    "method": "GET",
+    "path": "/v1/charges/{charge}",
+    "assertions": [
+      {
+        "pointer": "/id",
+        "op": "exact",
+        "arg": "charge"
+      },
+      {
+        "pointer": "/currency",
+        "op": "exact",
+        "arg": "currency"
+      },
+      {
+        "pointer": "/amount_refunded",
+        "op": "lte",
+        "target": "max_amount_cents",
+        "add_arg": "amount_cents"
+      }
+    ]
+  }
+}

@@ -1207,6 +1207,7 @@ impl WalletService {
     fn grant_audit(&self, grant: &GrantSummary) -> AuditFields {
         let adapter = self.registry.get(&grant.op).ok();
         AuditFields {
+            manifest_sha256: grant.manifest_sha256.clone(),
             grant_version: Some(grant.version),
             pinned_kid: grant.pinned_kid.clone(),
             credential_handle: Some(grant.credential_handle.clone()),
@@ -1225,10 +1226,23 @@ impl WalletService {
                     grant.target["currency"]
                         .as_str()
                         .map(|c| format!("minor:{c}"))
-                        .unwrap_or_else(|| field.into())
+                        .unwrap_or(field)
                 }),
             ..Default::default()
         }
+    }
+
+    fn task_audit(&self, task: &TaskRecord, grant: Option<&GrantSummary>) -> AuditFields {
+        let mut audit = grant.map(|g| self.grant_audit(g)).unwrap_or_default();
+        if task.action == "invoke" {
+            audit.target_ref = task
+                .op
+                .as_deref()
+                .and_then(|op| self.registry.get(op).ok())
+                .and_then(|adapter| adapter.audit_execution_target(task.payload.get("args")?));
+        }
+        audit.canonical_request_digest = Some(task.canonical_request_digest.clone());
+        audit
     }
 
     async fn execute_working_task(
@@ -1276,30 +1290,43 @@ impl WalletService {
 
         let child = trace.child();
         let start_ns = now_unix_ns();
-        let exec_res = adapter
-            .execute(
-                self.custody.as_ref(),
-                &self.egress,
-                cred_handle,
-                idem_key.as_deref(),
-                &grant.target,
-                args,
-                remaining_seconds,
-            )
-            .await;
+        let exec_res = async {
+            self.store
+                .verify_dispatch_manifest(grant, adapter.manifest_digest())
+                .await
+                .map_err(|err| {
+                    let reason = if err.to_string() == "manifest_drift" {
+                        "manifest_drift"
+                    } else {
+                        "dispatch_check_failed"
+                    };
+                    err.context(crate::providers::BeforeDispatch(reason))
+                })?;
+            adapter
+                .execute(
+                    self.custody.as_ref(),
+                    &self.egress,
+                    cred_handle,
+                    idem_key.as_deref(),
+                    &grant.target,
+                    args,
+                    remaining_seconds,
+                )
+                .await
+        }
+        .await;
         let end_ns = now_unix_ns();
         let duration_ms = (end_ns.saturating_sub(start_ns)) / 1_000_000;
 
         match exec_res {
             Ok(dispatch) => {
                 let audit = AuditFields {
-                    canonical_request_digest: Some(task.canonical_request_digest.clone()),
                     artifact_sha256: identity::canonical_json_bytes(&dispatch.payload)
                         .ok()
                         .map(|b| identity::sha256_hex(&b)),
                     artifact_expires_at: dispatch.artifact_expires_at,
                     provider_status: dispatch.provider_status.map(i64::from),
-                    ..self.grant_audit(grant)
+                    ..self.task_audit(&task, Some(grant))
                 };
                 self.telemetry
                     .metrics
@@ -1358,6 +1385,8 @@ impl WalletService {
                 Ok(completed)
             }
             Err(err) => {
+                let before = err.downcast_ref::<crate::providers::BeforeDispatch>();
+                let reason = before.map_or("outcome_unknown", |e| e.0);
                 self.telemetry
                     .metrics
                     .record_provider_execution(provider, op, "error");
@@ -1370,22 +1399,19 @@ impl WalletService {
                     start_unix_ns: start_ns,
                     end_unix_ns: end_ns,
                     ok: false,
-                    status_message: Some("provider_error".into()),
+                    status_message: Some(reason.into()),
                     attributes: vec![
                         Attr::str("signet.provider", provider),
                         Attr::str("signet.op", op),
                     ],
                 });
-                let release_quota = err
-                    .downcast_ref::<ProviderStatus>()
-                    .is_some_and(|s| (400..500).contains(&s.0));
                 let failed = self
                     .store
                     .transition_task(
                         TaskTransition::Fail {
                             task_id: task.id.clone(),
-                            error: err.to_string(),
-                            release_quota,
+                            error: reason.into(),
+                            release_quota: before.is_some(),
                         },
                         &self.registry,
                     )
@@ -1399,11 +1425,10 @@ impl WalletService {
                         category: "task",
                         event_type: "task.failed",
                         audit: AuditFields {
-                            canonical_request_digest: Some(task.canonical_request_digest.clone()),
                             provider_status: err
                                 .downcast_ref::<ProviderStatus>()
                                 .map(|s| i64::from(s.0)),
-                            ..self.grant_audit(grant)
+                            ..self.task_audit(&failed, failed.decided_grant.as_deref())
                         },
                         outcome: "failed",
                         agent_did: Some(failed.iss.clone()),
@@ -1412,7 +1437,9 @@ impl WalletService {
                         context_id: Some(failed.context_id.clone()),
                         request_id: Some(failed.request_id.clone()),
                         op: failed.op.clone(),
-                        reason_code: Some("provider_error".into()),
+                        used_calls: failed.decided_grant.as_ref().map(|g| g.used_calls),
+                        limit_calls: failed.decided_grant.as_ref().map(|g| g.limit_calls),
+                        reason_code: Some(reason.into()),
                         duration_ms: Some(duration_ms),
                         ..Default::default()
                     },
@@ -1531,16 +1558,7 @@ impl WalletService {
                     ConnectionEventDraft {
                         category: "task",
                         event_type: "task.idempotent_replay",
-                        audit: AuditFields {
-                            canonical_request_digest: Some(
-                                existing.canonical_request_digest.clone(),
-                            ),
-                            ..existing
-                                .decided_grant
-                                .as_deref()
-                                .map(|g| self.grant_audit(g))
-                                .unwrap_or_default()
-                        },
+                        audit: self.task_audit(&existing, existing.decided_grant.as_deref()),
                         outcome: "ok",
                         agent_did: Some(existing.iss.clone()),
                         grant_id: existing.grant_id.clone(),
@@ -1583,16 +1601,7 @@ impl WalletService {
                     ConnectionEventDraft {
                         category: "task",
                         event_type: "task.auth_required",
-                        audit: AuditFields {
-                            canonical_request_digest: Some(
-                                pending.canonical_request_digest.clone(),
-                            ),
-                            ..pending
-                                .decided_grant
-                                .as_deref()
-                                .map(|g| self.grant_audit(g))
-                                .unwrap_or_default()
-                        },
+                        audit: self.task_audit(&pending, pending.decided_grant.as_deref()),
                         outcome: "pending",
                         agent_did: Some(pending.iss.clone()),
                         grant_id: pending.grant_id.clone(),
@@ -1935,14 +1944,7 @@ impl WalletService {
                 category: "task",
                 event_type: "task.approved",
                 surface: Some("owner"),
-                audit: AuditFields {
-                    canonical_request_digest: Some(approved.canonical_request_digest.clone()),
-                    ..approved
-                        .decided_grant
-                        .as_deref()
-                        .map(|g| self.grant_audit(g))
-                        .unwrap_or_default()
-                },
+                audit: self.task_audit(&approved, approved.decided_grant.as_deref()),
                 outcome: "ok",
                 agent_did: Some(approved.iss.clone()),
                 grant_id: approved.grant_id.clone(),
@@ -2010,14 +2012,7 @@ impl WalletService {
                 category: "task",
                 event_type: "task.denied",
                 surface: Some("owner"),
-                audit: AuditFields {
-                    canonical_request_digest: Some(denied.canonical_request_digest.clone()),
-                    ..denied
-                        .decided_grant
-                        .as_deref()
-                        .map(|g| self.grant_audit(g))
-                        .unwrap_or_default()
-                },
+                audit: self.task_audit(&denied, denied.decided_grant.as_deref()),
                 outcome: "denied",
                 agent_did: Some(denied.iss.clone()),
                 grant_id: denied.grant_id.clone(),
@@ -2065,6 +2060,9 @@ fn classify_policy_error(err: &anyhow::Error) -> &'static str {
         };
     }
     let msg = err.to_string();
+    if msg == "manifest_drift" {
+        return "manifest_drift";
+    }
     if msg == "pinned_kid_mismatch" {
         return "pinned_kid_mismatch";
     }
@@ -2117,7 +2115,7 @@ pub async fn open_with_config(
 
     let now = identity::now();
     sqlx::query(
-        "UPDATE tasks SET state='TASK_STATE_FAILED', error='interrupted', updated_at=?1
+        "UPDATE tasks SET state='TASK_STATE_FAILED', error='outcome_unknown', updated_at=?1
          WHERE state='TASK_STATE_WORKING'",
     )
     .bind(now)
@@ -2134,10 +2132,11 @@ pub async fn open_with_config(
     let telemetry = TelemetrySink::start_with_custody(otel_cfg, did, scid, Some(custody.clone()))?;
 
     let (notifier, events) = BroadcastWebhookNotifier::new(config.approval_webhook)?;
+    let registry = sqlite.capability_registry().await?;
     Ok(Arc::new(WalletService {
         store: Arc::new(sqlite),
         custody,
-        registry: CapabilityRegistry::default_registry(),
+        registry,
         egress: config.egress,
         public_history: std::sync::RwLock::new(public_history),
         history_dir: config.history_dir,

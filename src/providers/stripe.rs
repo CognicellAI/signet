@@ -3,7 +3,7 @@ use super::{
     PolicyDecision, ProviderStatus,
 };
 use crate::custody::CustodyBackend;
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -178,7 +178,7 @@ impl CapabilityAdapter for StripeRefundAdapter {
         AdapterMeta {
             boundary: EnforcementBoundary::WalletExecuted,
             supports_idempotency_key: true,
-            budget_field: Some("amount_cents"),
+            budget_field: Some("amount_cents".into()),
         }
     }
 
@@ -232,6 +232,12 @@ impl CapabilityAdapter for StripeRefundAdapter {
         })
     }
 
+    fn invocation_target(&self, args: &Value) -> Result<Value> {
+        let call = StripeRefund::parse(args.clone())?;
+        Ok(
+            json!({"charge":call.charge,"currency":call.currency,"max_amount_cents":call.amount_cents}),
+        )
+    }
     fn validate_args(&self, args: &Value) -> Result<()> {
         StripeRefund::parse(args.clone()).map(|_| ())
     }
@@ -303,6 +309,54 @@ impl CapabilityAdapter for StripeRefundAdapter {
         args: &Value,
         _remaining_seconds: u64,
     ) -> Result<DispatchResult> {
+        let (req, call) = self
+            .prepare_refund(custody, egress, handle, idempotency_key, grant_target, args)
+            .await
+            .context(super::BeforeDispatch("pre_dispatch_failure"))?;
+        let reply = egress
+            .client()
+            .execute(req)
+            .await
+            .map_err(|_| anyhow!("provider outcome uncertain"))?;
+        let status = reply.status().as_u16();
+        if status != 200 {
+            return Err(ProviderStatus(status).into());
+        }
+        let body: Value = reply.json().await?;
+        let refund_id = body["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing Stripe refund id"))?;
+        let refund_status = body["status"].as_str().unwrap_or("succeeded");
+        if let Some(resp_currency) = body["currency"].as_str()
+            && !resp_currency.eq_ignore_ascii_case(&call.currency)
+        {
+            bail!("provider currency mismatch");
+        }
+        // Strict output allowlist projection (strips customer PII, card metadata, headers).
+        Ok(DispatchResult {
+            payload: json!({
+                "refund_id": refund_id,
+                "charge": call.charge,
+                "amount_cents": call.amount_cents,
+                "currency": call.currency,
+                "status": refund_status,
+            }),
+            provider_status: Some(status),
+            artifact_expires_at: None,
+        })
+    }
+}
+
+impl StripeRefundAdapter {
+    async fn prepare_refund(
+        &self,
+        custody: &dyn CustodyBackend,
+        egress: &EgressClient,
+        handle: &str,
+        idempotency_key: Option<&str>,
+        grant_target: &Value,
+        args: &Value,
+    ) -> Result<(reqwest::Request, StripeRefund)> {
         let policy: StripeRefundGrantTarget = serde_json::from_value(grant_target.clone())?;
         let call = StripeRefund::parse(args.clone())?;
         let origin = egress.resolve_origin(STRIPE_ORIGIN)?;
@@ -341,36 +395,6 @@ impl CapabilityAdapter for StripeRefundAdapter {
         let mut req = call.unauthenticated_request(egress.client(), &origin, idem)?;
         custody.inject_bearer(handle, "stripe", &mut req).await?;
 
-        let reply = egress
-            .client()
-            .execute(req)
-            .await
-            .map_err(|_| anyhow!("provider outcome uncertain"))?;
-        let status = reply.status().as_u16();
-        if status != 200 {
-            return Err(ProviderStatus(status).into());
-        }
-        let body: Value = reply.json().await?;
-        let refund_id = body["id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("missing Stripe refund id"))?;
-        let refund_status = body["status"].as_str().unwrap_or("succeeded");
-        if let Some(resp_currency) = body["currency"].as_str()
-            && !resp_currency.eq_ignore_ascii_case(&call.currency)
-        {
-            bail!("provider currency mismatch");
-        }
-        // Strict output allowlist projection (strips customer PII, card metadata, headers).
-        Ok(DispatchResult {
-            payload: json!({
-                "refund_id": refund_id,
-                "charge": call.charge,
-                "amount_cents": call.amount_cents,
-                "currency": call.currency,
-                "status": refund_status,
-            }),
-            provider_status: Some(status),
-            artifact_expires_at: None,
-        })
+        Ok((req, call))
     }
 }
