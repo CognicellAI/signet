@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "operation": "linear.issue.create.v1",
+  "provider": "linear",
+  "transport": "mcp_http",
+  "auth_scheme": "oauth2",
+  "origin": "https://mcp.linear.app",
+  "method": "POST",
+  "path_template": "/mcp",
+  "redirects": false,
+  "supports_idempotency_key": false,
+  "param_bindings": {},
+  "tool": "save_issue",
+  "protocol_version": "2025-11-25",
+  "initialize_session": true,
+  "parse_text_json": true,
+  "discard_unlisted_upstream_fields": true,
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "team": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "asciiClass": "slug"
+      },
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "required": [
+      "team",
+      "title"
+    ]
+  },
+  "grant_target_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "team": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "asciiClass": "slug"
+      },
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "required": [
+      "team",
+      "title"
+    ]
+  },
+  "target_matchers": [
+    {
+      "arg": "team",
+      "target": "team",
+      "op": "exact"
+    },
+    {
+      "arg": "title",
+      "target": "title",
+      "op": "exact"
+    }
+  ],
+  "step_up_rules": [],
+  "target_ref_template": "linear:team:{team}",
+  "upstream_output_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "asciiClass": "slug"
+      },
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "url": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1200
+      }
+    },
+    "required": [
+      "id",
+      "title",
+      "url"
+    ]
+  },
+  "output_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "issue_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "asciiClass": "slug"
+      },
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "url": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1200
+      }
+    },
+    "required": [
+      "issue_key",
+      "title",
+      "url"
+    ]
+  },
+  "output_projection": {
+    "issue_key": "/id",
+    "title": "/title",
+    "url": "/url"
+  },
+  "success_status": 200
+}

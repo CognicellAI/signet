@@ -49,9 +49,17 @@ target/debug/signet-import mcp https://tools.example/mcp --tool lookup --out /tm
 
 The OpenAPI importer reads one operation's input contract from a local JSON or YAML spec. It supports local component references, simple object composition and a closed schema subset. Review the operation name, provider, credential scheme, input limits, grant target, matchers, budget unit, step-up threshold, audit reference and projected output fields. The checked-in GitHub examples use `issue` as the public argument. The OpenAPI fixture names it `issue_number`. Keep the bindings and matchers consistent with the chosen name.
 
-The MCP importer takes one stateless HTTPS catalog snapshot. A tool annotation is only a review suggestion. Remove `review_suggestions` and resolve every TODO before installation. The MCP transport targets servers that accept a single JSON-RPC POST without prior session negotiation and return JSON. It validates the pinned structured output before projection. The optional legacy mode accepts one text block containing a JSON object that validates against the same schema.
+The MCP importer takes one stateless HTTPS catalog snapshot. A tool annotation is only a review suggestion. Remove `review_suggestions` and resolve every TODO before installation. The executor defaults to a single JSON-RPC POST with a JSON reply. A reviewed manifest can select Streamable HTTP session initialization for a provider that requires negotiation. It validates the pinned structured output before projection. The optional legacy mode accepts one text block containing a JSON object that validates against the same schema.
 
 The [Stripe manifest](stripe.refund.create.v1.json) illustrates a single same-origin GET before a mutation. It verifies the charge ID, currency and cumulative refunded amount, then assembles an idempotent form POST. The wallet budget and the provider preflight cover distinct limits. Provider and wallet state can change between two separate HTTP requests.
+
+## Patch a connector when a provider changes
+
+The Linear create connector sends only the approved team and title to the provider. Its output projection maps the provider’s `/id` field to `issue_key`. Bob can pass that value as the `id` input of a separately authorized read. The key identifies the issue. Alice’s credential stays in custody throughout. [Create manifest](linear.issue.create.v1.json) · [Read manifest](linear.issue.read.v1.json)
+
+Both manifests set `initialize_session: true` for the pinned MCP protocol version. Signet negotiates a fresh session, accepts JSON or bounded SSE replies, and uses the same authenticated endpoint throughout the call. The transport sends the tool invocation once. A disconnection after dispatch leaves an ambiguous write charged. [MCP Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
+By default, the wallet rejects extra upstream fields. A builder may set `discard_unlisted_upstream_fields: true` to discard extra top-level fields before validating the declared upstream schema. The output projection then selects only reviewed values. If a required field disappears or changes type, validation fails. Signet never searches for an alternative field or coerces a value to make it fit. The builder can publish a new operation version with the corrected schema and projection. Alice installs that version and authorizes it separately. Her existing grants stay pinned to the original definition.
 
 ## Call from a DID agent or local MCP client
 

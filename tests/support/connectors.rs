@@ -924,3 +924,122 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn connector_author_controls_linear_issue_mapping_across_mcp_sessions() -> Result<()> {
+    use axum::response::IntoResponse;
+    let dir = tempdir()?;
+    let wd = dir.path().join("wallet");
+    let wallet = init_wallet_dir(&wd, "https://alice.example", false).await?;
+    let create_manifest = include_bytes!("../../examples/connectors/linear.issue.create.v1.json");
+    let read_manifest = include_bytes!("../../examples/connectors/linear.issue.read.v1.json");
+    install(&wd, &wallet, create_manifest).await?;
+    install(&wd, &wallet, read_manifest).await?;
+    let svc = runtime::open(&wd, pass(), None).await?;
+    svc.connect_account("alice".into(), serde_json::from_value(json!({
+        "type":"http_auth","provider":"linear","origin":"https://mcp.linear.app",
+        "auth":{"scheme":"oauth2","token_url":"https://issuer.example/token","client_id":"fixture",
+        "client_auth_method":"none","refresh_token":"fixture-refresh","access_token":"fixture-access",
+        "access_token_expires_at":identity::now()+600}
+    }))?).await?;
+
+    let sessions = Arc::new(AtomicUsize::new(0));
+    let invocations = Arc::new(AtomicUsize::new(0));
+    let closes = Arc::new(AtomicUsize::new(0));
+    let routes = post({
+        let sessions = sessions.clone();
+        let invocations = invocations.clone();
+        move |headers: HeaderMap, Json(request): Json<Value>| {
+            let session = sessions.clone();
+            let calls = invocations.clone();
+            async move {
+                assert_eq!(headers["authorization"], "Bearer fixture-access");
+                let rpc = |result: Value| json!({"jsonrpc":"2.0","id":request["id"],"result":result});
+                if request["method"] == "initialize" {
+                    assert!(!headers.contains_key("mcp-session-id"));
+                    let n = session.fetch_add(1, Ordering::SeqCst)+1;
+                    let version = if n == 4 { "unexpected" } else { "2025-11-25" };
+                    return ([("mcp-session-id", format!("fixture-{n}"))],Json(rpc(json!({
+                        "protocolVersion":version,"capabilities":{"tools":{}}
+                    })))).into_response();
+                }
+                assert_eq!(headers["mcp-protocol-version"], "2025-11-25");
+                assert_eq!(headers["mcp-session-id"], format!("fixture-{}",session.load(Ordering::SeqCst)));
+                if request["method"] == "notifications/initialized" {
+                    return StatusCode::ACCEPTED.into_response();
+                }
+                assert_eq!(request["method"], "tools/call");
+                let step = calls.fetch_add(1, Ordering::SeqCst);
+                let args = &request["params"]["arguments"];
+                if step == 0 {
+                    assert_eq!(request["params"]["name"], "save_issue");
+                    assert_eq!(args, &json!({"team":"example","title":"Sample issue"}));
+                } else {
+                    assert_eq!(request["params"]["name"], "get_issue");
+                    assert_eq!(args, &json!({"id":"DEMO-42"}));
+                }
+                let mut issue = json!({"id":"DEMO-42","identifier":"decoy","extra":null,
+                    "title":"Sample issue","url":"https://example.org/issue/DEMO-42"});
+                if step >= 2 {
+                    issue.as_object_mut().unwrap().remove("id");
+                }
+                let msg = rpc(json!({"content":[{"type":"text","text":issue.to_string()}]}));
+                let frames = format!(": keepalive\r\n\r\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}\n\ndata: {msg}\r\n\r\n");
+                ([("content-type","text/event-stream")],frames).into_response()
+            }
+        }
+    }).delete({
+        let closes = closes.clone();
+        move |headers: HeaderMap| {
+            closes.fetch_add(1, Ordering::SeqCst);
+            assert!(headers.contains_key("mcp-session-id"));
+            async { StatusCode::NO_CONTENT }
+        }
+    });
+    let e = mock(Router::new().route("/mcp", routes)).await?;
+    let create = svc.registry.get("linear.issue.create.v1")?;
+    let read = svc.registry.get("linear.issue.read.v1")?;
+    let args = json!({"team":"example","title":"Sample issue"});
+    let result = create
+        .execute(svc.custody.as_ref(), &e, "alice", None, &args, &args, 60)
+        .await?
+        .payload;
+    assert_eq!(
+        result,
+        json!({"issue_key":"DEMO-42","title":"Sample issue","url":"https://example.org/issue/DEMO-42"})
+    );
+    let args = json!({"id":result["issue_key"]});
+    let invoke = || read.execute(svc.custody.as_ref(), &e, "alice", None, &args, &args, 60);
+    assert_eq!(invoke().await?.payload, result);
+    let drift = invoke().await.expect_err("missing declared ID must fail");
+    assert!(drift.to_string().contains("missing required property"));
+    let mismatch = invoke()
+        .await
+        .expect_err("version mismatch must prevent tool dispatch");
+    assert!(
+        mismatch
+            .downcast_ref::<signet_core::providers::BeforeDispatch>()
+            .is_some()
+    );
+    // A builder can publish an explicit new mapping if the provider really renames the field.
+    let mut revised: Value = serde_json::from_slice(read_manifest)?;
+    revised["operation"] = json!("linear.issue.read.v2");
+    let schema = &mut revised["upstream_output_schema"];
+    let id = schema["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("id")
+        .unwrap();
+    schema["properties"]["identifier"] = id;
+    schema["required"] = json!(["identifier", "title", "url"]);
+    revised["output_projection"]["issue_key"] = json!("/identifier");
+    let revision = DeclarativeAdapter::parse(&serde_json::to_vec(&revised)?)?;
+    assert_ne!(revision.manifest_digest(), read.manifest_digest());
+    let revised_output = revision
+        .execute(svc.custody.as_ref(), &e, "alice", None, &args, &args, 60)
+        .await?;
+    assert_eq!(revised_output.payload["issue_key"], "decoy");
+    assert_eq!(invocations.load(Ordering::SeqCst), 4);
+    assert_eq!(closes.load(Ordering::SeqCst), 4);
+    Ok(())
+}
