@@ -48,6 +48,18 @@ impl std::fmt::Display for PolicyDenied {
 }
 impl std::error::Error for PolicyDenied {}
 
+/// The explicit grant evaluated inside the policy transaction. Preserve the public denial reason.
+#[derive(Debug)]
+pub(crate) struct DeniedGrant {
+    pub grant: GrantSummary,
+    reason: String,
+}
+impl std::fmt::Display for DeniedGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
 #[derive(Debug)]
 pub struct RateLimited(pub &'static str);
 impl std::fmt::Display for RateLimited {
@@ -209,6 +221,9 @@ fn default_jit_ttl() -> i64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskRecord {
+    /// Grant snapshot at the committed decision; never serialized or exported with a task.
+    #[serde(skip)]
+    pub decided_grant: Option<Box<GrantSummary>>,
     pub id: String,
     pub context_id: String,
     pub iss: String,
@@ -417,6 +432,10 @@ pub trait PolicyStore: Send + Sync {
         registry: &CapabilityRegistry,
     ) -> Result<TaskRecord>;
     async fn sweep_expired(&self, now: i64) -> Result<u64>;
+    async fn sweep_expired_tasks(&self, now: i64) -> Result<Vec<TaskRecord>> {
+        self.sweep_expired(now).await?;
+        Ok(Vec::new())
+    }
 }
 
 pub fn format_utc(ts: i64) -> String {
@@ -433,6 +452,20 @@ pub struct SqlitePolicyStore {
 }
 
 impl SqlitePolicyStore {
+    async fn decision_snapshot(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        task: &TaskRecord,
+    ) -> Result<Option<Box<GrantSummary>>> {
+        let Some(id) = &task.grant_id else {
+            return Ok(None);
+        };
+        let row = sqlx::query("SELECT * FROM grants WHERE id=?1")
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await?;
+        Ok(Some(Box::new(Self::row_to_grant(&row)?)))
+    }
+
     pub async fn open(
         path: &Path,
         wallet_did: String,
@@ -558,6 +591,7 @@ impl SqlitePolicyStore {
         let jit_raw: Option<String> = row.try_get("jit_grant_json")?;
         let art_raw: Option<String> = row.try_get("artifact_json")?;
         Ok(TaskRecord {
+            decided_grant: None,
             id: row.try_get("id")?,
             context_id: row.try_get("context_id")?,
             iss: row.try_get("iss")?,
@@ -1236,8 +1270,10 @@ impl PolicyStore for SqlitePolicyStore {
                 .bind(&task_id)
                 .fetch_one(&mut *tx)
                 .await?;
+            let mut task = Self::row_to_task(&row)?;
+            task.decided_grant = Self::decision_snapshot(&mut tx, &task).await?;
             tx.commit().await?;
-            return Ok(IdempotentTaskResult::ExecuteNow(Self::row_to_task(&row)?));
+            return Ok(IdempotentTaskResult::ExecuteNow(task));
         }
 
         // 4. No standing grant matched — allow single-round-trip JIT if explicit `grant_id` was NOT
@@ -1293,6 +1329,15 @@ impl PolicyStore for SqlitePolicyStore {
             return Ok(IdempotentTaskResult::PendingAuth(Self::row_to_task(&row)?));
         }
 
+        if input.grant_id.is_some()
+            && let Some(row) = candidate_rows.first()
+        {
+            let snapshot = DeniedGrant {
+                grant: Self::row_to_grant(row)?,
+                reason: last_denial_reason.clone(),
+            };
+            return Err(anyhow::Error::new(PolicyDenied(last_denial_reason)).context(snapshot));
+        }
         Err(PolicyDenied(last_denial_reason).into())
     }
 
@@ -1535,8 +1580,11 @@ impl PolicyStore for SqlitePolicyStore {
                                     .bind(&task_id)
                                     .fetch_one(&mut *tx)
                                     .await?;
+                                let mut result = Self::row_to_task(&r)?;
+                                result.decided_grant =
+                                    Self::decision_snapshot(&mut tx, &result).await?;
                                 tx.commit().await?;
-                                return Self::row_to_task(&r);
+                                return Ok(result);
                             }
                         };
                         sqlx::query(
@@ -1565,8 +1613,10 @@ impl PolicyStore for SqlitePolicyStore {
                     .bind(&task_id)
                     .fetch_one(&mut *tx)
                     .await?;
+                let mut task = Self::row_to_task(&updated)?;
+                task.decided_grant = Self::decision_snapshot(&mut tx, &task).await?;
                 tx.commit().await?;
-                Self::row_to_task(&updated)
+                Ok(task)
             }
             TaskTransition::Deny { task_id } => {
                 let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
@@ -1706,23 +1756,37 @@ impl PolicyStore for SqlitePolicyStore {
     }
 
     async fn sweep_expired(&self, now: i64) -> Result<u64> {
+        let (expired, nonces) = self.sweep_expired_decisions(now).await?;
+        Ok(expired.len() as u64 + nonces)
+    }
+    async fn sweep_expired_tasks(&self, now: i64) -> Result<Vec<TaskRecord>> {
+        Ok(self.sweep_expired_decisions(now).await?.0)
+    }
+}
+
+impl SqlitePolicyStore {
+    pub(crate) async fn sweep_expired_decisions(&self, now: i64) -> Result<(Vec<TaskRecord>, u64)> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let t = sqlx::query(
             "UPDATE tasks SET state=?1, error='approval_expired', updated_at=?2
-             WHERE state=?3 AND expires_at<=?2",
+             WHERE state=?3 AND expires_at<=?2 RETURNING *",
         )
         .bind(STATE_CANCELED)
         .bind(now)
         .bind(STATE_AUTH_REQUIRED)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        .fetch_all(&mut *tx)
+        .await?;
         let n = sqlx::query("DELETE FROM nonces WHERE expires_at <= ?1")
             .bind(now)
             .execute(&mut *tx)
             .await?
             .rows_affected();
         tx.commit().await?;
-        Ok(t + n)
+        Ok((
+            t.iter()
+                .map(Self::row_to_task)
+                .collect::<Result<Vec<_>>>()?,
+            n,
+        ))
     }
 }

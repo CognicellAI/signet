@@ -57,9 +57,17 @@ class Demo:
         self.app = f"http://127.0.0.1:{args.port}"
         self.ui = f"http://localhost:{args.wallet_port}"
 
-    def spawn(self, *args):
+    def spawn(self, *args, wallet_telemetry=False):
+        allowed = {"PATH", "HOME", "TMPDIR", "LANG", "SSL_CERT_FILE"}
+        if wallet_telemetry:
+            allowed.update({
+                "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+                "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_SERVICE_NAME",
+                "OTEL_RESOURCE_ATTRIBUTES", "SIGNET_LOG", "SIGNET_AUDIT_CHECKPOINTS",
+            })
         proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, cwd=HERE,
-                                env={k: v for k, v in os.environ.items() if k in ("PATH","HOME","TMPDIR","LANG","SSL_CERT_FILE")})
+                                env={k: v for k, v in os.environ.items() if k in allowed})
         self.children.append(proc)
         return proc
 
@@ -135,7 +143,7 @@ class Demo:
                               "--service-url", base + "/a2a")
             proc = self.spawn(self.binary, "--dir", str(directory), "--passphrase-file", password, "serve",
                 "--listen", f"127.0.0.1:{public_port}", "--owner", f"127.0.0.1:{owner_port}",
-                "--public-url", base, "--history-dir", str(mirror))
+                "--public-url", base, "--history-dir", str(mirror), wallet_telemetry=True)
             token_file = directory / "owner.token"
             for _ in range(150):
                 if token_file.exists() or proc.poll() is not None:

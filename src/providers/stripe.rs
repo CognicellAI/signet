@@ -275,6 +275,12 @@ impl CapabilityAdapter for StripeRefundAdapter {
         })
     }
 
+    fn audit_target(&self, target: &Value) -> Option<String> {
+        let charge = target.get("charge")?.as_str()?;
+        validate_charge_id(charge).ok()?;
+        Some(format!("stripe:charge:{charge}"))
+    }
+
     fn summarize_args(&self, args: &Value) -> Result<Value> {
         let call = StripeRefund::parse(args.clone())?;
         Ok(json!({

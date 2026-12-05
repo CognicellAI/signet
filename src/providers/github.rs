@@ -167,6 +167,11 @@ impl CapabilityAdapter for GithubCommentAdapter {
         Ok(PolicyDecision::default())
     }
 
+    fn audit_target(&self, target: &Value) -> Option<String> {
+        let t: CommentGrantTarget = serde_json::from_value(target.clone()).ok()?;
+        Some(format!("github:issue:{}/{}#{}", t.owner, t.repo, t.issue))
+    }
+
     fn summarize_args(&self, args: &Value) -> Result<Value> {
         let c = Comment::parse(args.clone())?;
         Ok(json!({

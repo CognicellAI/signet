@@ -89,13 +89,16 @@ pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: boo
     let _lock = lock(dir)?;
     active(dir)?;
     ensure!(!output.try_exists()?, "output already exists");
-    let key = Vault::open(&dir.join("wallet.age"), pass)?
-        .identity
-        .context("missing identity")?;
+    let audit_vault = Vault::open(&dir.join("wallet.age"), pass)?;
+    let key = audit_vault.identity.as_ref().context("missing identity")?;
     let scid = key.scid()?;
-    let store =
-        SqlitePolicyStore::open(&dir.join("policy.sqlite"), key.did.clone(), scid.clone(), None)
-            .await?;
+    let store = SqlitePolicyStore::open(
+        &dir.join("policy.sqlite"),
+        key.did.clone(),
+        scid.clone(),
+        None,
+    )
+    .await?;
     check(&store.pool).await?;
     let temp = tempfile::tempdir_in(dir)?;
     let db = temp.path().join("snapshot.sqlite");
@@ -109,10 +112,12 @@ pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: boo
         fs::metadata(&db)?.len() + fs::metadata(dir.join("wallet.age"))?.len() < LIMIT / 2,
         "wallet exceeds v3 bundle size limit"
     );
+    let wallet_did = key.did.clone();
+    let wallet_scid = scid.clone();
     let bundle = Bundle {
         version: 3,
         kind: if handoff { "handoff" } else { "backup" }.into(),
-        wallet: key.did,
+        wallet: key.did.clone(),
         wallet_scid: scid,
         policy_sqlite: STANDARD.encode(fs::read(db)?),
         wallet_age: STANDARD.encode(fs::read(dir.join("wallet.age"))?),
@@ -129,6 +134,25 @@ pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: boo
         private_write(&dir.join("handed-off"), &encrypted, false)?;
     }
     private_write(output, &encrypted, false)?;
+    crate::telemetry::emit_portability_event(
+        std::sync::Arc::new(crate::custody::LocalCustody::new(
+            dir.join("wallet.age"),
+            pass.clone(),
+            audit_vault,
+        )),
+        wallet_did,
+        wallet_scid,
+        "signet.portability.export",
+        if handoff {
+            "wallet.exported_handoff"
+        } else {
+            "wallet.exported_backup"
+        },
+        None,
+        None,
+        None,
+    )
+    .await;
     Ok(())
 }
 
@@ -164,9 +188,8 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
         &STANDARD.decode(b.wallet_age)?,
         false,
     )?;
-    let key = Vault::open(&path.join("wallet.age"), pass)?
-        .identity
-        .context("missing identity")?;
+    let audit_vault = Vault::open(&path.join("wallet.age"), pass)?;
+    let key = audit_vault.identity.as_ref().context("missing identity")?;
     ensure!(key.did == b.wallet, "bundle identity mismatch");
     let hist = identity::validate_history(&key.did, &key.history)?;
     ensure!(hist.scid == b.wallet_scid, "bundle SCID mismatch");
@@ -176,8 +199,15 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
         &STANDARD.decode(b.policy_sqlite)?,
         false,
     )?;
-    let store =
-        SqlitePolicyStore::open(&path.join("policy.sqlite"), key.did, hist.scid, None).await?;
+    let wallet_did = key.did.clone();
+    let wallet_scid = hist.scid.clone();
+    let store = SqlitePolicyStore::open(
+        &path.join("policy.sqlite"),
+        key.did.clone(),
+        hist.scid,
+        None,
+    )
+    .await?;
     check(&store.pool).await?;
     let now = identity::now();
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -199,10 +229,12 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     .execute(&mut *tx)
     .await?;
     if !resume {
-        sqlx::query("UPDATE grants SET revoked=1, version=version+1, updated_at=?1 WHERE revoked=0")
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE grants SET revoked=1, version=version+1, updated_at=?1 WHERE revoked=0",
+        )
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
 
@@ -230,5 +262,24 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     }
     fs::File::open(dir)?.sync_all()?;
     fs::File::open(parent)?.sync_all()?;
+    crate::telemetry::emit_portability_event(
+        std::sync::Arc::new(crate::custody::LocalCustody::new(
+            dir.join("wallet.age"),
+            pass.clone(),
+            audit_vault,
+        )),
+        wallet_did,
+        wallet_scid,
+        "signet.portability.restore",
+        if resume {
+            "wallet.restored_handoff"
+        } else {
+            "wallet.restored_backup"
+        },
+        None,
+        None,
+        None,
+    )
+    .await;
     Ok(())
 }

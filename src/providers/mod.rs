@@ -168,6 +168,11 @@ pub trait CapabilityAdapter: Send + Sync {
     /// and any cumulative budget amount to reserve atomically before dispatch.
     fn evaluate_grant(&self, grant_target: &Value, args: &Value) -> Result<PolicyDecision>;
 
+    /// Allowlisted resource reference for security events, independent of free-form call arguments.
+    fn audit_target(&self, _target: &Value) -> Option<String> {
+        None
+    }
+
     fn summarize_args(&self, args: &Value) -> Result<Value>;
 
     #[allow(clippy::too_many_arguments)]
