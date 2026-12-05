@@ -3,7 +3,7 @@ use super::{
     PolicyDecision, ProviderStatus,
 };
 use crate::custody::CustodyBackend;
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -172,6 +172,11 @@ impl CapabilityAdapter for GithubCommentAdapter {
         Some(format!("github:issue:{}/{}#{}", t.owner, t.repo, t.issue))
     }
 
+    fn audit_execution_target(&self, args: &Value) -> Option<String> {
+        let c = Comment::parse(args.clone()).ok()?;
+        Some(format!("github:issue:{}/{}#{}", c.owner, c.repo, c.issue))
+    }
+
     fn summarize_args(&self, args: &Value) -> Result<Value> {
         let c = Comment::parse(args.clone())?;
         Ok(json!({
@@ -192,10 +197,16 @@ impl CapabilityAdapter for GithubCommentAdapter {
         args: &Value,
         _remaining_seconds: u64,
     ) -> Result<DispatchResult> {
-        let c = Comment::parse(args.clone())?;
-        let origin = egress.resolve_origin(GITHUB_ORIGIN)?;
-        let mut req = c.unauthenticated_request(egress.client(), &origin)?;
-        custody.inject_bearer(handle, "github", &mut req).await?;
+        let req = async {
+            let c = Comment::parse(args.clone())?;
+            let origin = egress.resolve_origin(GITHUB_ORIGIN)?;
+            let mut req = c.unauthenticated_request(egress.client(), &origin)?;
+            custody.inject_bearer(handle, "github", &mut req).await?;
+
+            anyhow::Ok(req)
+        }
+        .await
+        .context(super::BeforeDispatch("pre_dispatch_failure"))?;
 
         let reply = egress
             .client()

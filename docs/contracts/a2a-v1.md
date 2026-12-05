@@ -74,6 +74,8 @@ Every `POST /a2a` call MUST include `Authorization: SignetProof <compact_jws>`:
 - When a grant is assigned, the authenticated task includes `metadata.grant_id`. The caller can name that grant on later invocations. Each invocation still requires a fresh request proof and current authorization.
 - Retrying an identical `(iss, request_id)` returns the existing `<A2aTask>`. Mutating payload under an existing `(iss, request_id)` returns JSON-RPC error `-32010` (HTTP `409 Conflict`).
 
+A failed provider invocation carries its reason in `task.status.message.parts[0].text`. A reason of `outcome_unknown` means the operation may have taken effect. Signet retains the reserved call and spend and returns the same failed task on replay.
+
 ### 4.2 `GetTask` / `CancelTask` / `SubscribeToTask`
 
 - `params`: `{ "id": "<task_id>" }`

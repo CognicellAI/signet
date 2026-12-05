@@ -5,6 +5,7 @@
 //! `CapabilityRegistry::default_registry()`—without modifying `CustodyBackend`, `PolicyStore`,
 //! A2A transport, or Owner Control API handlers.
 
+pub mod declarative;
 pub mod github;
 pub mod s3;
 pub mod stripe;
@@ -35,6 +36,16 @@ impl std::fmt::Display for ProviderStatus {
 }
 impl std::error::Error for ProviderStatus {}
 
+/// Apply only to failures known to precede the authorized operation. Untagged
+/// adapter errors retain their reservation, including errors from third-party adapters.
+#[derive(Debug)]
+pub struct BeforeDispatch(pub &'static str);
+impl std::fmt::Display for BeforeDispatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 /// Universal enforcement boundary declaring where approved grant limits are enforced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -47,12 +58,12 @@ pub enum EnforcementBoundary {
     TargetEnforced { max_ttl_secs: u64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AdapterMeta {
     pub boundary: EnforcementBoundary,
     pub supports_idempotency_key: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub budget_field: Option<&'static str>,
+    pub budget_field: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -135,6 +146,20 @@ impl EgressClient {
         })
     }
 
+    /// Only the explicit loopback fixture transport may substitute its local server.
+    pub async fn send(&self, mut request: reqwest::Request) -> Result<reqwest::Response> {
+        crate::http_auth::https_url(request.url().as_str())?;
+        if let Some(base) = &self.override_origin {
+            let mut url = base.clone();
+            url.set_path(request.url().path());
+            url.set_query(request.url().query());
+            *request.url_mut() = url;
+        }
+        self.client
+            .execute(request)
+            .await
+            .map_err(|_| anyhow!("upstream transport failure"))
+    }
     pub fn client(&self) -> &reqwest::Client {
         &self.client
     }
@@ -151,16 +176,37 @@ impl EgressClient {
     }
 }
 
+pub async fn bounded_json(mut response: reqwest::Response) -> Result<Value> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            bytes.len() + chunk.len() <= 256 * 1024,
+            "upstream response exceeds limit"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| anyhow!("invalid upstream JSON"))
+}
+
 #[async_trait]
 pub trait CapabilityAdapter: Send + Sync {
-    fn operation(&self) -> &'static str;
-    fn provider_kind(&self) -> &'static str;
+    fn operation(&self) -> &str;
+    fn provider_kind(&self) -> &str;
     fn meta(&self) -> AdapterMeta;
-    fn description(&self) -> &'static str;
+    fn description(&self) -> &str;
+    fn manifest_digest(&self) -> Option<&str> {
+        None
+    }
     fn input_schema(&self) -> Value;
     fn grant_target_schema(&self) -> Value;
     fn output_schema(&self) -> Value;
 
+    fn invocation_target(&self, args: &Value) -> Result<Value> {
+        Ok(args.clone())
+    }
+    fn validate_approval_target(&self, _requested: &Value, approved: &Value) -> Result<()> {
+        self.validate_grant_target(approved)
+    }
     fn validate_args(&self, args: &Value) -> Result<()>;
     fn validate_grant_target(&self, target: &Value) -> Result<()>;
 
@@ -171,6 +217,12 @@ pub trait CapabilityAdapter: Send + Sync {
     /// Allowlisted resource reference for security events, independent of free-form call arguments.
     fn audit_target(&self, _target: &Value) -> Option<String> {
         None
+    }
+
+    /// Resource actually addressed by a validated invocation.
+    fn audit_execution_target(&self, args: &Value) -> Option<String> {
+        self.validate_args(args).ok()?;
+        self.audit_target(&self.invocation_target(args).ok()?)
     }
 
     fn summarize_args(&self, args: &Value) -> Result<Value>;
@@ -212,6 +264,10 @@ impl CapabilityRegistry {
         Self {
             adapters: Arc::new(map),
         }
+    }
+
+    pub fn register_manifest(&mut self, adapter: declarative::DeclarativeAdapter) {
+        Arc::make_mut(&mut self.adapters).insert(adapter.operation().into(), Arc::new(adapter));
     }
 
     pub fn get(&self, operation: &str) -> Result<&Arc<dyn CapabilityAdapter>> {

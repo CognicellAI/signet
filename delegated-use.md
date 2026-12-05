@@ -38,11 +38,14 @@ Every A2A 1.0 JSON-RPC request (`SendMessage`, `GetTask`, `CancelTask`, `Subscri
 ## 4. Unified `Task` engine, business idempotency & `CapabilityAdapter`
 
 1. **Business idempotency (`request_id`):** `SendMessage` requires a stable `request_id` inside its JSON `DataPart`. `(iss, request_id)` is unique per `tasks` row:
-   - Identical canonical request content returns the existing `Task` (`AUTH_REQUIRED`, `WORKING`, `COMPLETED`, `REJECTED`) without re-execution or extra quota consumption.
+   - Identical canonical request content returns the existing `Task` (including terminal failures) without re-execution or extra quota consumption.
    - Mutated content under the same `request_id` fails closed (`409 Conflict`).
 2. **Reserve-before-dispatch:** Quota (`used_calls += 1`) and cumulative budget (`budget_spent += amount`) are reserved inside SQLite before network dispatch. When `supports_idempotency_key` is true, upstream `Idempotency-Key` is derived deterministically from `SHA-256(wallet_scid || iss || request_id)`.
+   - Signet releases both reservations when it can establish that the authorized operation never left the wallet. Examples include a rejected preflight, a changed manifest, and credential preparation failure.
+   - Once the provider call starts, an HTTP error, MCP tool error, timeout, or invalid result can leave its effect unknown. Signet records `TASK_STATE_FAILED` with reason `outcome_unknown`, retains both reservations, and returns the same task on an identical retry. Recovery of an interrupted working task follows the same rule. Reconcile the provider’s state before authorizing another attempt.
+   - Grant events describe the approved scope. Invocation events identify the actual target using validated values from the adapter’s declared target fields. A grant covering multiple charges can therefore omit a charge reference while each refund task identifies its charge.
 3. **Universal `CapabilityAdapter` enforcement boundaries:**
-   - **`WalletExecuted`:** Adapter constructs the upstream HTTP request from scratch against a hardcoded allowlisted HTTPS origin via `EgressClient` (no proxy, no redirects, guarded DNS), injects credentials at dispatch, and returns strictly allowlisted output fields (stripping PII and upstream headers).
+   - **`WalletExecuted`:** Adapter constructs the upstream HTTP request from scratch against a built-in or owner-pinned HTTPS origin via `EgressClient` (no proxy, no redirects, guarded DNS), injects credentials at dispatch, and returns strictly allowlisted output fields (stripping PII and upstream headers).
    - **`TargetEnforced { max_ttl_secs }`:** Wallet performs pure local cryptography (e.g., AWS S3 SigV4 presigned GET) bounded by `min(grant_remaining, max_ttl_secs)`. Owner UI states that issued artifacts remain active until expiry. After `artifact_expires_at`, `GetTask` and retries redact the expired artifact (`artifact.expired: true`) and never silently re-mint.
 4. **Unified A2A 1.0 `Task` states:** `TASK_STATE_SUBMITTED`, `TASK_STATE_AUTH_REQUIRED`, `TASK_STATE_WORKING`, `TASK_STATE_COMPLETED`, `TASK_STATE_FAILED`, `TASK_STATE_CANCELED`, `TASK_STATE_REJECTED`.
 
@@ -57,3 +60,7 @@ Every A2A 1.0 JSON-RPC request (`SendMessage`, `GetTask`, `CancelTask`, `Subscri
 | `TargetEnforced` expiry redaction | Expired S3 presigned URL returns `artifact.expired: true` with URL omitted; new `request_id` required to mint again (respecting `limit_calls` and revocation). |
 | Portability (Case 5A & Case 5B) | Service Move (same DID) and Portable Domain Rename (`did:webvh` rename, immutable `wallet_scid`, dead old host) both preserve active/revoked grants, reject old DID `aud`, and block source issuance. |
 | Multi-owner isolation | Two connected owners (Alice & Carol) against one shared agent DID: cross-wallet calls fail `aud` check, and each owner's tasks/grants/artifacts remain strictly isolated. |
+| Declarative grant and transfer | Changing the installed manifest or either SQLite pin prevents dispatch. Backup restores reviewed definitions with revoked grants. The stdio bridge signs the same wallet A2A request and uses the same approval and budget rules. |
+| Failed write accounting | A pre-dispatch failure releases both the call and spend. A dispatched write with an ambiguous result consumes both. Same-ID retries return the original task, and a fresh request cannot reuse a consumed single-use grant. |
+| Provider authorization | Owner-initiated OAuth checks the resource, issuer, state, and PKCE verifier. Concurrent requests share a refresh and custody persists its rotated token before sending the provider request. |
+| Pinned MCP output | Only a result conforming to the installed schema is projected. Tool errors, unapproved text fallbacks, resource links, and catalog notifications cannot become artifacts. |

@@ -10,7 +10,7 @@
 | [0006](0006-access-requests-and-task-continuation.md) | Request wallet access during an agent task and continue it after approval | Superseded by [0007](0007-a2a-wallet-agent-architecture.md) |
 | [0007](0007-a2a-wallet-agent-architecture.md) | A2A 1.0 Deterministic Wallet Agent Architecture | Accepted (`v3-a2a` branch) |
 | [0008](0008-wallet-security-observability.md) | Export wallet security decisions through OpenTelemetry | Accepted |
-| [0009](0009-declarative-capability-manifests.md) | Declarative Capability Manifests and Generic HTTP Custody | Proposed |
+| [0009](0009-declarative-capability-manifests.md) | Declarative Capability Manifests and Generic HTTP Custody | Accepted |
 | [0010](0010-pluggable-pep-pdp-boundary.md) | Pluggable PEP/PDP Authorization Boundary (`PolicyDecisionPoint`) | Proposed |
 
 The [v3 proposal](../v3-a2a-wallet-agent-proposal.md) and [A2A wire contract](../contracts/a2a-v1.md) define the architecture and delivery gates. The [delegated-use contract](../../delegated-use.md) defines behavior shared by implementations.

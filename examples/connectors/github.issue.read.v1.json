@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "operation": "github.issue.read.v1",
+  "provider": "github",
+  "transport": "http",
+  "auth_scheme": "bearer",
+  "origin": "https://api.github.com",
+  "method": "GET",
+  "path_template": "/repos/{owner}/{repo}/issues/{issue}",
+  "redirects": false,
+  "supports_idempotency_key": false,
+  "idempotency_header": null,
+  "budget_field": null,
+  "param_bindings": {
+    "owner": {
+      "in": "path"
+    },
+    "repo": {
+      "in": "path"
+    },
+    "issue": {
+      "in": "path"
+    }
+  },
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "owner",
+      "repo",
+      "issue"
+    ],
+    "properties": {
+      "owner": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "asciiClass": "slug"
+      },
+      "repo": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "asciiClass": "slug"
+      },
+      "issue": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100000000
+      }
+    }
+  },
+  "grant_target_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "owner",
+      "repo",
+      "issue"
+    ],
+    "properties": {
+      "owner": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "repo": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "issue": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100000000
+      }
+    }
+  },
+  "target_matchers": [
+    {
+      "arg": "owner",
+      "target": "owner",
+      "op": "exact"
+    },
+    {
+      "arg": "repo",
+      "target": "repo",
+      "op": "exact"
+    },
+    {
+      "arg": "issue",
+      "target": "issue",
+      "op": "exact"
+    }
+  ],
+  "step_up_rules": [],
+  "target_ref_template": "github:issue:{owner}/{repo}#{issue}",
+  "output_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "state"
+    ],
+    "properties": {
+      "state": {
+        "type": "string",
+        "enum": [
+          "open",
+          "closed"
+        ]
+      }
+    }
+  },
+  "output_projection": {
+    "state": "/state"
+  },
+  "success_status": 200
+}

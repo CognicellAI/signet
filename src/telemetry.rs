@@ -353,6 +353,8 @@ pub struct AuditFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enforcement_boundary: Option<String>,
@@ -1182,6 +1184,7 @@ impl TelemetrySink {
                 | "a2a.protocol_rejected"
                 | "owner.csrf_blocked"
                 | "owner.auth_rejected"
+                | "account.oauth_callback_failed"
         );
         let surface = draft
             .surface

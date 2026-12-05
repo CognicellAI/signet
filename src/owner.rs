@@ -34,6 +34,7 @@ use tower::limit::ConcurrencyLimitLayer;
 struct OwnerState {
     service: Arc<WalletService>,
     allowed_hosts: Arc<Vec<String>>,
+    oauth: crate::oauth::Flow,
 }
 
 #[derive(Deserialize)]
@@ -191,6 +192,81 @@ async fn put_settings(
     {
         Ok(settings) => Json(settings).into_response(),
         Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid wallet settings"),
+    }
+}
+
+// Provider redirects carry no owner bearer. The authenticated start, one-time
+// state, pinned issuer and PKCE verifier bind this callback to its owner.
+async fn oauth_callback(
+    State(st): State<OwnerState>,
+    headers: HeaderMap,
+    query: Result<Query<crate::oauth::Callback>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let trace = TraceContext::from_traceparent(None);
+    let result = async {
+        if !host_allowed(&headers, &st.allowed_hosts) {
+            return Err((StatusCode::FORBIDDEN, "host_rejected"));
+        }
+        let Query(reply) =
+            query.map_err(|_| (StatusCode::BAD_REQUEST, "oauth_callback_malformed"))?;
+        let (handle, credential) = st
+            .oauth
+            .finish(&st.service.egress, reply)
+            .await
+            .map_err(|reason| (StatusCode::BAD_REQUEST, reason))?;
+        st.service
+            .connect_account_traced(handle, credential, &trace)
+            .await
+            .map_err(|_| (StatusCode::BAD_REQUEST, "oauth_account_rejected"))?;
+        Ok(())
+    }
+    .await;
+    let mut response = match result {
+        Ok(()) => (
+            StatusCode::OK,
+            "Provider connected. You may close this page.",
+        )
+            .into_response(),
+        Err((status, reason)) => {
+            st.service.telemetry.emit_event(
+                &trace,
+                ConnectionEventDraft {
+                    category: "account",
+                    event_type: "account.oauth_callback_failed",
+                    surface: Some("owner"),
+                    outcome: "denied",
+                    reason_code: Some(reason.into()),
+                    ..Default::default()
+                },
+            );
+            (
+                status,
+                "Connection failed. Start a new authorization in Signet.",
+            )
+                .into_response()
+        }
+    };
+    for (name, value) in [
+        ("cache-control", "no-store"),
+        ("referrer-policy", "no-referrer"),
+        (
+            "content-security-policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        ),
+        ("x-content-type-options", "nosniff"),
+    ] {
+        response.headers_mut().insert(name, value.parse().unwrap());
+    }
+    response
+}
+
+async fn start_oauth(
+    State(st): State<OwnerState>,
+    Json(setup): Json<crate::oauth::Connect>,
+) -> Response {
+    match st.oauth.start(&st.service.egress, setup).await {
+        Ok(url) => Json(json!({"authorization_url":url})).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "provider discovery failed"),
     }
 }
 
@@ -386,13 +462,16 @@ pub fn allowed_loopback_hosts(addr: SocketAddr) -> Vec<String> {
 }
 
 pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
+    let oauth = crate::oauth::Flow::new(bound_addr);
     let state = OwnerState {
+        oauth,
         service,
         allowed_hosts: Arc::new(allowed_loopback_hosts(bound_addr)),
     };
     let api: Router<OwnerState> = Router::new()
         .route("/wallet", get(get_wallet))
         .route("/settings", put(put_settings))
+        .route("/oauth/start", post(start_oauth))
         .route("/accounts", get(list_accounts).post(connect_account))
         .route("/accounts/{handle}", delete(delete_account))
         .route("/agents", get(list_agents))
@@ -411,6 +490,7 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
     Router::new()
         .nest("/api/v1", api)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .route("/oauth/callback", get(oauth_callback))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(ConcurrencyLimitLayer::new(32))
         .with_state(state)

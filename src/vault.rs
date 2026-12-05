@@ -8,6 +8,11 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 #[derive(Serialize, Deserialize, Clone, Zeroize, ZeroizeOnDrop)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Credential {
+    HttpAuth {
+        provider: String,
+        origin: String,
+        auth: Box<crate::http_auth::HttpAuthScheme>,
+    },
     Stripe {
         api_key: Zeroizing<String>,
     },
@@ -30,8 +35,9 @@ pub struct AccountSummary {
 }
 
 impl Credential {
-    pub fn provider_kind(&self) -> &'static str {
+    pub fn provider_kind(&self) -> &str {
         match self {
+            Self::HttpAuth { provider, .. } => provider,
             Self::Stripe { .. } => "stripe",
             Self::Github { .. } => "github",
             Self::S3 { .. } => "s3",
@@ -40,6 +46,29 @@ impl Credential {
 
     pub fn validate(&self) -> Result<()> {
         match self {
+            Self::HttpAuth {
+                provider,
+                origin,
+                auth,
+            } => {
+                ensure!(
+                    crate::identity::valid_request_id(provider),
+                    "invalid provider"
+                );
+                crate::http_auth::origin(origin)?;
+                if let crate::http_auth::HttpAuthScheme::OAuth2 { client, .. } = auth.as_ref()
+                    && let Some(resource) = &client.resource
+                {
+                    ensure!(
+                        crate::http_auth::https_url(resource)?
+                            .origin()
+                            .ascii_serialization()
+                            == *origin,
+                        "OAuth resource origin mismatch"
+                    );
+                }
+                auth.validate()
+            }
             Self::Stripe { api_key } => {
                 ensure!(
                     !api_key.is_empty()
@@ -204,4 +233,27 @@ impl Vault {
         self.credentials.insert(id, value);
         Ok(())
     }
+}
+
+pub fn read_pass(path: Option<&Path>) -> Result<SecretString> {
+    let text = match path {
+        Some(p) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(
+                    fs::metadata(p)?.permissions().mode() & 0o077 == 0,
+                    "passphrase file must be owner-only"
+                );
+            }
+            Zeroizing::new(fs::read_to_string(p)?)
+        }
+        None => Zeroizing::new(rpassword::prompt_password("Wallet passphrase: ")?),
+    };
+    let phrase = text.trim_end_matches(['\r', '\n']);
+    ensure!(
+        phrase.len() >= 15,
+        "use a passphrase of at least 15 characters"
+    );
+    Ok(SecretString::from(phrase.to_owned()))
 }

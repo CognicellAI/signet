@@ -61,6 +61,15 @@ pub trait CustodyBackend: Send + Sync {
         request: &mut reqwest::Request,
     ) -> Result<()>;
 
+    async fn inject_http_auth(
+        &self,
+        handle: &str,
+        provider: &str,
+        scheme: &str,
+        request: &mut reqwest::Request,
+        egress: &crate::providers::EgressClient,
+    ) -> Result<()>;
+
     /// `TargetEnforced` pure cryptographic capability minting: presign an S3 GET request
     /// without network I/O.
     async fn presign_s3_get(
@@ -76,15 +85,31 @@ pub struct LocalCustody {
     path: PathBuf,
     passphrase: SecretString,
     vault: Arc<Mutex<Vault>>,
+    handle_locks: Mutex<BTreeMap<String, std::sync::Weak<Mutex<()>>>>,
 }
 
 impl LocalCustody {
     pub fn new(path: PathBuf, passphrase: SecretString, vault: Vault) -> Self {
         Self {
+            handle_locks: Mutex::default(),
             path,
             passphrase,
             vault: Arc::new(Mutex::new(vault)),
         }
+    }
+
+    async fn handle_lock(&self, handle: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.handle_locks.lock().await;
+            locks.retain(|_, v| v.strong_count() > 0);
+            let entry = locks.entry(handle.into()).or_default();
+            entry.upgrade().unwrap_or_else(|| {
+                let lock = Arc::new(Mutex::new(()));
+                *entry = Arc::downgrade(&lock);
+                lock
+            })
+        };
+        lock.lock_owned().await
     }
 
     async fn persist_locked(&self, vault: &Vault) -> Result<()> {
@@ -112,6 +137,7 @@ impl CustodyBackend for LocalCustody {
     }
 
     async fn connect(&self, handle: String, credential: Credential) -> Result<()> {
+        let _guard = self.handle_lock(&handle).await;
         let mut vault = self.vault.lock().await;
         vault.insert(handle.clone(), credential)?;
         if let Err(err) = self.persist_locked(&vault).await {
@@ -122,6 +148,7 @@ impl CustodyBackend for LocalCustody {
     }
 
     async fn disconnect(&self, handle: &str) -> Result<()> {
+        let _guard = self.handle_lock(handle).await;
         let mut vault = self.vault.lock().await;
         let removed = vault
             .credentials
@@ -177,6 +204,7 @@ impl CustodyBackend for LocalCustody {
         let secret: &str = match cred {
             Credential::Stripe { api_key } => api_key.as_str(),
             Credential::Github { token } => token.as_str(),
+            Credential::HttpAuth { .. } => anyhow::bail!("requires origin-bound HTTP auth"),
             Credential::S3 { .. } => anyhow::bail!("S3 credentials do not use bearer injection"),
         };
         let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {secret}"))?;
@@ -185,6 +213,73 @@ impl CustodyBackend for LocalCustody {
             .headers_mut()
             .insert(reqwest::header::AUTHORIZATION, value);
         Ok(())
+    }
+
+    async fn inject_http_auth(
+        &self,
+        handle: &str,
+        provider: &str,
+        scheme: &str,
+        request: &mut reqwest::Request,
+        egress: &crate::providers::EgressClient,
+    ) -> Result<()> {
+        let _guard = self.handle_lock(handle).await;
+        let mut auth = {
+            let vault = self.vault.lock().await;
+            let credential = vault
+                .credentials
+                .get(handle)
+                .context("credential unavailable")?;
+            match credential {
+                Credential::HttpAuth {
+                    provider: p,
+                    origin,
+                    auth,
+                } => {
+                    ensure!(
+                        p == provider
+                            && auth.kind() == scheme
+                            && request.url().origin().ascii_serialization() == *origin,
+                        "credential destination or scheme mismatch"
+                    );
+                    auth.validate()?;
+                    if !auth.needs_refresh() {
+                        return auth.attach(request);
+                    }
+                    auth.clone()
+                }
+                Credential::Github { .. } | Credential::Stripe { .. } => {
+                    let origin = match credential {
+                        Credential::Github { .. } => crate::providers::github::GITHUB_ORIGIN,
+                        _ => "https://api.stripe.com",
+                    };
+                    ensure!(
+                        scheme == "bearer"
+                            && request.url().origin().ascii_serialization() == origin,
+                        "credential destination mismatch"
+                    );
+                    drop(vault);
+                    return self.inject_bearer(handle, provider, request).await;
+                }
+                _ => anyhow::bail!("unsupported credential"),
+            }
+        };
+        auth.refresh(egress).await?;
+        let mut vault = self.vault.lock().await;
+        let Some(Credential::HttpAuth { auth: stored, .. }) = vault.credentials.get_mut(handle)
+        else {
+            anyhow::bail!("credential disconnected")
+        };
+        let previous = std::mem::replace(stored, auth.clone());
+        if let Err(e) = self.persist_locked(&vault).await {
+            if let Some(Credential::HttpAuth { auth: stored, .. }) =
+                vault.credentials.get_mut(handle)
+            {
+                *stored = previous;
+            }
+            return Err(e);
+        }
+        auth.attach(request)
     }
 
     async fn presign_s3_get(
