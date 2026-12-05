@@ -931,8 +931,8 @@ async fn connector_author_controls_linear_issue_mapping_across_mcp_sessions() ->
     let dir = tempdir()?;
     let wd = dir.path().join("wallet");
     let wallet = init_wallet_dir(&wd, "https://alice.example", false).await?;
-    let create_manifest = include_bytes!("../../examples/connectors/linear.issue.create.v1.json");
-    let read_manifest = include_bytes!("../../examples/connectors/linear.issue.read.v1.json");
+    let create_manifest = include_bytes!("../../examples/connectors/linear.issue.create.v2.json");
+    let read_manifest = include_bytes!("../../examples/connectors/linear.issue.read.v3.json");
     install(&wd, &wallet, create_manifest).await?;
     install(&wd, &wallet, read_manifest).await?;
     let svc = runtime::open(&wd, pass(), None).await?;
@@ -997,8 +997,8 @@ async fn connector_author_controls_linear_issue_mapping_across_mcp_sessions() ->
         }
     });
     let e = mock(Router::new().route("/mcp", routes)).await?;
-    let create = svc.registry.get("linear.issue.create.v1")?;
-    let read = svc.registry.get("linear.issue.read.v1")?;
+    let create = svc.registry.get("linear.issue.create.v2")?;
+    let read = svc.registry.get("linear.issue.read.v3")?;
     let args = json!({"team":"example","title":"Sample issue"});
     let result = create
         .execute(svc.custody.as_ref(), &e, "alice", None, &args, &args, 60)
@@ -1006,9 +1006,9 @@ async fn connector_author_controls_linear_issue_mapping_across_mcp_sessions() ->
         .payload;
     assert_eq!(
         result,
-        json!({"issue_key":"DEMO-42","title":"Sample issue","url":"https://example.org/issue/DEMO-42"})
+        json!({"id":"DEMO-42","title":"Sample issue","url":"https://example.org/issue/DEMO-42"})
     );
-    let args = json!({"id":result["issue_key"]});
+    let args = json!({"id":result["id"]});
     let invoke = || read.execute(svc.custody.as_ref(), &e, "alice", None, &args, &args, 60);
     assert_eq!(invoke().await?.payload, result);
     let drift = invoke().await.expect_err("missing declared ID must fail");
@@ -1023,7 +1023,7 @@ async fn connector_author_controls_linear_issue_mapping_across_mcp_sessions() ->
     );
     // A builder can publish an explicit new mapping if the provider really renames the field.
     let mut revised: Value = serde_json::from_slice(read_manifest)?;
-    revised["operation"] = json!("linear.issue.read.v2");
+    revised["operation"] = json!("linear.issue.read.v4");
     let schema = &mut revised["upstream_output_schema"];
     let id = schema["properties"]
         .as_object_mut()
@@ -1032,13 +1032,18 @@ async fn connector_author_controls_linear_issue_mapping_across_mcp_sessions() ->
         .unwrap();
     schema["properties"]["identifier"] = id;
     schema["required"] = json!(["identifier", "title", "url"]);
-    revised["output_projection"]["issue_key"] = json!("/identifier");
+    revised["output_schema"] = revised["upstream_output_schema"].clone();
+    revised["output_projection"]
+        .as_object_mut()
+        .unwrap()
+        .remove("id");
+    revised["output_projection"]["identifier"] = json!("/identifier");
     let revision = DeclarativeAdapter::parse(&serde_json::to_vec(&revised)?)?;
     assert_ne!(revision.manifest_digest(), read.manifest_digest());
     let revised_output = revision
         .execute(svc.custody.as_ref(), &e, "alice", None, &args, &args, 60)
         .await?;
-    assert_eq!(revised_output.payload["issue_key"], "decoy");
+    assert_eq!(revised_output.payload["identifier"], "decoy");
     assert_eq!(invocations.load(Ordering::SeqCst), 4);
     assert_eq!(closes.load(Ordering::SeqCst), 4);
     Ok(())

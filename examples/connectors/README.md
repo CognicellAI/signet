@@ -53,9 +53,13 @@ The MCP importer takes one stateless HTTPS catalog snapshot. A tool annotation i
 
 The [Stripe manifest](stripe.refund.create.v1.json) illustrates a single same-origin GET before a mutation. It verifies the charge ID, currency and cumulative refunded amount, then assembles an idempotent form POST. The wallet budget and the provider preflight cover distinct limits. Provider and wallet state can change between two separate HTTP requests.
 
+## Preserve the provider’s contract
+
+Use the provider’s published MCP tool schema or OpenAPI response schema as the source of truth for field names and types. Record the operation, protocol or API version, and source alongside the connector. For a pass-through operation, keep the original names, types, and values of the fields the owner permits. Select the smallest useful subset. If a tool publishes only an input schema, identify any output projection based on documentation or observed responses and test it against a fixture. An example gives evidence of a shape without guaranteeing it. If a required field changes, surface the mismatch for review. [MCP tool output schemas](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#output-schema) · [OpenAPI media type schema](https://spec.openapis.org/oas/v3.1.1.html#media-type-object)
+
 ## Patch a connector when a provider changes
 
-The Linear create connector sends only the approved team and title to the provider. Its output projection maps the provider’s `/id` field to `issue_key`. Bob can pass that value as the `id` input of a separately authorized read. The key identifies the issue. Alice’s credential stays in custody throughout. [Create manifest](linear.issue.create.v1.json) · [Read manifest](linear.issue.read.v1.json)
+The Linear create connector sends the approved team and title. It passes through the observed provider fields `id`, `title`, and `url` under their original names. Bob supplies the returned `id` directly as the read operation’s `id`. The issue ID identifies a record. Alice’s wallet still checks authorization for the read. These manifests describe the fields observed in Linear’s MCP JSON text result. They do not claim that Linear published this as a formal output schema. Earlier versions remain available for pinned grants. [Create manifest](linear.issue.create.v2.json) · [Read manifest](linear.issue.read.v3.json)
 
 Both manifests set `initialize_session: true` for the pinned MCP protocol version. Signet negotiates a fresh session, accepts JSON or bounded SSE replies, and uses the same authenticated endpoint throughout the call. The transport sends the tool invocation once. A disconnection after dispatch leaves an ambiguous write charged. [MCP Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
