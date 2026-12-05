@@ -1184,6 +1184,7 @@ impl TelemetrySink {
                 | "a2a.protocol_rejected"
                 | "owner.csrf_blocked"
                 | "owner.auth_rejected"
+                | "account.oauth_callback_failed"
         );
         let surface = draft
             .surface

@@ -326,17 +326,20 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
     use sha2::{Digest, Sha256};
     let challenge = Arc::new(Mutex::new(String::new()));
     let expected = challenge.clone();
+    let redirect = Arc::new(Mutex::new(String::new()));
+    let registered = redirect.clone();
     let refreshes = Arc::new(AtomicUsize::new(0));
     let n = refreshes.clone();
     let e=mock(Router::new()
         .route("/.well-known/oauth-protected-resource/api",get(||async{Json(json!({"resource":"https://api.github.com/api","authorization_servers":["https://as.example/tenant"]}))}))
         .route("/.well-known/oauth-authorization-server/tenant",get(||async{Json(json!({"issuer":"https://as.example/tenant","authorization_endpoint":"https://as.example/authorize","token_endpoint":"https://as.example/token","code_challenge_methods_supported":["S256"],"authorization_response_iss_parameter_supported":true}))}))
         .route("/token",post(move|h:HeaderMap,Form(body):Form<HashMap<String,String>>|{
-            let challenge=expected.clone();let n=n.clone();async move{
+            let challenge=expected.clone();let registered=registered.clone();let n=n.clone();async move{
                 assert_eq!(body["resource"],"https://api.github.com/api");
                 assert_eq!(h["authorization"],format!("Basic {}",base64::engine::general_purpose::STANDARD.encode("client:client-secret")));
                 assert!(!body.contains_key("client_secret") && !body.contains_key("client_id"));
                 Json(if body["grant_type"]=="authorization_code"{
+                    assert_eq!(body["redirect_uri"],*registered.lock().await);
                     assert_eq!(body["code"],"good");assert_eq!(*challenge.lock().await,B64.encode(Sha256::digest(body["code_verifier"].as_bytes())));
                     json!({"token_type":"bearer","access_token":"initial","expires_in":1,"refresh_token":"rotate-once"})
                 }else{
@@ -360,6 +363,7 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
     let addr = spawn_owner_api(svc.clone()).await?;
     let base = format!("http://{addr}");
     let client = reqwest::Client::new();
+    *redirect.lock().await = format!("{base}/oauth/callback");
     let setup = json!({"client_auth_method":"client_secret_basic","client_secret":"client-secret","client_id":"client","issuer":"https://as.example/tenant","resource":"https://api.github.com/api","provider":"github","handle":"alice","scopes":["read"]});
     assert_eq!(
         client
@@ -370,39 +374,31 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
             .status(),
         401
     );
-    let form_url = format!("{base}/oauth/connect");
-    assert_eq!(client.get(&form_url).send().await?.status(), 200);
-    let form = form_urlencoded::Serializer::new(String::new())
-        .extend_pairs([
-            ("owner", svc.owner_token.as_str()),
-            ("provider", "github"),
-            ("handle", "form"),
-            ("issuer", "https://as.example/tenant"),
-            ("resource", "https://api.github.com/api"),
-            ("method", "none"),
-            ("client_id", "form-client"),
-            ("secret", ""),
-            ("scopes", "read"),
-        ])
-        .finish();
-    let browser = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let submit = |origin: &str| {
-        browser
-            .post(&form_url)
-            .header("origin", origin)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(form.clone())
-    };
-    assert_eq!(submit("https://other.example").send().await?.status(), 403);
-    let reply = submit(&base).send().await?;
-    assert_eq!(reply.status(), 303);
-    assert!(
-        reply.headers()["location"]
-            .to_str()?
-            .starts_with("https://as.example/authorize?")
+    assert_eq!(
+        client
+            .get(format!("{base}/oauth/connect"))
+            .bearer_auth(&svc.owner_token)
+            .send()
+            .await?
+            .status(),
+        404
     );
+    assert_eq!(
+        client
+            .post(format!("{base}/oauth/connect"))
+            .bearer_auth(&svc.owner_token)
+            .send()
+            .await?
+            .status(),
+        404
+    );
+    let malformed = client
+        .get(format!("{base}/oauth/callback?code=private-callback-code"))
+        .send()
+        .await?;
+    assert_eq!(malformed.status(), 400);
+    assert_eq!(malformed.headers()["cache-control"], "no-store");
+    assert!(!malformed.text().await?.contains("private-callback-code"));
     let start = || async {
         let r: Value = client
             .post(format!("{base}/api/v1/oauth/start"))
@@ -438,6 +434,27 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
             .status(),
         400
     );
+    let refused = start().await?;
+    let denial = client
+        .get(url::Url::parse_with_params(
+            &format!("{base}/oauth/callback"),
+            [
+                ("state", refused.as_str()),
+                ("iss", "https://as.example/tenant"),
+                ("error", "private-provider-error"),
+                ("access_token", "private-callback-token"),
+            ],
+        )?)
+        .send()
+        .await?;
+    assert_eq!(denial.status(), 400);
+    assert_eq!(
+        callback(refused.clone(), "https://as.example/tenant")
+            .send()
+            .await?
+            .status(),
+        400
+    );
     let wrong = start().await?;
     assert_eq!(
         callback(wrong.clone(), "https://other.example")
@@ -456,6 +473,15 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
     let state = start().await?;
     assert_eq!(
         callback(state.clone(), "https://as.example/tenant")
+            .header("host", "elsewhere.example")
+            .send()
+            .await?
+            .status(),
+        403
+    );
+    assert_eq!(
+        callback(state.clone(), "https://as.example/tenant")
+            .header("host", format!("localhost:{}", addr.port()))
             .send()
             .await?
             .status(),
@@ -468,6 +494,37 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
             .status(),
         400
     );
+    let failed: Vec<_> = svc
+        .telemetry
+        .recent_events(&Default::default())
+        .into_iter()
+        .filter(|event| event.event_type == "account.oauth_callback_failed")
+        .collect();
+    for reason in [
+        "host_rejected",
+        "oauth_callback_malformed",
+        "oauth_provider_denied",
+        "oauth_state_unknown",
+        "oauth_issuer_mismatch",
+    ] {
+        assert!(
+            failed
+                .iter()
+                .any(|event| event.reason_code.as_deref() == Some(reason)),
+            "missing {reason}"
+        );
+    }
+    let audit = serde_json::to_string(&failed)?;
+    for private in [
+        &refused[..],
+        "private-callback-code",
+        "private-provider-error",
+        "private-callback-token",
+        "unsolicited",
+        "https://other.example",
+    ] {
+        assert!(!audit.contains(private));
+    }
     let inject = || async {
         let mut req = e.client().get("https://api.github.com/api").build()?;
         svc.custody
@@ -568,8 +625,277 @@ fn connector_schema_jcs_grant_bounds_and_header_validation() -> Result<()> {
     let args = json!({"owner":"acme","repo":"web-ui","issue":1,"body":"hello"});
     let target = json!({"owner":["acme","internal"],"repo":"web-","issue":1});
     adapter.evaluate_grant(&target, &args)?;
+    assert_eq!(
+        adapter.audit_execution_target(&args).as_deref(),
+        Some("github:issue:acme/web-ui#1")
+    );
     let mut wrong = args.clone();
     wrong["owner"] = json!("other");
     assert!(adapter.evaluate_grant(&target, &wrong).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocation() -> Result<()> {
+    use signet_core::policy::STATE_FAILED;
+    let dir = tempdir()?;
+    let wd = dir.path().join("wallet");
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir(&mirror)?;
+    let wallet = init_wallet_dir(&wd, "https://alice.example", false).await?;
+    let bob = init_wallet_dir(&dir.path().join("agent"), "https://bob.example", false).await?;
+    write_mirror(&mirror, &bob.did, &bob.history)?;
+    let http = include_bytes!("../../examples/connectors/stripe.refund.create.v1.json");
+    install(&wd, &wallet, http).await?;
+    const MCP_REFUND: &str = "stripe.refund.tool.v1";
+    let mut mcp: Value = serde_json::from_slice(http)?;
+    for (k, v) in [
+        ("operation", json!(MCP_REFUND)),
+        ("transport", json!("mcp_http")),
+        ("path_template", json!("/mcp")),
+        ("tool", json!("refund")),
+        ("protocol_version", json!("2025-11-25")),
+        ("param_bindings", json!({})),
+        ("preflight", Value::Null),
+        ("upstream_output_schema", mcp["output_schema"].clone()),
+    ] {
+        mcp[k] = v;
+    }
+    install(&wd, &wallet, &serde_json::to_vec(&mcp)?).await?;
+    const OAUTH_REFUND: &str = "stripe.refund.oauth.v1";
+    let mut oauth: Value = serde_json::from_slice(http)?;
+    oauth["operation"] = json!(OAUTH_REFUND);
+    oauth["auth_scheme"] = json!("oauth2");
+    install(&wd, &wallet, &serde_json::to_vec(&oauth)?).await?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let http_calls = calls.clone();
+    let mcp_calls = calls.clone();
+    let refresh_attempts = Arc::new(AtomicUsize::new(0));
+    let upstream = Router::new()
+        .route("/token", post(move || {
+            let first = refresh_attempts.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                } else {
+                    (StatusCode::OK, Json(json!({
+                        "token_type":"bearer", "access_token":"renewed", "expires_in":3600
+                    })))
+                }
+            }
+        }))
+        .route("/v1/charges/{id}", get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+            let currency = if id == "ch_preflight" { "eur" } else { "usd" };
+            Json(json!({"id":id, "currency":currency, "amount_refunded":0}))
+        }))
+        .route("/v1/refunds", post(move |Form(form): Form<HashMap<String,String>>| async move {
+            http_calls.fetch_add(1, Ordering::SeqCst);
+            match form["charge"].as_str() {
+                "ch_http" => (StatusCode::UNPROCESSABLE_ENTITY, "upstream-private".to_owned()),
+                "ch_json" => (StatusCode::OK, "invalid JSON".to_owned()),
+                "ch_timeout" => std::future::pending().await,
+                "ch_projection" => (StatusCode::OK, "{}".to_owned()),
+                charge => (StatusCode::OK, json!({
+                    "id":"re_1", "status":"succeeded", "amount":25, "currency":"usd", "charge":charge
+                }).to_string()),
+            }
+        }))
+        .route("/mcp", post(move |Json(req): Json<Value>| async move {
+            mcp_calls.fetch_add(1, Ordering::SeqCst);
+            Json(json!({"jsonrpc":"2.0", "id":req["id"], "result":{
+                "isError":true, "content":[{"type":"text","text":"upstream-private"}]
+            }}))
+        }));
+    let svc = runtime::open_with_config(
+        &wd,
+        pass(),
+        RuntimeConfig {
+            egress: mock(upstream).await?,
+            history_dir: Some(mirror),
+            ..Default::default()
+        },
+    )
+    .await?;
+    for (handle, auth) in [
+        ("alice", json!({"scheme":"bearer", "token":"private-token"})),
+        (
+            "alice-oauth",
+            json!({"scheme":"oauth2", "token_url":"https://issuer.example/token",
+            "client_auth_method":"none", "client_id":"test", "refresh_token":"private-refresh"}),
+        ),
+    ] {
+        let credential = serde_json::from_value(json!({
+            "type":"http_auth", "provider":"stripe", "origin":"https://api.stripe.com", "auth":auth
+        }))?;
+        svc.connect_account(handle.to_owned(), credential).await?;
+    }
+    browser_connect(&svc, &bob, "https://bob.example", "test").await?;
+    let base = format!("http://{}", spawn_public_a2a(svc.clone()).await?);
+    let client = reqwest::Client::new();
+    for (op, charge, reason, units) in [
+        (
+            STRIPE_REFUND,
+            "ch_preflight",
+            Some("pre_dispatch_failure"),
+            0,
+        ),
+        (OAUTH_REFUND, "ch_refresh", Some("pre_dispatch_failure"), 0),
+        (STRIPE_REFUND, "ch_drift", Some("manifest_drift"), 0),
+        (STRIPE_REFUND, "ch_timeout", Some("outcome_unknown"), 1),
+        (STRIPE_REFUND, "ch_http", Some("outcome_unknown"), 1),
+        (STRIPE_REFUND, "ch_projection", Some("outcome_unknown"), 1),
+        (STRIPE_REFUND, "ch_json", Some("outcome_unknown"), 1),
+        (MCP_REFUND, "ch_tool", Some("outcome_unknown"), 1),
+        (STRIPE_REFUND, "ch_ok", None, 1),
+    ] {
+        let credential_handle = if op == OAUTH_REFUND {
+            "alice-oauth"
+        } else {
+            "alice"
+        };
+        let grant = svc
+            .create_grant(&NewGrant {
+                op: op.into(),
+                agent_did: bob.did.clone(),
+                credential_handle: credential_handle.into(),
+                target: json!({"max_amount_cents":25,"currency":"usd"}),
+                step_up: true,
+                limit_calls: 1,
+                budget_max: Some(25),
+                approval_ttl: 300,
+                expires_at: identity::now() + 600,
+                pinned_kid: None,
+            })
+            .await?;
+        let frame = |id: &str, target: &str| {
+            let data = json!({
+                "wallet_did":wallet.did, "request_id":id, "grant_id":grant.id, "op":op, "action":"invoke",
+                "args":{"charge":target,"currency":"usd","amount_cents":25,"reason":"requested_by_customer"}
+            });
+            json!({"jsonrpc":"2.0","id":id,"method":"SendMessage","params":{"message":{
+                "role":"ROLE_USER", "messageId":id, "parts":[{"data":data}]
+            }}})
+        };
+        let before = calls.load(Ordering::SeqCst);
+        let rpc = frame(charge, charge);
+        let (_, pending) =
+            send_a2a_rpc(&client, &base, &bob, &wallet.did, &rpc, REQUEST_PROOF_TYP).await?;
+        let task = &pending["result"]["task"];
+        assert_eq!(task["status"]["state"], STATE_AUTH_REQUIRED, "{pending}");
+        // Make the installed pin change exactly between reservation and dispatch.
+        let drift_db = if charge == "ch_drift" {
+            let db = sqlx::SqlitePool::connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new().filename(wd.join("policy.sqlite")),
+            )
+            .await?;
+            sqlx::query("CREATE TRIGGER change_pin_after_reserving AFTER UPDATE OF used_calls ON grants
+                         WHEN NEW.used_calls > OLD.used_calls BEGIN
+                         UPDATE manifests SET manifest_sha256='changed' WHERE operation=NEW.op; END")
+                .execute(&db).await?;
+            Some(db)
+        } else {
+            None
+        };
+        let decided = svc
+            .approve_task(
+                task["id"].as_str().unwrap(),
+                serde_json::from_value(json!({}))?,
+            )
+            .await?;
+        if let Some(db) = drift_db {
+            sqlx::query("DROP TRIGGER change_pin_after_reserving")
+                .execute(&db)
+                .await?;
+            sqlx::query("UPDATE manifests SET manifest_sha256=? WHERE operation=?")
+                .bind(&grant.manifest_sha256)
+                .bind(op)
+                .execute(&db)
+                .await?;
+            db.close().await;
+        }
+        assert_eq!(decided.error.as_deref(), reason);
+        assert_eq!(
+            decided.state,
+            if reason.is_some() {
+                STATE_FAILED
+            } else {
+                STATE_COMPLETED
+            }
+        );
+        let committed = svc
+            .list_grants()
+            .await?
+            .into_iter()
+            .find(|g| g.id == grant.id)
+            .unwrap();
+        assert_eq!(
+            (committed.used_calls, committed.budget_spent),
+            (units, 25 * units)
+        );
+        let (_, retry) =
+            send_a2a_rpc(&client, &base, &bob, &wallet.did, &rpc, REQUEST_PROOF_TYP).await?;
+        assert_eq!(retry["result"]["task"]["id"], decided.id);
+        assert_eq!(retry["result"]["task"]["status"]["state"], decided.state);
+        if let Some(reason) = reason {
+            assert_eq!(
+                retry["result"]["task"]["status"]["message"]["parts"][0]["text"],
+                reason
+            );
+        }
+        let events = svc.telemetry.recent_events(&Default::default());
+        let scope = events
+            .iter()
+            .find(|e| e.event_type == "grant.created" && e.grant_id.as_ref() == Some(&grant.id))
+            .unwrap();
+        assert_eq!(scope.audit.target_ref, None);
+        let target_ref = format!("stripe:charge:{charge}");
+        for kind in [
+            "task.auth_required",
+            "task.approved",
+            if reason.is_some() {
+                "task.failed"
+            } else {
+                "task.completed"
+            },
+        ] {
+            let event = events
+                .iter()
+                .find(|e| e.event_type == kind && e.task_id.as_ref() == Some(&decided.id))
+                .unwrap();
+            assert_eq!(
+                event.audit.target_ref.as_deref(),
+                Some(target_ref.as_str()),
+                "{kind}"
+            );
+            if kind == "task.failed" {
+                assert_eq!(event.reason_code.as_deref(), reason);
+                assert_eq!(event.used_calls, Some(units));
+                assert_eq!(event.audit.budget_spent, Some(25 * units));
+            }
+        }
+        let audit = serde_json::to_string(&events)?;
+        for private in ["requested_by_customer", "private-token", "upstream-private"] {
+            assert!(!audit.contains(private));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), before + units as usize);
+        let next = frame(&format!("{charge}-again"), "ch_ok");
+        let (status, next) =
+            send_a2a_rpc(&client, &base, &bob, &wallet.did, &next, REQUEST_PROOF_TYP).await?;
+        if units == 0 {
+            let pending = &next["result"]["task"];
+            assert_eq!(pending["status"]["state"], STATE_AUTH_REQUIRED);
+            let recovered = svc
+                .approve_task(
+                    pending["id"].as_str().unwrap(),
+                    serde_json::from_value(json!({}))?,
+                )
+                .await?;
+            assert_eq!(recovered.state, STATE_COMPLETED);
+            assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+        } else {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{next}");
+            assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+        }
+    }
     Ok(())
 }

@@ -217,7 +217,7 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "UPDATE tasks SET state='TASK_STATE_FAILED', error='interrupted', updated_at=?1
+        "UPDATE tasks SET state='TASK_STATE_FAILED', error='outcome_unknown', updated_at=?1
          WHERE state='TASK_STATE_WORKING'",
     )
     .bind(now)

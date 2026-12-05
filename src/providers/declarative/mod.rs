@@ -1,8 +1,8 @@
 mod document;
 mod schema;
 use super::{
-    AdapterMeta, CapabilityAdapter, DispatchResult, EgressClient, EnforcementBoundary,
-    PolicyDecision, ProviderStatus, bounded_json,
+    AdapterMeta, BeforeDispatch, CapabilityAdapter, DispatchResult, EgressClient,
+    EnforcementBoundary, PolicyDecision, ProviderStatus, bounded_json,
 };
 use crate::{custody::CustodyBackend, http_auth, identity};
 use anyhow::{Context, Result, bail, ensure};
@@ -415,22 +415,117 @@ impl DeclarativeAdapter {
         self.output.validate(&projected)?;
         Ok(projected)
     }
-    async fn fetch(
+    async fn authenticated_request(
         &self,
         req: reqwest::RequestBuilder,
         c: &dyn CustodyBackend,
         e: &EgressClient,
         h: &str,
-    ) -> Result<(u16, Value)> {
+    ) -> Result<reqwest::Request> {
         let mut req = req.header("User-Agent", "signet-core").build()?;
         c.inject_http_auth(h, &self.m.provider, &self.m.auth_scheme, &mut req, e)
             .await?;
+        Ok(req)
+    }
+    async fn fetch(e: &EgressClient, req: reqwest::Request) -> Result<(u16, Value)> {
         let resp = e.send(req).await?;
         let status = resp.status().as_u16();
         if !resp.status().is_success() {
             return Err(ProviderStatus(status).into());
         };
         Ok((status, bounded_json(resp).await?))
+    }
+    async fn prepare(
+        &self,
+        c: &dyn CustodyBackend,
+        e: &EgressClient,
+        h: &str,
+        idem: Option<&str>,
+        target: &Value,
+        args: &Value,
+    ) -> Result<(reqwest::Request, String)> {
+        self.evaluate_grant(target, args)?;
+        if let Some(f) = &self.m.preflight {
+            let lookup = self
+                .authenticated_request(e.client().get(self.url(&f.path, args)?), c, e, h)
+                .await?;
+            let (_, doc) = Self::fetch(e, lookup).await?;
+            for a in &f.assertions {
+                let observed = doc.pointer(&a.pointer).context("missing preflight field")?;
+                let limit = a
+                    .arg
+                    .as_ref()
+                    .and_then(|k| args.get(k))
+                    .or_else(|| a.target.as_ref().and_then(|k| target.get(k)))
+                    .context("missing assertion bound")?;
+                let ok = if a.op == "exact" && a.add_arg.is_none() {
+                    observed == limit
+                } else {
+                    let add = match &a.add_arg {
+                        Some(k) => args[k].as_i64().context("invalid preflight addition")?,
+                        None => 0,
+                    };
+                    let n = observed
+                        .as_i64()
+                        .and_then(|x| x.checked_add(add))
+                        .context("invalid preflight amount")?;
+                    let bound = limit.as_i64().context("invalid preflight limit")?;
+                    match a.op.as_str() {
+                        "lte" => n <= bound,
+                        "gte" => n >= bound,
+                        _ => n == bound,
+                    }
+                };
+                if !ok {
+                    return Err(ProviderStatus(409).into());
+                }
+            }
+        }
+        let mut url = self.url(&self.m.path_template, args)?;
+        let mut body = Map::new();
+        let mut form = Vec::new();
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (k, b) in &self.m.param_bindings {
+            let Some(v) = args.get(k) else { continue };
+            let n = b.name.as_deref().unwrap_or(k);
+            match b.location.as_str() {
+                "path" | "preflight" => {}
+                "query" => {
+                    url.query_pairs_mut().append_pair(n, &scalar(v)?);
+                }
+                "json_body" => set_pointer(&mut body, b.pointer.as_deref().unwrap(), v.clone())?,
+                "form" => form.push((n.to_string(), scalar(v)?)),
+                "header" => {
+                    headers.insert(http_auth::header(n)?, scalar(v)?.parse()?);
+                }
+                _ => bail!("unknown binding"),
+            }
+        }
+        if let Some(n) = &self.m.idempotency_header {
+            headers.insert(
+                http_auth::header(n)?,
+                idem.context("missing idempotency key")?.parse()?,
+            );
+        }
+        let mut req = e
+            .client()
+            .request(self.m.method.parse()?, url)
+            .headers(headers);
+        let id = identity::nonce();
+        if self.m.transport == "mcp_http" {
+            req=req.header("MCP-Protocol-Version",self.m.protocol_version.as_ref().unwrap()).header("Accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":self.m.tool,"arguments":args}}));
+        } else if !body.is_empty() {
+            req = req.json(&body);
+        } else if !form.is_empty() {
+            req = req
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(
+                    form_urlencoded::Serializer::new(String::new())
+                        .extend_pairs(form)
+                        .finish(),
+                );
+        }
+        Ok((self.authenticated_request(req, c, e, h).await?, id))
     }
 }
 #[async_trait]
@@ -478,6 +573,26 @@ impl CapabilityAdapter for DeclarativeAdapter {
             let s = scalar(v.get(k).context("missing target")?)?;
             ensure!(slug(&s), "unsafe audit value");
             Ok(s)
+        })
+        .ok()
+    }
+    fn audit_execution_target(&self, args: &Value) -> Option<String> {
+        self.validate_args(args).ok()?;
+        template(&self.m.target_ref_template, |key| {
+            let mut matches = self
+                .m
+                .target_matchers
+                .iter()
+                .chain(&self.m.step_up_rules)
+                .filter(|rule| rule.target == key);
+            let source = &matches.next().context("missing audit binding")?.arg;
+            ensure!(
+                matches.all(|rule| rule.arg == *source),
+                "ambiguous audit binding"
+            );
+            let value = scalar(args.get(source).context("missing audit identifier")?)?;
+            ensure!(slug(&value), "unsafe audit identifier");
+            Ok(value)
         })
         .ok()
     }
@@ -579,87 +694,11 @@ impl CapabilityAdapter for DeclarativeAdapter {
         args: &Value,
         _remaining: u64,
     ) -> Result<DispatchResult> {
-        self.evaluate_grant(target, args)?;
-        if let Some(f) = &self.m.preflight {
-            let (_, doc) = self
-                .fetch(e.client().get(self.url(&f.path, args)?), c, e, h)
-                .await?;
-            for a in &f.assertions {
-                let observed = doc.pointer(&a.pointer).context("missing preflight field")?;
-                let limit = a
-                    .arg
-                    .as_ref()
-                    .and_then(|k| args.get(k))
-                    .or_else(|| a.target.as_ref().and_then(|k| target.get(k)))
-                    .context("missing assertion bound")?;
-                let ok = if a.op == "exact" && a.add_arg.is_none() {
-                    observed == limit
-                } else {
-                    let add = match &a.add_arg {
-                        Some(k) => args[k].as_i64().context("invalid preflight addition")?,
-                        None => 0,
-                    };
-                    let n = observed
-                        .as_i64()
-                        .and_then(|x| x.checked_add(add))
-                        .context("invalid preflight amount")?;
-                    let bound = limit.as_i64().context("invalid preflight limit")?;
-                    match a.op.as_str() {
-                        "lte" => n <= bound,
-                        "gte" => n >= bound,
-                        _ => n == bound,
-                    }
-                };
-                if !ok {
-                    return Err(ProviderStatus(409).into());
-                }
-            }
-        }
-        let mut url = self.url(&self.m.path_template, args)?;
-        let mut body = Map::new();
-        let mut form = Vec::new();
-        let mut headers = reqwest::header::HeaderMap::new();
-        for (k, b) in &self.m.param_bindings {
-            let Some(v) = args.get(k) else { continue };
-            let n = b.name.as_deref().unwrap_or(k);
-            match b.location.as_str() {
-                "path" | "preflight" => {}
-                "query" => {
-                    url.query_pairs_mut().append_pair(n, &scalar(v)?);
-                }
-                "json_body" => set_pointer(&mut body, b.pointer.as_deref().unwrap(), v.clone())?,
-                "form" => form.push((n.to_string(), scalar(v)?)),
-                "header" => {
-                    headers.insert(http_auth::header(n)?, scalar(v)?.parse()?);
-                }
-                _ => bail!("unknown binding"),
-            }
-        }
-        if let Some(n) = &self.m.idempotency_header {
-            headers.insert(
-                http_auth::header(n)?,
-                idem.context("missing idempotency key")?.parse()?,
-            );
-        }
-        let mut req = e
-            .client()
-            .request(self.m.method.parse()?, url)
-            .headers(headers);
-        let id = identity::nonce();
-        if self.m.transport == "mcp_http" {
-            req=req.header("MCP-Protocol-Version",self.m.protocol_version.as_ref().unwrap()).header("Accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":self.m.tool,"arguments":args}}));
-        } else if !body.is_empty() {
-            req = req.json(&body);
-        } else if !form.is_empty() {
-            req = req
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .body(
-                    form_urlencoded::Serializer::new(String::new())
-                        .extend_pairs(form)
-                        .finish(),
-                );
-        }
-        let (status, mut raw) = self.fetch(req, c, e, h).await?;
+        let (req, id) = self
+            .prepare(c, e, h, idem, target, args)
+            .await
+            .context(BeforeDispatch("pre_dispatch_failure"))?;
+        let (status, mut raw) = Self::fetch(e, req).await?;
         ensure!(
             self.m.success_status.is_none_or(|s| s == status),
             "unexpected provider status"

@@ -36,6 +36,16 @@ impl std::fmt::Display for ProviderStatus {
 }
 impl std::error::Error for ProviderStatus {}
 
+/// Apply only to failures known to precede the authorized operation. Untagged
+/// adapter errors retain their reservation, including errors from third-party adapters.
+#[derive(Debug)]
+pub struct BeforeDispatch(pub &'static str);
+impl std::fmt::Display for BeforeDispatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 /// Universal enforcement boundary declaring where approved grant limits are enforced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -207,6 +217,12 @@ pub trait CapabilityAdapter: Send + Sync {
     /// Allowlisted resource reference for security events, independent of free-form call arguments.
     fn audit_target(&self, _target: &Value) -> Option<String> {
         None
+    }
+
+    /// Resource actually addressed by a validated invocation.
+    fn audit_execution_target(&self, args: &Value) -> Option<String> {
+        self.validate_args(args).ok()?;
+        self.audit_target(&self.invocation_target(args).ok()?)
     }
 
     fn summarize_args(&self, args: &Value) -> Result<Value>;
