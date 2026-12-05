@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How Bob’s agent reviews Alice’s weekly report · Signet</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f5f5f5;
+      --ink: #2d3142;
+      --muted: #4f5d75;
+      --rule: #bfc0c0;
+      --accent: #bf4520;
+      --sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --serif: 'Instrument Serif', Georgia, serif;
+      --mono: 'Geist Mono', ui-monospace, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 var(--sans); }
+    main { width: min(100%, 1056px); margin: auto; padding: 32px 40px 28px; }
+    header { border-top: 2px solid var(--ink); }
+    .status { margin: 14px 0 12px; font: 600 12px/1.4 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+    h1, h2, p, figure { margin: 0; }
+    h1, h2 { font-family: var(--serif); font-weight: 400; letter-spacing: -.035em; }
+    h1 { max-width: 900px; font-size: clamp(34px, 4.6vw, 54px); line-height: 1.06; }
+    .intro { max-width: 800px; margin: 12px 0 24px; font-size: 19px; color: var(--muted); }
+    .phases { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; align-items: start; }
+    section { min-width: 0; border-top: 1px solid var(--rule); }
+    h2 { margin: 14px 0 8px; font-size: 31px; line-height: 1.12; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    svg { display: block; width: 100%; min-width: 340px; font-family: var(--sans); }
+    .step { font-size: 18px; font-weight: 600; fill: var(--ink); }
+    .body { font-size: 14px; fill: var(--muted); }
+    .number { font: 600 12px var(--mono); text-anchor: middle; fill: var(--ink); }
+    .quote { font: italic 18px var(--serif); fill: var(--ink); }
+    .quote-label { font: 600 10px var(--mono); letter-spacing: 1px; fill: var(--muted); }
+    figcaption { margin-top: 12px; padding-top: 16px; border-top: 1px solid var(--rule); color: var(--muted); }
+    figcaption strong { color: var(--ink); }
+    @media (max-width: 850px) {
+      main { padding: 22px 16px; max-width: 560px; }
+      .phases { grid-template-columns: 1fr; gap: 0; }
+      .intro { font-size: 17px; }
+      h2 { font-size: 28px; }
+    }
+    @media print {
+      main { width: 100%; max-width: none; padding: 0; }
+      .phases { grid-template-columns: 1fr 1fr; gap: 24px; }
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+      figure { break-inside: avoid; }
+      @page { size: landscape; margin: 12mm; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="status">Signet · Proposed demo</p>
+    <h1>How Bob’s agent reviews Alice’s weekly report</h1>
+    <p class="intro">Alice chooses what Bob’s agent may access. Once she approves, the review can run even when she’s signed out.</p>
+  </header>
+  <figure>
+    <div class="phases">
+      <section aria-labelledby="setup">
+        <h2 id="setup">Once, with Alice</h2>
+        <div class="diagram-container">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 336" role="img" aria-labelledby="weekly-report-setup-title weekly-report-setup-desc">
+            <title id="weekly-report-setup-title">Alice connects and approves a recurring grant</title>
+            <desc id="weekly-report-setup-desc">Alice clicks Connect Signet in Bob’s app, pairs her wallet with his agent, then approves automatic issuance of up to four download links for her weekly close report over thirty days.</desc>
+            <path d="M14 36 V93" fill="none" stroke="#bfc0c0"/>
+            <circle cx="14" cy="22" r="12" fill="#f5f5f5" stroke="#4f5d75"/>
+            <text x="14" y="26" class="number">1</text>
+            <text x="38" y="27" class="step">Alice opens Bob’s accounting app</text>
+            <text x="38" y="50" class="body">She clicks <tspan font-weight="650">Connect Signet</tspan> to pair her wallet</text>
+            <text x="38" y="70" class="body">with Bob’s agent. The report is still private.</text>
+            <circle cx="14" cy="108" r="12" fill="#bf4520"/>
+            <text x="14" y="112" class="number" style="fill:white">2</text>
+            <text x="38" y="113" class="step">Alice approves in Signet</text>
+            <text x="38" y="136" class="body">Her wallet identifies Bob’s agent and shows</text>
+            <text x="38" y="156" class="body">the access it needs for the review.</text>
+            <rect x="38" y="176" width="298" height="140" fill="#f0ebe8" rx="4"/>
+            <rect x="38" y="176" width="3" height="140" fill="#bf4520"/>
+            <text x="54" y="199" class="quote-label">ALICE’S APPROVAL</text>
+            <text x="54" y="226" class="quote">“Give Bob’s agent links to</text>
+            <text x="54" y="249" class="quote">my weekly close report.”</text>
+            <text x="54" y="279" class="body">Up to 4 download links in 30 days.</text>
+            <text x="54" y="300" class="body">Allow automatically within those limits.</text>
+          </svg>
+        </div>
+      </section>
+      <section aria-labelledby="weekly">
+        <h2 id="weekly">Each Monday, automatically</h2>
+        <div class="diagram-container">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 336" role="img" aria-labelledby="weekly-report-run-title weekly-report-run-desc">
+            <title id="weekly-report-run-title">Bob’s app starts a review each Monday</title>
+            <desc id="weekly-report-run-desc">Bob’s app starts the job, AGS signs for his agent, KennelAMS sends the request over its MCP connection, Signet checks Alice’s grant and issues a short-lived link, and the agent reads the report directly from storage and returns a summary.</desc>
+            <path d="M14 36 V89 M14 120 V185 M14 216 V265" fill="none" stroke="#bfc0c0"/>
+            <g fill="#f5f5f5" stroke="#4f5d75">
+              <circle cx="14" cy="22" r="12"/><circle cx="14" cy="104" r="12"/>
+              <circle cx="14" cy="200" r="12"/><circle cx="14" cy="280" r="12"/>
+            </g>
+            <g class="number"><text x="14" y="26">3</text><text x="14" y="108">4</text><text x="14" y="204">5</text><text x="14" y="284">6</text></g>
+            <text x="38" y="27" class="step">Bob’s app starts the review</text>
+            <text x="38" y="50" class="body">It asks Bob’s agent, hosted in KennelAMS,</text>
+            <text x="38" y="70" class="body">to review Alice’s latest report.</text>
+            <text x="38" y="109" class="step">The agent asks Signet for a link</text>
+            <text x="38" y="132" class="body">AGS signs to prove which agent is calling.</text>
+            <text x="38" y="152" class="body">KennelAMS uses its usual tool connection</text>
+            <text x="38" y="172" class="body">(MCP) to reach the wallet’s /mcp address.</text>
+            <text x="38" y="205" class="step">Signet checks Alice’s permission</text>
+            <text x="38" y="228" class="body">It checks the signature, report and limits.</text>
+            <text x="38" y="248" class="body">If allowed, it issues a short-lived link.</text>
+            <text x="38" y="285" class="step">The agent reads the report</text>
+            <text x="38" y="308" class="body">It opens the link directly at storage (S3)</text>
+            <text x="38" y="328" class="body">and returns a summary to Alice in Bob’s app.</text>
+          </svg>
+        </div>
+      </section>
+    </div>
+    <figcaption><strong>Alice can stop future access in Signet.</strong> If she revokes the grant, it expires, or all four links have been issued, Signet refuses the next request. A link already issued can still work until it expires.</figcaption>
+  </figure>
+</main>
+</body>
+</html>
