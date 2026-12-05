@@ -9,7 +9,6 @@ Run these commands from the repository root. Use an initialized, stopped wallet.
 ```sh
 cargo build --locked --release --bin signet-core
 cargo build --locked --features import --bin signet-import
-cargo build --locked --bin signet-mcp-bridge
 target/release/signet-core --dir "$wallet" manifest add examples/connectors/github.issue.read.v1.json
 target/release/signet-core --dir "$wallet" manifest add examples/connectors/github.issue.comment.v1.json
 ```
@@ -65,7 +64,7 @@ Both manifests set `initialize_session: true` for the pinned MCP protocol versio
 
 By default, the wallet rejects extra upstream fields. A builder may set `discard_unlisted_upstream_fields: true` to discard extra top-level fields before validating the declared upstream schema. The output projection then selects only reviewed values. If a required field disappears or changes type, validation fails. Signet never searches for an alternative field or coerces a value to make it fit. The builder can publish a new operation version with the corrected schema and projection. Alice installs that version and authorizes it separately. Her existing grants stay pinned to the original definition.
 
-## Call from a DID agent or local MCP client
+## Call from a DID agent over A2A
 
 The [A2A wire contract](../../docs/contracts/a2a-v1.md) describes pairing, grants, task polling and request proofs. The JSON part for one read looks like this:
 
@@ -73,15 +72,7 @@ The [A2A wire contract](../../docs/contracts/a2a-v1.md) describes pairing, grant
 {"action":"invoke","op":"github.issue.read.v1","wallet_did":"<Alice DID>","grant_id":"<approved grant>","request_id":"<stable ID for this read>","args":{"owner":"acme","repo":"project","issue":42}}
 ```
 
-A local MCP client can launch the bridge as its stdio server. Use an enrolled standalone agent identity and the wallet DID and endpoint verified during pairing.
-
-```sh
-target/debug/signet-mcp-bridge --dir "$agent_dir" --passphrase-file "$agent_pass_file" \
-  --wallet "$wallet_did" --endpoint "$wallet_url/a2a" --grant "$grant_id" \
-  --manifest examples/connectors/github.issue.read.v1.json
-```
-
-The client calls the operation with `request_id` and `args`. Reuse that business request ID if delivery is uncertain. Each transmission gets a fresh proof. A task awaiting owner approval can be polled with `signet.get_task`.
+The agent signs each transmission. An identical business request ID recovers the original wallet task. After approval, the caller can collect the result with a signed A2A `GetTask` request.
 
 ## Acceptance evidence
 
@@ -92,6 +83,8 @@ On December 5, 2026, Bob's staging KennelAMS DID agent sent two governed A2A cal
 | Issue read | `6936c52b-f343-5335-af04-8827166f072e` | `tsk_8s72B0N25kxZkQMURIIP6A` | The issue state matched the wallet projection, `open`. |
 | Issue comment | `cfc59976-612d-5709-8699-7e7702bd1d9a` | `tsk_PvyvTvCOi61KqV7WYYZTqw` | Comment `7438245970` matched the authorized body, author and issue. Cleanup deleted that comment and a subsequent GET returned 404. |
 
-The live run used a GitHub CLI bearer credential supplied to the wallet. OAuth discovery, callback validation and refresh rotation were exercised with a loopback test issuer. The test restored staging signing and recipient permissions, revoked the disposable management credential, and removed the disposable tunnel.
+The GitHub run used a GitHub CLI bearer credential supplied to the wallet. OAuth discovery, callback validation and refresh rotation were exercised with a loopback test issuer. The test restored staging signing and recipient permissions, revoked the disposable management credential, and removed the disposable tunnel.
 
-Run `cargo test --locked --all-features` to exercise signed A2A, the local bridge, SQLite and file pin changes, export/restore, OpenAPI import, MCP response projection, PKCE, and concurrent refresh.
+The live Linear run verified OAuth-backed provider MCP and an approved read through the same agent-facing A2A interface. [Execution and app handoff](../../docs/operations/acceptance.md#declarative-connectors-on-main)
+
+Run `cargo test --locked --all-features` to exercise signed A2A, SQLite and file pin changes, export/restore, OpenAPI import, MCP response projection, PKCE, and concurrent refresh.

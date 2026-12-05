@@ -56,7 +56,7 @@ HIPAA’s **Minimum Necessary Standard** requires disclosing only the minimum pr
 - **Overlooked problem:** Early-stage B2B AI startups routinely stall in enterprise security review because large buyers refuse to hand OAuth refresh tokens or API keys to a small startup’s cloud.
 - **Signet play:** The AI startup flips the trust pitch: *"Our servers never touch your credentials. Run this `8.7 MB` Apache-2.0 Signet Wallet Agent inside your own VPC, connect our agent’s `did:webvh` over A2A 1.0, and enforce your own dollar, resource, and approval limits."* Signet becomes a **deal-unblocker** for AI vendors, creating natural B2B2B pull.
 
-### 2. A "Non-Human Firewall" for local dev tools & CI runners *(with future `signet-mcp-bridge`)*
+### 2. A "Non-Human Firewall" for local dev tools & CI runners *([experimental local bridge](experimental/local-mcp-bridge.md))*
 - **Overlooked problem:** Developers and CI pipelines routinely expose `~/.aws/credentials`, `NPM_TOKEN`, `GITHUB_TOKEN`, and `STRIPE_API_KEY` directly to local coding agents and open-source skills. One compromised skill or prompt injection exfiltrates every secret on the machine or publishes a trojanized package.
 - **Signet play:** Strip raw secrets out of `.env` and CI runner environments completely. Put credentials in a local Signet Wallet Agent (using A2A directly in CI or a lightweight local MCP bridge for desktop IDEs): *"Coding agent can deploy to `staging` automatically, but `npm publish` or `prod` requires my 1-tap approval."* A compromised skill cannot steal a secret that does not exist in its process environment.
 

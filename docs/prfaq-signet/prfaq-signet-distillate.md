@@ -3,7 +3,7 @@ title: "PRD Distillate for Signet (v3)"
 type: llm-distillate
 source: "prfaq-signet.md"
 created: "2026-12-02"
-updated: "2026-12-04"
+updated: "2026-12-05"
 ---
 
 # Signet · PRD Distillate (v3 · A2A 1.0 Wallet Agent)
@@ -27,10 +27,10 @@ updated: "2026-12-04"
 ## Key Architecture Decisions (ADR-0007 · `v3-a2a`)
 
 - **Strict A2A `v1.0.0` JSON-RPC primary surface (`src/a2a.rs`):** `/.well-known/did.json`, `/.well-known/did.jsonl`, DID-signed `/.well-known/agent-card.json` (`supportedInterfaces`, `capabilities.extensions`, `httpAuthSecurityScheme`, `securityRequirements`, `typ: "JOSE"`, configurable `agent_card_visibility: "minimal" | "full"`), and `POST /a2a` (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask` SSE).
-- **MCP deferred out of v3 core:** Removed `src/mcp.rs` and `rmcp`; Layer 2 (`WalletService`) stays transport-agnostic so a local `signet-mcp-bridge` stdio CLI can be added later without changing `signet-core`.
+- **Caller and provider transports:** Agents call Signet over signed A2A. The wallet can use provider-side MCP. The separate stdio caller bridge is experimental. [ADR-0011](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md)
 - **One Signet-agnostic proof contract (`Authorization: SignetProof <jws>`):** Accepts `request-proof+jwt` and `ags-request-proof+jwt` (`EdDSA` + `ES256`, `purpose: "request-integrity"`, `content_sha256` over exact raw HTTP request body bytes), binding all A2A 1.0 methods identically while staying immune to reverse-proxy/tunnel header rewriting.
 - **Browser-mediated, account-bound Connect:** Initiated from Alice’s authenticated browser session in Bob’s app, confirmed inside Alice’s authenticated Owner UI (`/api/v1/connect/inspect` → `/api/v1/connect/confirm`) showing verified `app_origin`, `agent_did`, and `account_label`; unconnected `/a2a` callers fail `403` with zero queue spam.
-- **Unified `TaskEngine` + 5-table SQLite (`settings`, `agents`, `grants`, `tasks`, `nonces`):** Replaces v2’s dual `attempts` + `access_requests` lifecycles and 30-method store with a 14-method `PolicyStore`, `UNIQUE(iss, request_id)` business idempotency, reserve-before-dispatch quota + cumulative `budget_max`, and expired `TargetEnforced` artifact redaction (`expired: true`, URL omitted).
+- **Unified `TaskEngine` + SQLite policy state and manifest pins:** Replaces v2’s dual `attempts` + `access_requests` lifecycles and 30-method store with a 14-method `PolicyStore`, `UNIQUE(iss, request_id)` business idempotency, reserve-before-dispatch quota + cumulative `budget_max`, and expired `TargetEnforced` artifact redaction (`expired: true`, URL omitted).
 - **Universal `CapabilityAdapter` (retiring Mode A / Mode B):** Single trait declaring `EnforcementBoundary::WalletExecuted` vs. `EnforcementBoundary::TargetEnforced { max_ttl_secs }`, `supports_idempotency_key`, optional `budget_field`, strict input JSON Schemas, and strict output allowlist projection.
 - **Two-case `did:webvh` portability:** `portable: true` + `nextKeyHashes` pre-rotation, grants bound to immutable `wallet_scid`, supporting both **Case 5A** (Service Host Move, same DID) and **Case 5B** (Portable Domain Rename, new DID, same SCID, dead-host continuity verification, old-DID `aud` rejection).
 
@@ -51,8 +51,8 @@ Run live **Stripe Test Mode** acceptance (`sk_test_...`) and complete **one inde
 - Incorporate Milestone 1 UX fixes, validate 3–5 cross-org workflows, publish FinBrief + Stripe demos and reproducible CI.
 
 ### Gate 3–4 (Post-v0.1, P2)
-- Declarative JSON REST `CapabilityAdapter` engine (~300 LOC, zero Rust recompile for Slack/Resend/Cloudflare/Shopify/Linear).
+- Additional provider connectors on the implemented declarative executor.
 - `TargetEnforced` Verifiable Presentations (SD-JWT) and payment mandates (AP2).
-- Optional standalone `signet-mcp-bridge` stdio CLI for local personal coding agents.
+- Promotion of the experimental local MCP caller bridge is deferred.
 - OpenVTC VTA & hardware Secure Enclave/TPM `CustodyBackend`s + NAT-traversed outbound relay.
 - Long-term (gated on >= 3–5 B2B teams committing to paid pilots): hosted Signet Cloud.

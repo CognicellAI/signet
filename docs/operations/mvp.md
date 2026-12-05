@@ -1,13 +1,13 @@
 # Run Signet v3 (A2A 1.0 Deterministic Wallet Agent)
 
-Signet v3 runs as one single-binary Rust process (`8.7 MB` stripped release binary) per wallet directory (`0700`). The public listener (`:8090`) serves `/.well-known/did.json`, `/.well-known/did.jsonl`, the DID-signed A2A `v1.0.0` Agent Card (`/.well-known/agent-card.json`), and strict A2A 1.0 JSON-RPC at `POST /a2a` (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`). The headless Owner Control API (`127.0.0.1:8091/api/v1`) binds exclusively to loopback and authenticates with `Authorization: Bearer <owner_token>`.
+Signet v3 runs as one single-binary Rust process per wallet directory (`0700`). The public listener (`:8090`) serves `/.well-known/did.json`, `/.well-known/did.jsonl`, the DID-signed A2A `v1.0.0` Agent Card (`/.well-known/agent-card.json`), and strict A2A 1.0 JSON-RPC at `POST /a2a` (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`). The headless Owner Control API (`127.0.0.1:8091/api/v1`) binds exclusively to loopback and authenticates with `Authorization: Bearer <owner_token>`.
 
 ## 1. Build, test, and start a wallet
 
 ```sh
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
-cargo build --release --locked
+cargo build --release --locked --bin signet-core
 SIGNET=./target/release/signet-core
 
 "$SIGNET" --dir ./alice init \

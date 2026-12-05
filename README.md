@@ -11,14 +11,14 @@ Signet v3 pairs **one lightweight deterministic Rust core (`signet-core`, zero L
 - **`WalletExecuted` adapters** (e.g., `stripe.refund.create.v1`, `github.issue.comment.v1`): the wallet constructs the upstream HTTP request from scratch from validated typed inputs, injects the owner's credential only at dispatch through a hardened SSRF-safe `EgressClient`, tracks cumulative budgets atomically, and returns only allowlisted output fields.
 - **`TargetEnforced` adapters** (e.g., `s3.presign.get.v1`): the wallet mints a short-lived cryptographic capability (such as a 60-second pure-Rust AWS SigV4 presigned URL) enforced mathematically by the downstream provider or verifier, redacting expired artifacts without silent re-minting.
 
-Reviewed connectors can be installed in a wallet without rebuilding Signet. The [connector guide](examples/connectors/README.md) covers installation, provider authorization, the live GitHub read/write acceptance run, and the Linear issue connectors.
+Reviewed connectors can be installed in a wallet without rebuilding Signet. The [connector guide](examples/connectors/README.md) covers installation, provider authorization, GitHub REST operations, and OAuth-backed Linear MCP operations. Agents invoke the wallet directly over signed A2A. [Verified create, approval, read and app handoff](docs/operations/acceptance.md#declarative-connectors-on-main)
 
 ## Quick start (local build & verify)
 
 ```bash
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo build --release --locked
+cargo test --locked --all-features
+cargo clippy --locked --all-features --all-targets -- -D warnings
+cargo build --release --locked --bin signet-core
 python3 scripts/verify-wire.py
 ```
 
@@ -28,7 +28,9 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
 
 ## Architecture at a glance
 
-- **Layer 1 (`PolicyStore`, `CustodyBackend`):** 5-table SQLite default (`settings`, `agents`, `grants`, `tasks`, `nonces`) + `age`-encrypted `LocalCustody` (with zeroization and pluggable hardware/VTA seam).
+[System context](docs/architecture/c4-context.md) · [Containers](docs/architecture/c4-containers.md) · [Approval and task handoff](docs/architecture/c4-dynamic-credential-use.md)
+
+- **Layer 1 (`PolicyStore`, `CustodyBackend`):** SQLite policy state and manifest digest pins + `age`-encrypted `LocalCustody` (with zeroization and pluggable hardware/VTA seam).
 - **Layer 2 (`WalletService` / `TaskEngine`, `CapabilityRegistry`, `TelemetrySink`):** Transport-agnostic orchestration, unified A2A 1.0 `Task` state machine (`SUBMITTED` → `AUTH_REQUIRED` → `WORKING` → `COMPLETED` / `REJECTED`), reserve-before-dispatch `(iss, request_id)` business idempotency, hardened `EgressClient`, and non-blocking two-tier 5-Ws OTLP/HTTP JSON + OpenMetrics observability (W3C `traceparent`, optional `--audit-checkpoints`, zero secrets/URLs/raw payloads, and zero long-term audit storage in SQLite).
 - **Layer 3 (`a2a.rs`, `owner.rs`):**
   - **Public Agent Surface (`:8090`):** `/.well-known/did.json`, `/.well-known/did.jsonl`, DID-signed `/.well-known/agent-card.json` (`minimal` or `full` skill visibility), and strict A2A 1.0 JSON-RPC `/a2a` (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`).
