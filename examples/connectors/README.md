@@ -36,6 +36,8 @@ A pasted OAuth profile sets `auth.scheme` to `oauth2` and includes `token_url`, 
 
 For providers that publish protected-resource and authorization-server metadata, the owner's client starts browser consent by calling authenticated `POST /api/v1/oauth/start` with `handle`, `provider`, `resource`, `issuer`, `client_id`, `client_auth_method`, optional `client_secret`, and `scopes`. Open the returned `authorization_url` in the owner's browser. Register the wallet's exact redirect URI with the provider (by default `http://127.0.0.1:8091/oauth/callback`). Signet validates the single-use state and issuer, exchanges the code with PKCE S256, and seals the credential under the account handle. The transaction expires after five minutes. The provider must issue a refresh token. Install an `oauth2` manifest for this account.
 
+Signet targets the [OAuth 2.1 authorization-code flow](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-17#section-4.1) with S256 PKCE. The owner client opens the authorization URL in the system browser. Signet sends the registered redirect URI in the authorization request and omits it from the token exchange by default. For an issuer requiring the OAuth 2.0 token-request binding, the owner can set `oauth20_token_redirect_uri: true` at start. This sends the same registered URI during exchange. Signet retains granted scopes and rejects a response that exceeds an explicit scope request. Refresh requests use the retained scope.
+
 Disconnect through the authenticated `DELETE /api/v1/accounts/{handle}` route to remove local custody and revoke linked wallet grants. Provider-side revocation is a separate action in the provider account.
 
 ## Review an imported definition
