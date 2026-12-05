@@ -1,9 +1,11 @@
 # Signet v3 · A2A 1.0 Wire, Connect & Portability Contract (`a2a-v1`)
 
-> **Status:** Normative (`v3-a2a` branch)  
+> **Status:** Normative for the v3 wallet on main
 > **Implements:** [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [v3 Proposal](../v3-a2a-wallet-agent-proposal.md)
 
 ---
+
+Agents invoke the wallet directly over A2A. A connector may use HTTPS REST or MCP to reach its provider after the wallet authorizes an operation. That provider choice does not change this wire contract. [Transport decision](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md)
 
 ## 1. Public Endpoints (`:8090`)
 

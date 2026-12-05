@@ -4,7 +4,7 @@ concept_type: "Open-source A2A 1.0 deterministic Wallet Agent and did:webvh dele
 status: complete
 stage: 5
 created: "2026-12-02"
-updated: "2026-12-04"
+updated: "2026-12-05"
 inputs:
   - "README.md"
   - "AGENTS.md"
@@ -57,9 +57,7 @@ Signet is free and open-source under the Apache-2.0 license. Build the single Ru
 
 ### Why A2A 1.0 instead of MCP—and what if my local coding agent only speaks MCP?
 
-MCP is **Agent-to-Tool** (one agent mounting a static list of tools). It breaks down structurally when a third-party SaaS agent (Bob’s FinBrief or support bot) needs to serve 10,000 independent customer wallets (Alice, Carol, Dave…): mounting 10,000 customer MCP servers onto one agent is operationally broken and exposes multiple customers’ tools to the same LLM prompt. **A2A 1.0** is **Agent-to-Counterparty**: it natively gives Signet DID-signed discovery (`/.well-known/agent-card.json`), structured JSON data exchange, and async human-in-the-loop consent (`TASK_STATE_AUTH_REQUIRED` + `SubscribeToTask` SSE) in one protocol. All MCP server features (`rmcp`) are deferred out of v3 core so `signet-core` stays pure and under `9 MB`; because Layer 2 (`WalletService`) is transport-agnostic, a local MCP adapter or standalone `signet-mcp-bridge` stdio CLI for personal tools (Claude Desktop, Cursor, OpenCode) can be layered on later without modifying `signet-core`.
-
-*Disposition:* **Accepted architecture (ADR-0007).** Primary focus is cross-org A2A 1.0 delegation; local MCP bridge remains a clean post-v3 add-on.
+An agent sends signed A2A requests to its selected wallet. The wallet verifies the caller, checks the owner’s grant, and can pause the task until the owner approves. A provider connector may call an HTTP API or a remote MCP tool. Both choices work with the same agent-facing A2A interface. A separate local stdio bridge for MCP-only clients has prototype evidence and experimental status. [Transport decision](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md)
 
 ### Almost none of the AI agents I use today publish a `did:webvh` identity or sign `request-proof+jwt` headers. Why should external agent builders adopt this?
 
@@ -135,7 +133,7 @@ Execute live **Stripe Test Mode** acceptance (`sk_test_...`) and complete **one 
 ### What are the exact engineering milestones after Milestone 1?
 
 - **Milestone 2 · Public Open-Source v0.1 Launch (+2–3 weeks after Milestone 1 passes):** Incorporate Milestone 1 UX fixes, validate 3–5 total cross-org workflows, publish polished quickstarts, the FinBrief + Stripe `$50 vs. $5,000` demos, and reproducible CI.
-- **Gate 3–4 (Post-v0.1, driven by real pull):** Declarative JSON REST `CapabilityAdapter` engine (~300 LOC for Slack, Resend, Cloudflare, Shopify, Linear without recompiling Rust), `TargetEnforced` Verifiable Presentations (SD-JWT) and payment mandates (AP2), optional external `signet-mcp-bridge` stdio CLI for local personal agents, OpenVTC VTA & hardware Secure Enclave/TPM `CustodyBackend`s, NAT-traversed outbound relay, and—only if >= 3–5 B2B teams organically commit to paid pilots—a hosted Signet Cloud option.
+- **Gate 3–4 (Post-v0.1, driven by real pull):** Additional provider connectors, `TargetEnforced` Verifiable Presentations (SD-JWT) and payment mandates (AP2), OpenVTC VTA & hardware Secure Enclave/TPM `CustodyBackend`s, NAT-traversed outbound relay, and—only if >= 3–5 B2B teams organically commit to paid pilots—a hosted Signet Cloud option.
 
 ### What 6-month open-source metrics (post-Milestone 2) prove both product interest AND the "agents need DIDs" thesis?
 

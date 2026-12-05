@@ -1,8 +1,9 @@
 # Proposal: Declarative Third-Party Capability Proxying (`WalletExecuted` via OpenAPI & MCP Snapshots)
 
-> **Status:** Proposed Architecture & Slicing Plan  
-> **Date:** December 2026  
-> **Repository:** `signet` (`feat/otel-observability` / next feature branch)  
+**Closed · Implemented on main · 5 December 2026.** The accepted scope includes reviewed HTTP and outbound MCP manifests, pinned grants, import tooling, and OAuth custody. Live GitHub and Linear runs verified delegation through the agent-facing A2A interface. The local MCP client bridge described in the original slicing plan is a separate, deferred experiment. [Accepted decision](../decisions/0009-declarative-capability-manifests.md) · [Staging evidence](../operations/acceptance.md#declarative-connectors-on-main) · [Experimental bridge](../experimental/local-mcp-bridge.md)
+
+The design and slicing plan below record the original proposal.
+
 > **Related:** [`AGENTS.md`](../../AGENTS.md) · [Core Engine Architecture](../architecture/core-engine.md) · [ADR-0009 (Accepted)](../decisions/0009-declarative-capability-manifests.md) · [ADR-0010 (Proposed)](../decisions/0010-pluggable-pep-pdp-boundary.md) · [OpenAPI vs. MCP Research](../research/openapi-vs-mcp-capability-generation.md) · [OpenTelemetry Observability Proposal](opentelemetry-observability.md) · [Signet v3 Proposal](../v3-a2a-wallet-agent-proposal.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [`github-egress-v1.json`](../contracts/github-egress-v1.json) · [`stripe-egress-v1.json`](../contracts/stripe-egress-v1.json)
 
 ---
@@ -11,7 +12,7 @@
 
 Signet’s FinBrief milestones proved **`TargetEnforced`** delegation (`s3.presign.get.v1`), where Signet mints a 60-second SigV4 URL locally and never proxies the upstream HTTP request. However, ~95% of real-world third-party services (GitHub, Stripe, Slack, Linear, Resend, Notion, Jira, ERP/SaaS APIs) do not support per-call user-signed capability artifacts. For these providers, Signet itself must act as the deterministic **`WalletExecuted` HTTP proxy**: verifying the A2A 1.0 `SignetProof`, enforcing owner bounds, constructing the upstream request from scratch, injecting sealed credentials only at dispatch, and returning strictly allowlisted output fields.
 
-Today, adding a `WalletExecuted` capability requires writing and compiling Rust code inside `src/providers/` (`stripe.rs`, `github.rs`), and `vault::Credential` hardcodes per-provider enum variants (`Stripe`, `Github`, `S3`).
+Before this implementation, adding a `WalletExecuted` capability requires writing and compiling Rust code inside `src/providers/` (`stripe.rs`, `github.rs`), and `vault::Credential` hardcodes per-provider enum variants (`Stripe`, `Github`, `S3`).
 
 This proposal introduces a **two-tier `CapabilityAdapter` model** derived from the best parts of the Composio/MCP-proxy connector concept—without vendor-cloud custody and without runtime OpenAPI/MCP rug-pull risk:
 
@@ -168,14 +169,10 @@ Kept outside default `signet-core` (separate workspace crate or `--features impo
 2. **`signet-import mcp <url> --tool <name> --out <manifest.json>`:**
    - Connects once via `EgressClient::hardened()` to `tools/list`, snapshots `inputSchema` and `outputSchema` (if present), converts untrusted `ToolAnnotations` (`destructiveHint`, `idempotentHint`) only into suggested draft defaults (`step_up`, `supports_idempotency_key`), strips `description` prose, and emits a draft `transport: "mcp_http"` manifest for human review and `signet manifest add` hash pinning.
 
-### 3.4 Outbound `DeclarativeMcpAdapter` & Optional Local `signet-mcp-bridge`
+### 3.4 Outbound provider MCP
 
-- **Outbound `DeclarativeMcpAdapter` (inside `signet-core`, ~200 LOC over existing `reqwest` + `EgressClient::hardened()`):**
-  - Sends a single `POST` JSON-RPC `tools/call` (`MCP-Protocol-Version: 2025-11-25` / `2026-07-28`) with `CustodyBackend::inject_http_auth`.
-  - Ignores/refuses `GET` SSE push streams and `notifications/tools/list_changed` (no runtime schema mutation).
-  - **Strict output gate:** Rejects `isError == true` with fixed `upstream_tool_error` (dropping upstream error prose). Requires `structuredContent` matching pinned `output_schema` and projects strictly via `output_projection` (discarding `content[]`, `annotations`, `_meta`). Legacy single-block JSON-only `TextContent` requires explicit `parse_text_json: true`; `resource_link`, `EmbeddedResource`, `image`, and `audio` are rejected by default.
-- **Optional Inbound `signet-mcp-bridge` (separate local stdio CLI, outside `signet-core`):**
-  - Translates local Claude Desktop / Cursor / OpenCode MCP `tools/call` requests into signed A2A 1.0 `SendMessage` (`SignetProof`) calls against the owner’s wallet, keeping `signet-core` purely A2A 1.0.
+The declarative executor sends the pinned tool name and validated arguments to the authorized provider endpoint. A manifest may select session initialization and bounded SSE replies for the pinned MCP version. The response must pass the reviewed schema and projection. A single JSON text block is accepted only when the manifest explicitly enables it. An error after dispatch can leave a write’s outcome unknown. [Executor](../../src/providers/declarative/mod.rs) · [Session transport](../../src/providers/declarative/mcp.rs)
+
 
 ---
 
@@ -186,4 +183,4 @@ Kept outside default `signet-core` (separate workspace crate or `--features impo
 | **Slice 1: `HttpAuth` + `DeclarativeHttpAdapter` + `manifest_sha256` Pinning** | `Credential::HttpAuth` (`bearer`, `header_key`, `basic`, CLI/API pasted `oauth2` refresh); `DeclarativeHttpAdapter` (`ManifestSchemaV1`, `target_matchers`, `output_projection`); `manifests` + `grants.manifest_sha256` pinning in `policy.sqlite`. | Existing `github.issue.comment.v1` contract expressed declaratively and passing full A2A 1.0 + `budget_max` + `step_up` + OAuth2 refresh + `manifest_drift` tamper-rejection + `export`/`restore` portability tests in `tests/wallet.rs`; real/sandbox provider E2E verification. |
 | **Slice 2: Offline `signet-import openapi`** | Separate `signet-import` CLI/crate compiling OAS 3.0/3.1/3.2 operations into draft `CapabilityManifest`s with `ManifestSchemaV1` normalization and strict rejection of `oneOf`/external `$ref`/unpinned `servers`. | Fixture tests against real OpenAPI specs (e.g. GitHub / Resend / Linear subsets) compiling cleanly to runnable Slice 1 manifests. |
 | **Slice 3: Outbound `DeclarativeMcpAdapter` + `signet-import mcp`** | Minimal Streamable HTTP `tools/call` adapter with strict `structuredContent` + `output_projection` gate and `signet-import mcp` snapshot compiler. | Mock upstream MCP server tests proving `structuredContent` projection, `isError` prose stripping, `resource_link`/`list_changed` rejection, and `parse_text_json` strictness. |
-| **Slice 4: Owner UI PKCE `S256` + RFC 9728 OAuth2 & Optional `signet-mcp-bridge`** | `:8091` browser OAuth2 PKCE `S256` + RFC 9728/8707/9207 discovery via `EgressClient::hardened()`, plus standalone local `signet-mcp-bridge` CLI. | Loopback OAuth2 mock-IdP test verifying `state` CSRF binding, `S256`, `iss` check, refresh rotation, and local MCP bridge round-trip over A2A 1.0. |
+| **Slice 4: Headless OAuth** | Authenticated owner initiation, browser consent, loopback callback, discovery, PKCE S256 and credential custody. | A loopback issuer verified state, issuer checks and refresh rotation. The staging Linear run exercised the stored OAuth credential against the live provider. |
