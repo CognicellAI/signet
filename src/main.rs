@@ -1,4 +1,3 @@
-use age::secrecy::SecretString;
 use anyhow::{Context, Result, ensure};
 use axum::routing::get;
 use clap::{Parser, Subcommand};
@@ -14,15 +13,9 @@ use signet_core::{
     runtime::{self, RuntimeConfig},
     telemetry::{OtelConfig, emit_portability_event},
     transfer::{self, private_write},
-    vault::{Vault, ensure_owner_only_dir},
+    vault::{Vault, ensure_owner_only_dir, read_pass},
 };
-use std::{
-    fs,
-    io::Read,
-    net::SocketAddr,
-    path::{Path, PathBuf},
-};
-use zeroize::Zeroizing;
+use std::{fs, io::Read, net::SocketAddr, path::PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -40,7 +33,27 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum ManifestCommand {
+    Add { input: PathBuf },
+}
+#[derive(Subcommand)]
+enum AccountCommand {
+    /// Read one JSON credential from stdin and seal it under this handle.
+    Add { handle: String },
+}
+
+#[derive(Subcommand)]
 enum Command {
+    /// Manage credentials while the wallet is stopped.
+    Account {
+        #[command(subcommand)]
+        command: AccountCommand,
+    },
+    /// Install a reviewed capability into an offline wallet.
+    Manifest {
+        #[command(subcommand)]
+        command: ManifestCommand,
+    },
     /// Create a portable wallet or standalone signing identity and write its public DID history.
     Init {
         #[arg(long)]
@@ -142,29 +155,6 @@ enum Command {
         #[arg(long)]
         wallet: String,
     },
-}
-
-fn read_pass(path: Option<&Path>) -> Result<SecretString> {
-    let text = match path {
-        Some(p) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                ensure!(
-                    fs::metadata(p)?.permissions().mode() & 0o077 == 0,
-                    "passphrase file must be owner-only"
-                );
-            }
-            Zeroizing::new(fs::read_to_string(p)?)
-        }
-        None => Zeroizing::new(rpassword::prompt_password("Wallet passphrase: ")?),
-    };
-    let phrase = text.trim_end_matches(['\r', '\n']);
-    ensure!(
-        phrase.len() >= 15,
-        "use a passphrase of at least 15 characters"
-    );
-    Ok(SecretString::from(phrase.to_owned()))
 }
 
 #[tokio::main]
@@ -371,6 +361,38 @@ async fn main() -> Result<()> {
                     payload_json
                 })?
             );
+        }
+        Command::Account {
+            command: AccountCommand::Add { handle },
+        } => {
+            let service = runtime::open(&c.dir, pass, None).await?;
+            let mut bytes = zeroize::Zeroizing::new(Vec::new());
+            std::io::stdin().take(65537).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= 65536, "credential exceeds 64 KiB");
+            let credential = serde_json::from_slice(&bytes)
+                .map_err(|_| anyhow::anyhow!("invalid credential document"))?;
+            let summary = service.connect_account(handle, credential).await?;
+            println!("{}", serde_json::to_string(&summary)?);
+        }
+        Command::Manifest {
+            command: ManifestCommand::Add { input },
+        } => {
+            let _lock = transfer::lock(&c.dir)?;
+            transfer::active(&c.dir)?;
+            let vault = Vault::open(&c.dir.join("wallet.age"), &pass)?;
+            let key = vault.identity.context("missing wallet identity")?;
+            let store = SqlitePolicyStore::open(
+                &c.dir.join("policy.sqlite"),
+                key.did.clone(),
+                key.scid()?,
+                None,
+            )
+            .await?;
+            anyhow::ensure!(
+                std::fs::metadata(&input)?.len() <= 128 * 1024,
+                "manifest too large"
+            );
+            println!("{}", store.install_manifest(&std::fs::read(input)?).await?);
         }
         Command::MigrateService {
             service_url,

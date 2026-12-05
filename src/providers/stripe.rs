@@ -178,7 +178,7 @@ impl CapabilityAdapter for StripeRefundAdapter {
         AdapterMeta {
             boundary: EnforcementBoundary::WalletExecuted,
             supports_idempotency_key: true,
-            budget_field: Some("amount_cents"),
+            budget_field: Some("amount_cents".into()),
         }
     }
 
@@ -232,6 +232,12 @@ impl CapabilityAdapter for StripeRefundAdapter {
         })
     }
 
+    fn invocation_target(&self, args: &Value) -> Result<Value> {
+        let call = StripeRefund::parse(args.clone())?;
+        Ok(
+            json!({"charge":call.charge,"currency":call.currency,"max_amount_cents":call.amount_cents}),
+        )
+    }
     fn validate_args(&self, args: &Value) -> Result<()> {
         StripeRefund::parse(args.clone()).map(|_| ())
     }

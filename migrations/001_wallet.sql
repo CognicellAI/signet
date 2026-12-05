@@ -87,3 +87,10 @@ CREATE TABLE IF NOT EXISTS nonces (
 
 CREATE INDEX IF NOT EXISTS idx_nonces_expires
     ON nonces (expires_at);
+
+CREATE TABLE IF NOT EXISTS manifests (
+    operation TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    manifest_sha256 TEXT NOT NULL,
+    document BLOB NOT NULL
+);

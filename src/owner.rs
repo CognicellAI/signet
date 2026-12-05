@@ -34,6 +34,7 @@ use tower::limit::ConcurrencyLimitLayer;
 struct OwnerState {
     service: Arc<WalletService>,
     allowed_hosts: Arc<Vec<String>>,
+    oauth: crate::oauth::Flow,
 }
 
 #[derive(Deserialize)]
@@ -52,7 +53,7 @@ struct UpdateSettingsRequest {
     agent_card_visibility: Option<CardVisibility>,
 }
 
-fn ct_matches(a: &str, b: &str) -> bool {
+pub(crate) fn ct_matches(a: &str, b: &str) -> bool {
     a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
@@ -191,6 +192,16 @@ async fn put_settings(
     {
         Ok(settings) => Json(settings).into_response(),
         Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid wallet settings"),
+    }
+}
+
+async fn start_oauth(
+    State(st): State<OwnerState>,
+    Json(setup): Json<crate::oauth::Connect>,
+) -> Response {
+    match st.oauth.start(&st.service.egress, setup).await {
+        Ok(url) => Json(json!({"authorization_url":url})).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "provider discovery failed"),
     }
 }
 
@@ -386,13 +397,17 @@ pub fn allowed_loopback_hosts(addr: SocketAddr) -> Vec<String> {
 }
 
 pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
+    let oauth = crate::oauth::Flow::new(bound_addr);
+    let browser = crate::oauth::router(service.clone(), bound_addr, oauth.clone());
     let state = OwnerState {
+        oauth,
         service,
         allowed_hosts: Arc::new(allowed_loopback_hosts(bound_addr)),
     };
     let api: Router<OwnerState> = Router::new()
         .route("/wallet", get(get_wallet))
         .route("/settings", put(put_settings))
+        .route("/oauth/start", post(start_oauth))
         .route("/accounts", get(list_accounts).post(connect_account))
         .route("/accounts/{handle}", delete(delete_account))
         .route("/agents", get(list_agents))
@@ -414,4 +429,5 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(ConcurrencyLimitLayer::new(32))
         .with_state(state)
+        .merge(browser)
 }

@@ -1,0 +1,83 @@
+# Install and use a Signet connector
+
+A connector describes one operation that Signet can execute using an owner's credential. Alice installs the reviewed definition and connects her provider account. She grants Bob's connected DID access to a particular target, with a call limit and expiry. Bob sends a signed A2A invocation. Signet checks the grant, executes the provider call, and returns only the fields in the connector's output projection.
+
+## Build and install
+
+Run these commands from the repository root. Use an initialized, stopped wallet. The wallet passphrase prompt can also read an owner-only file via the global `--passphrase-file` option.
+
+```sh
+cargo build --locked --release --bin signet-core
+cargo build --locked --features import --bin signet-import
+cargo build --locked --bin signet-mcp-bridge
+target/release/signet-core --dir "$wallet" manifest add examples/connectors/github.issue.read.v1.json
+target/release/signet-core --dir "$wallet" manifest add examples/connectors/github.issue.comment.v1.json
+```
+
+Each installation prints the SHA-256 digest of the canonical JSON. A repeated installation of an identical definition is safe. Changed semantics require a new operation name/version. An installed definition can replace a built-in provider operation only after its active grants and pending work have cleared. The S3 signing primitive is reserved.
+
+The wallet stores the digest on new grants, verifies it against the operation registry and the owner-only manifest file at evaluation and dispatch, and includes it in the security event. The encrypted transfer bundle carries the definitions and the sealed accounts. Normal backup restore revokes grants. Planned handoff preserves them under the existing handoff rules.
+
+## Authorize the provider
+
+For a bearer, custom header key, Basic credential, or pasted OAuth refresh token, feed the credential JSON to the local CLI on stdin. Protect the source file as a secret. The CLI prints the account summary. A running wallet accepts the same credential object inside `{"handle":"alice-github","credential":…}` at the authenticated owner endpoint `POST /api/v1/accounts`.
+
+```sh
+target/release/signet-core --dir "$wallet" account add alice-github < "$private_credential_file"
+```
+
+A GitHub bearer credential uses this shape:
+
+```json
+{"type":"http_auth","provider":"github","origin":"https://api.github.com","auth":{"scheme":"bearer","token":"<owner token>"}}
+```
+
+A pasted OAuth profile sets `auth.scheme` to `oauth2` and includes `token_url`, `client_id`, `client_auth_method`, `refresh_token`, and optionally `client_secret`, `resource`, and `scopes` in the same `auth` object. The wallet refreshes on first use if an access token and its Unix expiry are absent.
+
+For a provider that publishes protected-resource and authorization-server metadata, open `http://127.0.0.1:8091/oauth/connect` on the wallet host. Register `http://127.0.0.1:8091/oauth/callback` with the provider for the default owner listener. Enter the wallet owner token, account handle, provider, protected resource, expected issuer, client ID, authentication method and scopes. The wallet discovers the authorization and token endpoints, opens the provider's consent page, validates the returned state and issuer, and exchanges the code with PKCE S256. The provider must issue a refresh token. Install a manifest with `auth_scheme: "oauth2"` for that account.
+
+For a headless client, authenticated `POST /api/v1/oauth/start` accepts `handle`, `provider`, `resource`, `issuer`, `client_id`, `client_auth_method`, optional `client_secret`, and `scopes`. Open the returned `authorization_url` in the owner's browser. The callback is bound to that wallet process and expires after five minutes. Disconnect through the authenticated `DELETE /api/v1/accounts/{handle}` route to remove local custody and revoke linked wallet grants. Provider-side revocation is a separate action in the provider account.
+
+## Review an imported definition
+
+```sh
+target/debug/signet-import openapi tests/fixtures/import/github-issue.json --op-id issues/get --out /tmp/github-read.draft.json
+target/debug/signet-import mcp https://tools.example/mcp --tool lookup --out /tmp/lookup.draft.json
+```
+
+The OpenAPI importer reads one operation's input contract from a local JSON or YAML spec. It supports local component references, simple object composition and a closed schema subset. Review the operation name, provider, credential scheme, input limits, grant target, matchers, budget unit, step-up threshold, audit reference and projected output fields. The checked-in GitHub examples use `issue` as the public argument. The OpenAPI fixture names it `issue_number`. Keep the bindings and matchers consistent with the chosen name.
+
+The MCP importer takes one stateless HTTPS catalog snapshot. A tool annotation is only a review suggestion. Remove `review_suggestions` and resolve every TODO before installation. The MCP transport targets servers that accept a single JSON-RPC POST without prior session negotiation and return JSON. It validates the pinned structured output before projection. The optional legacy mode accepts one text block containing a JSON object that validates against the same schema.
+
+The [Stripe manifest](stripe.refund.create.v1.json) illustrates a single same-origin GET before a mutation. It verifies the charge ID, currency and cumulative refunded amount, then assembles an idempotent form POST. The wallet budget and the provider preflight cover distinct limits. Provider and wallet state can change between two separate HTTP requests.
+
+## Call from a DID agent or local MCP client
+
+The [A2A wire contract](../../docs/contracts/a2a-v1.md) describes pairing, grants, task polling and request proofs. The JSON part for one read looks like this:
+
+```json
+{"action":"invoke","op":"github.issue.read.v1","wallet_did":"<Alice DID>","grant_id":"<approved grant>","request_id":"<stable ID for this read>","args":{"owner":"acme","repo":"project","issue":42}}
+```
+
+A local MCP client can launch the bridge as its stdio server. Use an enrolled standalone agent identity and the wallet DID and endpoint verified during pairing.
+
+```sh
+target/debug/signet-mcp-bridge --dir "$agent_dir" --passphrase-file "$agent_pass_file" \
+  --wallet "$wallet_did" --endpoint "$wallet_url/a2a" --grant "$grant_id" \
+  --manifest examples/connectors/github.issue.read.v1.json
+```
+
+The client calls the operation with `request_id` and `args`. Reuse that business request ID if delivery is uncertain. Each transmission gets a fresh proof. A task awaiting owner approval can be polled with `signet.get_task`.
+
+## Acceptance evidence
+
+On December 5, 2026, Bob's staging KennelAMS DID agent sent two governed A2A calls in context `fdcb3d75-a299-4495-9103-d114e762cc26`. Alice's disposable wallet held the GitHub credential and separate single-use grants. For the write, the installed input schema also pinned the exact test comment text.
+
+| Operation | KennelAMS task | Signet task | Independent GitHub check |
+|---|---|---|---|
+| Issue read | `6936c52b-f343-5335-af04-8827166f072e` | `tsk_8s72B0N25kxZkQMURIIP6A` | The issue state matched the wallet projection, `open`. |
+| Issue comment | `cfc59976-612d-5709-8699-7e7702bd1d9a` | `tsk_PvyvTvCOi61KqV7WYYZTqw` | Comment `7438245970` matched the authorized body, author and issue. Cleanup deleted that comment and a subsequent GET returned 404. |
+
+The live run used a GitHub CLI bearer credential supplied to the wallet. OAuth discovery, callback validation and refresh rotation were exercised with a loopback test issuer. The test restored staging signing and recipient permissions, revoked the disposable management credential, and removed the disposable tunnel.
+
+Run `cargo test --locked --all-features` to exercise signed A2A, the local bridge, SQLite and file pin changes, export/restore, OpenAPI import, MCP response projection, PKCE, and concurrent refresh.

@@ -11,6 +11,8 @@ Signet v3 pairs **one lightweight deterministic Rust core (`signet-core`, zero L
 - **`WalletExecuted` adapters** (e.g., `stripe.refund.create.v1`, `github.issue.comment.v1`): the wallet constructs the upstream HTTP request from scratch from validated typed inputs, injects the owner's credential only at dispatch through a hardened SSRF-safe `EgressClient`, tracks cumulative budgets atomically, and returns only allowlisted output fields.
 - **`TargetEnforced` adapters** (e.g., `s3.presign.get.v1`): the wallet mints a short-lived cryptographic capability (such as a 60-second pure-Rust AWS SigV4 presigned URL) enforced mathematically by the downstream provider or verifier, redacting expired artifacts without silent re-minting.
 
+Reviewed connectors can be installed in a wallet without rebuilding Signet. The [connector guide](examples/connectors/README.md) covers installation, provider authorization, and the live GitHub read/write acceptance run.
+
 ## Quick start (local build & verify)
 
 ```bash
@@ -32,5 +34,4 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
 
 ## Roadmap (Proposed)
 
-- **Declarative 3rd-party capability proxying ([ADR-0009](docs/decisions/0009-declarative-capability-manifests.md) · [Proposal](docs/proposals/declarative-third-party-capability-proxying.md)):** Generic `HttpAuth` (`bearer`, `header_key`, `basic`, `oauth2`) + hash-pinned `CapabilityManifest`s compiled offline from OpenAPI 3.x and upstream MCP `tools/list` snapshots (`signet-import`), retiring compiled vendor adapters while keeping protocol crypto primitives in Rust.
 - **Pluggable PEP/PDP authorization boundary ([ADR-0010](docs/decisions/0010-pluggable-pep-pdp-boundary.md) · [Proposal](docs/proposals/pluggable-pep-pdp-policy-engine.md)):** `PolicyDecisionPoint` trait separating stateful SQLite enforcement (PEP) from narrow-only rule overlays (`LocalGrantPdp`, built-in OpenID AuthZEN 1.0, and feature-gated embedded Rego/Cedar).

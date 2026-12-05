@@ -9,3 +9,8 @@ pub mod runtime;
 pub mod telemetry;
 pub mod transfer;
 pub mod vault;
+
+pub mod http_auth;
+
+mod manifests;
+mod oauth;
