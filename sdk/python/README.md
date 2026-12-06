@@ -43,3 +43,15 @@ The ADK probe uses a scripted model and two independent wallets. It runs stock A
 For Cognition, install the SDK and Cognition adapter in the runtime environment. Test against Cognition commit `18dc6911e63066966043de59c2e0bb134c083f89` using `python -m pytest adapters/cognition/tests` with that checkout on `PYTHONPATH`.
 
 [Runtime compatibility results](../../docs/research/interoperability-candidates.md) · [Acceptance evidence](../../docs/operations/acceptance.md#sdk-and-runtime-interoperability)
+
+
+### Run the ADK probe with a live model
+
+Build the wallet fixture and install the ADK adapter as above. Set `OPENROUTER_API_KEY` in the process environment, then run:
+
+```sh
+python -m pip install litellm==1.112.2
+python sdk/python/examples/adk_live_probe.py
+```
+
+The probe uses GLM 5.3 Flash via OpenRouter. It binds the local wallet destination to the ADK session and sends a plain-language question. ADK loads operations from the wallet's signed catalog. The probe checks GLM's tool choice, prompts for one approval covering two reads, and verifies a second signed invocation from a follow-up question. Use `--yes` to approve the disposable fixture automatically. The probe prints OpenRouter response IDs, signed wallet methods, provider results, and the model's answers. [Live run evidence](../../docs/operations/acceptance.md#live-google-adk-model-run)
