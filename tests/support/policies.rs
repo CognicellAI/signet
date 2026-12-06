@@ -600,3 +600,163 @@ decision := {"verdict":"allow","obligations":{"unknown":1}} if input.action.op !
     assert_eq!(wallet.counts(&grant).await?, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn current_policy_shortens_pending_approval_from_task_creation() -> Result<()> {
+    let wallet = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let grant = wallet.grant("status", true).await?;
+
+    let (_, late) = wallet.invoke("late-approval", &grant, "status").await?;
+    let (_, timely) = wallet.invoke("timely-approval", &grant, "status").await?;
+    assert_eq!(
+        late["result"]["task"]["status"]["state"],
+        STATE_AUTH_REQUIRED
+    );
+    assert_eq!(
+        timely["result"]["task"]["status"]["state"],
+        STATE_AUTH_REQUIRED
+    );
+    let late_id = late["result"]["task"]["id"].as_str().unwrap();
+    let timely_id = timely["result"]["task"]["id"].as_str().unwrap();
+
+    // Age one request without sleeping or changing its original deadline.
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(wallet._dir.path().join("wallet/policy.sqlite"));
+    let db = sqlx::SqlitePool::connect_with(options).await?;
+    let aged = sqlx::query("UPDATE tasks SET created_at = created_at - 90 WHERE id = ?1")
+        .bind(late_id)
+        .execute(&db)
+        .await?;
+    assert_eq!(aged.rows_affected(), 1);
+    let late_task = wallet.service.store.get_task(late_id).await?.unwrap();
+    assert!(late_task.expires_at > identity::now());
+    assert!(late_task.created_at + 60 <= identity::now());
+
+    wallet
+        .save(
+            "shorter-approval",
+            r#"package signet.policy
+default decision := {"verdict":"allow","obligations":{"max_approval_ttl_secs":60}}
+"#,
+        )
+        .await?
+        .error_for_status()?;
+    let error = wallet
+        .service
+        .approve_task(late_id, serde_json::from_value(json!({}))?)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "task approval expired");
+    let canceled = wallet.service.store.get_task(late_id).await?.unwrap();
+    assert_eq!(canceled.state, STATE_CANCELED);
+    assert_eq!(canceled.error.as_deref(), Some("approval_expired"));
+    assert_eq!(canceled.expires_at, late_task.created_at + 60);
+    assert!(canceled.artifact.is_none());
+    assert_eq!(wallet.counts(&grant).await?, 0);
+
+    let completed = wallet
+        .service
+        .approve_task(timely_id, serde_json::from_value(json!({}))?)
+        .await?;
+    assert_eq!(completed.state, STATE_COMPLETED);
+    assert_eq!(wallet.counts(&grant).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn plain_grant_denials_return_while_a_sqlite_writer_is_open() -> Result<()> {
+    use signet_core::pdp::PolicyEvaluation;
+    use signet_core::policy::{CreateTaskInput, IdempotentTaskResult, PolicyDenied};
+    use signet_core::telemetry::TraceContext;
+
+    let wallet = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let grant = wallet.grant("status", false).await?;
+    let agent = wallet
+        .service
+        .store
+        .get_agent(&wallet.agent.did)
+        .await?
+        .unwrap();
+    let caller_kid = agent.projection.auth_keys.keys().next().unwrap().clone();
+    let trace = TraceContext::from_traceparent(None);
+    let evaluator = PolicyEvaluation {
+        egress: &wallet.service.egress,
+        custody: wallet.service.custody.as_ref(),
+        telemetry: &wallet.service.telemetry,
+        trace: &trace,
+    };
+
+    let make_input = |request_id: &str, grant_id: Option<String>| -> Result<CreateTaskInput> {
+        let payload = json!({
+            "wallet_did":wallet.service.store.wallet_did(),"request_id":request_id,"action":"invoke",
+            "op":PRESIGN_GET,"grant_id":grant_id,"args":{"bucket":"test-bucket","key":"status"},
+        });
+        Ok(CreateTaskInput {
+            iss: wallet.agent.did.clone(),
+            caller_kid: caller_kid.clone(),
+            request_id: request_id.into(),
+            canonical_request_digest: identity::sha256_hex(&identity::canonical_json_bytes(
+                &payload,
+            )?),
+            action: "invoke".into(),
+            op: Some(PRESIGN_GET.into()),
+            grant_id,
+            payload,
+            jit_grant: None,
+        })
+    };
+    let original = make_input("accepted-before-revocation", Some(grant.clone()))?;
+    let IdempotentTaskResult::ExecuteNow(record) = wallet
+        .service
+        .store
+        .create_or_get_task(&original, &wallet.service.registry, &evaluator)
+        .await?
+    else {
+        anyhow::bail!("initial request did not create a task");
+    };
+    wallet.service.revoke_grant(&grant).await?;
+
+    // Test past proof verification. The HTTP path still writes its replay nonce.
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(wallet._dir.path().join("wallet/policy.sqlite")),
+    )
+    .await?;
+    let writer = db.begin_with("BEGIN IMMEDIATE").await?;
+    let result = tokio::time::timeout(Duration::from_secs(2), async {
+        for (grant_id, reason) in [
+            (Some(grant.clone()), "grant_revoked"),
+            (None, "no matching active grant"),
+        ] {
+            let input = make_input("denied-after-revocation", grant_id)?;
+            let error = wallet
+                .service
+                .store
+                .create_or_get_task(&input, &wallet.service.registry, &evaluator)
+                .await
+                .unwrap_err();
+            assert_eq!(error.downcast_ref::<PolicyDenied>().unwrap().0, reason);
+        }
+        let retried = wallet
+            .service
+            .store
+            .create_or_get_task(&original, &wallet.service.registry, &evaluator)
+            .await?;
+        assert!(matches!(retried, IdempotentTaskResult::Existing(task) if task.id == record.id));
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    writer.rollback().await?;
+    result??;
+    assert_eq!(
+        wallet
+            .service
+            .store
+            .list_tasks(TaskFilter::default())
+            .await?
+            .len(),
+        1
+    );
+    assert_eq!(wallet.counts(&grant).await?, 1);
+    Ok(())
+}
