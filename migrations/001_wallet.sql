@@ -101,3 +101,14 @@ CREATE TABLE IF NOT EXISTS operation_listings (
     manifest_sha256 TEXT,
     PRIMARY KEY (agent_did, op)
 );
+
+CREATE TABLE IF NOT EXISTS policies (
+    wallet_scid TEXT NOT NULL,
+    policy_id TEXT NOT NULL,
+    policy_revision TEXT NOT NULL,
+    source TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (wallet_scid, policy_id)
+);

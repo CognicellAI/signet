@@ -1,6 +1,6 @@
 # Signet core engine
 
-**Implemented on main.** This reference is for wallet implementers and connector authors. The wallet runs as one Rust process. Its public agent interface is signed A2A. Its local owner interface manages accounts, pairing, grants, and approvals. [System context](c4-context.md) · [Container view](c4-containers.md) · [Runtime flow](c4-dynamic-credential-use.md)
+**Implementation reference.** This page is for wallet implementers and connector authors. The wallet runs as one Rust process. Its public agent interface is signed A2A. Its local owner interface manages accounts, pairing, grants, and approvals. [System context](c4-context.md) · [Container view](c4-containers.md) · [Runtime flow](c4-dynamic-credential-use.md)
 
 ## Inside the wallet
 
@@ -8,6 +8,7 @@
 |---|---|---|
 | Inbound transport | The public listener accepts A2A 1.0 JSON-RPC requests (`GetExtendedAgentCard`, `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) authenticated with `Authorization: Bearer <request-proof+jwt>` and normalizes safe binary64 whole-number floats for declared integer fields. `SendStreamingMessage` closes on `TASK_STATE_AUTH_REQUIRED` as well as terminal states; `SubscribeToTask` streams until terminal state. The loopback listener serves the headless owner API (including `/agents/{did}/operation-listings`), OAuth callback, events, and metrics. | [A2A](../../src/a2a.rs) · [Discovery](../../src/discovery.rs) · [Owner API](../../src/owner.rs) · [OAuth](../../src/oauth.rs) |
 | Wallet service and policy store | Verify identity and request integrity, detect replay, recover an existing task on identical retry, enforce grants, request approval, and reserve quota or spend before dispatch. The store tracks per-agent `operation_listings` and checks the installed manifest digest against the grant. | [Runtime](../../src/runtime.rs) · [Policy](../../src/policy.rs) · [Manifest store](../../src/manifests.rs) |
+| Policy decision point | Evaluates a read-only snapshot with embedded Rego and optional AuthZEN. The wallet enforces approval and intersects policy bounds with the owner's grant before reserving quota. | [Policy evaluator](../../src/pdp.rs) · [ADR-0010](../decisions/0010-pluggable-pep-pdp-boundary.md) · [Policy guide](../operations/wallet-policy.md) |
 | Capability adapter and egress client | A wallet-executed adapter constructs the approved provider operation, which can use HTTP or MCP. A declarative manifest pins limits and output fields. A target-enforced adapter can instead mint a bounded artifact for the caller to redeem directly. S3 signing, plus the original compiled GitHub and Stripe adapters, remain available. | [Providers](../../src/providers/mod.rs) · [Declarative executor](../../src/providers/declarative/mod.rs) · [MCP session transport](../../src/providers/declarative/mcp.rs) |
 | Custody backend | Local custody signs proofs and artifacts and keeps provider credentials encrypted at rest. For HTTP authentication it injects credentials into requests sent to the authorized origin. OAuth access-token refresh is serialized for the account. | [Custody](../../src/custody.rs) · [HTTP authentication](../../src/http_auth.rs) · [Vault](../../src/vault.rs) |
 | Telemetry sink | Exports wallet decisions and perimeter events to an external collector and serves a bounded recent-event view. The wallet’s task state supports authorization and continuation. Long-term telemetry retention belongs to the backend. | [Telemetry](../../src/telemetry.rs) · [Observability decision](../decisions/0008-wallet-security-observability.md) |
@@ -24,4 +25,4 @@ Paired callers discover eligible operations and schemas at runtime through signe
 
 ## Proposed & experimental extensions
 
-The configurable policy decision point and distributed connector packs remain open proposals/experiments; current grant enforcement lives in the wallet service, policy store, and adapters. [Policy decision proposal](../decisions/0010-pluggable-pep-pdp-boundary.md) · [Connector packs](../experimental/scalable-connector-packs.md) · [Local MCP bridge](../experimental/local-mcp-bridge.md)
+[Connector packs](../experimental/scalable-connector-packs.md) · [Local MCP bridge](../experimental/local-mcp-bridge.md)

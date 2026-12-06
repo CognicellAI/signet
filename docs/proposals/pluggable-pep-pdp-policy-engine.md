@@ -1,9 +1,9 @@
 # Proposal: Pluggable PEP/PDP Authorization Boundary (`PolicyDecisionPoint`)
 
-> **Status:** Proposed Architecture & Slicing Plan  
+> **Status:** Implemented and verified for Slices 1–2. [Acceptance evidence](../operations/acceptance.md#policy-decision-engine) · [Operator guide](../operations/wallet-policy.md)
 > **Date:** December 2026  
 > **Repository:** `signet`  
-> **Related:** [`AGENTS.md`](../../AGENTS.md) · [ADR-0010 (Proposed)](../decisions/0010-pluggable-pep-pdp-boundary.md) · [PEP/PDP Standards Review](../research/pep-pdp-policy-standards.md) · [Core Engine Architecture](../architecture/core-engine.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [ADR-0012](../decisions/0012-authenticated-operation-discovery.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [Declarative Proxying Proposal](declarative-third-party-capability-proxying.md)
+> **Related:** [`AGENTS.md`](../../AGENTS.md) · [ADR-0010 (Accepted)](../decisions/0010-pluggable-pep-pdp-boundary.md) · [PEP/PDP Standards Review](../research/pep-pdp-policy-standards.md) · [Core Engine Architecture](../architecture/core-engine.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [ADR-0012](../decisions/0012-authenticated-operation-discovery.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [Declarative Proxying Proposal](declarative-third-party-capability-proxying.md)
 
 ---
 
@@ -20,7 +20,7 @@ This proposal separates Signet’s authorization path into a **stateful Policy E
 3. **Narrow-only composition (`EffectiveAuthority = OwnerGrant ⊓ PolicyOverlay`):**
    An owner’s SQLite `Grant` (plus `AUTH_REQUIRED` consent) is a hard ceiling. A PDP overlay can **deny**, **force `StepUp`**, or **tighten** bounds (`min(...)`), but can **never widen** limits, bypass `Grant.step_up == true`, or authorize a call without an active owner grant.
 4. **Standard policy engines by default (`RegorusPdp` OPA Rego + optional `AuthZenPdp`), keeping a minimal single-binary footprint:**
-   Rather than inventing a custom Signet policy engine (`LocalGrantPdp`) or building four separate engines up front, Signet ships **embedded OPA Rego (`regorus` with `default-features = false`, ~2 MB)** as the single built-in default PDP alongside an optional **OpenID AuthZEN 1.0** HTTPS client reusing Signet’s existing `reqwest` + `EgressClient::hardened()`. This keeps single-binary, zero-daemon operation with a best-effort minimal footprint while deferring additional engines such as Cedar (`cedar-policy`) until a concrete deployment demands them.
+   Rather than inventing a custom Signet policy engine (`LocalGrantPdp`) or building four separate engines up front, Signet ships **embedded OPA Rego (`regorus` with `default-features = false`)** as the single built-in default PDP alongside an optional **OpenID AuthZEN 1.0** HTTPS client reusing Signet’s existing `reqwest` + `EgressClient::hardened()`. This keeps single-binary, zero-daemon operation with a best-effort minimal footprint while deferring additional engines such as Cedar (`cedar-policy`) until a concrete deployment demands them.
 
 ---
 
@@ -83,10 +83,10 @@ pub trait PolicyDecisionPoint: Send + Sync {
 Inside `WalletService::handle_send_message_task_traced`:
 1. Verify `did:webvh`, `Authorization: Bearer <request-proof+jwt>` (`content_sha256`), and `jti` anti-replay (`ADR-0013`), then run `normalize_task_integers` before `canonical_request_digest`.
 2. Check logical business idempotency `(iss, request_id)` and read candidate matching `Grant`s (`ORDER BY created_at ASC` when `grant_id` is omitted) + `manifest_sha256` + `CapabilityAdapter::evaluate_grant` **outside** a write lock (splitting `SqlitePolicyStore::create_or_get_task`'s current single `BEGIN IMMEDIATE` transaction into read-only preparation and atomic commit).
-3. If `action == "request_grant"` or no standing grant matched (`jit_grant` fallback), run `BEGIN IMMEDIATE` directly to persist `PendingAuth`—or optionally evaluate the PDP with `grant = None` strictly to allow org-wide `Deny` guardrails before creating a pending task (a PDP can never convert a missing grant into `Allow`).
+3. If `action == "request_grant"` or no standing grant matched (`jit_grant` fallback), evaluate the PDP with `grant = None` strictly to allow org-wide `Deny` guardrails, then open `BEGIN IMMEDIATE` to persist the pending task. The owner still has to grant access.
 4. **Evaluate `PolicyDecisionPoint::evaluate(&input)` *outside* SQLite’s `BEGIN IMMEDIATE` write transaction** so remote AuthZEN/OPA HTTP latency never stalls the SQLite writer lock. If `grant_id` was omitted and multiple active grants match, evaluate candidates in order and pick the first non-denied grant (or surface the last denial reason).
 5. Enter SQLite `BEGIN IMMEDIATE`, **re-verify** `grant.version`, `revoked`, `expires_at`, `used_calls`, `budget_spent`, and `obligations`, and commit the atomic reservation (carrying narrowed `effective_ttl_secs` on `ExecuteNow`, or clamping `PendingAuth` `expires_at` via `max_approval_ttl_secs`).
-6. On `approve_task_inner` (`src/runtime.rs`), compute the candidate owner-approved `EffectiveGrant` bounds outside `BEGIN IMMEDIATE`, re-evaluate the PDP against that `EffectiveGrant` before committing `TaskTransition::Approve`, and treat **`PdpVerdict::StepUp` as satisfied by the owner’s fresh approval** (while `Deny`, failed obligations such as `budget_amount > max_budget_amount` or `used_calls >= max_limit_calls`, or PDP errors still reject).
+6. On `approve_task_inner` (`src/runtime.rs`), compute the candidate owner-approved `EffectiveGrant` bounds outside `BEGIN IMMEDIATE`, re-evaluate the PDP against that `EffectiveGrant` before committing the approval, and treat **`PdpVerdict::StepUp` as satisfied by the owner’s fresh approval** (while `Deny`, failed obligations such as `budget_amount > max_budget_amount` or `used_calls >= max_limit_calls`, or PDP errors still reject).
 7. **`GetExtendedAgentCard` (`ADR-0012`) remains PDP-free:** Discovery reads `operation_listings` + `grants` locally with zero side effects and zero PDP network I/O; live PDP enforcement runs at `SendMessage` and `approve_task`.
 
 ---
@@ -94,18 +94,18 @@ Inside `WalletService::handle_send_message_task_traced`:
 ## 3. Supported PDP Engines
 
 ### 3.1 `RegorusPdp` (Default Built-in Embedded PDP — OPA Rego)
-- Pure-Rust Rego/RVM interpreter (`regorus` `0.15.0` with `default-features = false`, ~1.9–2.5 MB stripped without `yaml`/`jsonschema` bloat), aligning directly with OPA v1.2.0 and Affinidi ATF Agent Gateway’s embedded Rego model.
+- Pure-Rust Rego/RVM interpreter (`regorus` `0.15.0` with `default-features = false` and without optional `yaml` or `jsonschema` features), aligning directly with OPA v1.2.0 and Affinidi ATF Agent Gateway’s embedded Rego model.
 - Ships with a minimal built-in default Rego policy (`default decision := allow` / `step_up` when `input.grant.step_up` or `input.action.dynamic_step_up` is true) so single-binary wallets work out of the box with zero external daemons and zero custom Signet policy language.
-- Evaluates one structured query `data.signet.policy.decision` enforcing `deny > step_up > allow` precedence and `sort(reasons)[0]` deterministic `reason_code` selection.
+- Evaluates one structured query `data.signet.policy.decision` per stored module. Signet composes evaluated modules with `deny > step_up > allow` precedence and takes the strictest value for each bound. A module supplies an optional fixed `reason_code`.
 - Configures all three Regorus DoS guards (`ExecutionTimerConfig`, RVM `max_instructions`, native call-depth cap) and disables HTTP/non-deterministic builtins.
 
 ### 3.2 `AuthZenPdp` (Optional Built-in Remote PDP — OpenID AuthZEN 1.0)
 - Activated only when the owner configures an HTTPS `pdp_url` in `settings` (pinned via `EgressClient::hardened()`, rejecting private IPs and redirects).
-- Optional discovery via `GET /.well-known/authzen-configuration` at configuration/`restore` time (pinned `evaluation_endpoint`, never re-fetched blindly per call).
+- Optional discovery via `GET /.well-known/authzen-configuration` at configuration/`restore` time (pinned `access_evaluation_endpoint`, never re-fetched blindly per call).
 - Sends `POST /access/v1/evaluation` with `X-Request-ID = decision_id` and `{ subject, action, resource, context }`.
-- Maps `{"decision": true}` → `Allow` (applying `min(...)` on recognized narrowing keys in `context.obligations`; failing closed to `Deny` on any unrecognized key inside `context.obligations`, while ignoring benign metadata fields outside `obligations`).
-- Maps `{"decision": false}` → `Deny` by default, upgrading to `StepUp` only if `context` contains an explicitly configured step-up marker (e.g., `context.signet_verdict == "step_up"`).
-- Any HTTP error, timeout (bounded e.g. `2s`), or malformed response fails closed to `Deny` (`pdp_unreachable` / `pdp_timeout`).
+- Maps `{"decision": true}` → `Allow` (with wallet extensions enabled, applying `min(...)` on recognized narrowing keys in `context.obligations`; failing closed to `Deny` on any unrecognized key inside `context.obligations`, while ignoring benign metadata fields outside `obligations`).
+- Maps `{"decision": false}` → `Deny` by default, upgrading to `StepUp` only if wallet extensions are enabled and `context` contains the configured step-up marker (e.g., `context.signet_verdict == "step_up"`).
+- Any HTTP error, timeout (bounded e.g. `2s`), or malformed response fails closed to `Deny` (`authzen_evaluation_failed` / `pdp_timeout`).
 
 ### 3.3 Deferred Engines (`CedarPdp`, etc.)
 - Because `PolicyDecisionPoint` is a clean trait seam, additional engines such as `CedarPdp` (`cedar-policy` under an opt-in Cargo feature) can be added later without changing PEP enforcement or `policies` schema if a concrete deployment demands them.

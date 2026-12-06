@@ -1376,7 +1376,24 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
         },
     )
     .await?;
-    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
+    browser_connect(
+        &svc,
+        &bob_agent,
+        "https://app.bob.example",
+        "alice@acme.com",
+    )
+    .await?;
+
+    let source = format!(
+        r#"package signet.policy
+default decision := {{"verdict":"deny"}}
+decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
+"#,
+    );
+    let policy = svc
+        .store
+        .set_policy("portable-policy", &source, true)
+        .await?;
 
     let active_grant = svc
         .create_grant(&NewGrant {
@@ -1436,6 +1453,10 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
     transfer::restore(&backup_restore_dir, &backup_path, &pass(), false).await?;
     let backup_svc = runtime::open(&backup_restore_dir, pass(), None).await?;
     assert!(backup_svc.list_grants().await?.iter().all(|g| g.revoked));
+    assert_eq!(
+        backup_svc.store.list_policies().await?[0].policy_revision,
+        policy.policy_revision
+    );
     backup_svc.release_instance_lock();
     drop(backup_svc);
 
@@ -1451,6 +1472,14 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
     v.identity = Some(key.clone());
     v.save(&dst_dir.join("wallet.age"), &pass(), false)?;
     transfer::private_write(&dst_dir.join("did.jsonl"), key.history.as_bytes(), true)?;
+
+    let moved = runtime::open(&dst_dir, pass(), None).await?;
+    assert_eq!(
+        moved.store.list_policies().await?[0].policy_revision,
+        policy.policy_revision
+    );
+    moved.release_instance_lock();
+    drop(moved);
 
     // Case 5B: Full Portable Domain Rename (`old-host.example` -> `new-home.example`, preserving SCID).
     key.update_endpoint_or_domain(
@@ -1498,6 +1527,10 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
     transfer::private_write(&dst_dir.join("did.jsonl"), key.history.as_bytes(), true)?;
 
     let dst_svc = runtime::open(&dst_dir, pass(), Some(mirror)).await?;
+    assert_eq!(
+        dst_svc.store.list_policies().await?[0].policy_revision,
+        policy.policy_revision
+    );
     let a2a_addr = spawn_public_a2a(dst_svc.clone()).await?;
     let base = format!("http://{a2a_addr}");
     let client = reqwest::Client::new();
@@ -2322,3 +2355,6 @@ fn sigv4_presign_url_includes_expected_query_params() -> Result<()> {
 
 #[path = "support/connectors.rs"]
 mod connectors;
+
+#[path = "support/policies.rs"]
+mod policies;
