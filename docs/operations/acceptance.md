@@ -26,6 +26,10 @@ On 6 December 2026, Google ADK 2.16.0 used OpenRouter's `z-ai/glm-5.3-flash` thr
 
 The model ran live. The wallet and provider were local disposable fixtures. [Live probe](../../sdk/python/examples/adk_live_probe.py) · [Run instructions](../../sdk/python/README.md#run-the-adk-probe-with-a-live-model) · [OpenRouter model](https://openrouter.ai/z-ai/glm-5.3-flash)
 
+The review follow-up reran the live probe with a fresh wallet binding on each lookup. Both signed reads completed, and the provider count reached 2. OpenRouter response IDs for the model's first and second tool choices were `gen-1796585784-xRnQy8mvsbXH5o0iNx2x` and `gen-1796585789-KZEpG8yyGGVLLMAfZbkE`. GLM reported the correct status and read counts but also inferred there were no pending operations. The fixture only establishes availability and read count.
+
+The SDK tests disconnected the agent and verified that Signet's early HTTP 403 with a null JSON-RPC ID reached the caller as `RpcError(403, -32001)`. ADK tests passed with an equivalent reloaded binding and rejected changes to the wallet DID, endpoint, signing agent DID, or user.
+
 ## Authenticated operation discovery
 
 Accepted on 6 December 2026. FinBrief sent a natural-language request and the selected wallet destination to the staging agent. Its submission contained no operation name or input schema. Cognition bound the destination to the task, the Signet adapter verified the caller-specific catalog, and the wallet enforced the grant. The following IDs identify staging traces in the test collector for as long as its retention allows.

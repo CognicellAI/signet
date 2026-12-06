@@ -123,12 +123,23 @@ class SignetClient:
             streaming=streaming,
         ) as response:
             async for frame in response.messages:
-                if frame.get("jsonrpc") != "2.0" or frame.get("id") != rpc_id:
+                error = frame.get("error")
+                # A wallet can reject a request before parsing its JSON-RPC ID.
+                early_rejection = (
+                    400 <= response.status < 600
+                    and "id" in frame
+                    and frame["id"] is None
+                    and isinstance(error, dict)
+                    and type(error.get("code")) is int
+                    and "result" not in frame
+                )
+                if frame.get("jsonrpc") != "2.0" or (
+                    frame.get("id") != rpc_id and not early_rejection
+                ):
                     raise ValueError("Invalid A2A response envelope or request ID")
                 if "error" in frame or not 200 <= response.status < 300:
-                    raise RpcError(
-                        response.status, frame.get("error", {}).get("code", -1)
-                    )
+                    code = error.get("code", -1) if isinstance(error, dict) else -1
+                    raise RpcError(response.status, code)
                 yield frame["result"], response.request_sha256
 
     async def _rpc(self, method, params):
