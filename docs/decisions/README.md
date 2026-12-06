@@ -13,5 +13,6 @@
 | [0009](0009-declarative-capability-manifests.md) | Declarative Capability Manifests and Generic HTTP Custody | Accepted |
 | [0010](0010-pluggable-pep-pdp-boundary.md) | Pluggable PEP/PDP Authorization Boundary (`PolicyDecisionPoint`) | Proposed |
 | [0011](0011-a2a-wallet-ingress-and-provider-transports.md) | Use A2A for agent calls to Signet and defer the experimental local MCP bridge | Accepted |
+| [0012](0012-authenticated-operation-discovery.md) | Discover caller-specific operations through a signed A2A extended card | Accepted |
 
 The [v3 proposal](../v3-a2a-wallet-agent-proposal.md) and [A2A wire contract](../contracts/a2a-v1.md) define the architecture and delivery gates. The [delegated-use contract](../../delegated-use.md) defines behavior shared by implementations.

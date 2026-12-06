@@ -14,7 +14,7 @@ Agents invoke the wallet directly over A2A. A connector may use HTTPS REST or MC
 | `GET /.well-known/did.json` | `application/did+json` | Active `did:webvh` DID Document (with A2A `service` endpoint) |
 | `GET /.well-known/did.jsonl` | `application/jsonl` | Complete `did:webvh` verifiable log history (also served at path-scoped publication path if configured) |
 | `GET /.well-known/agent-card.json` | `application/json` | DID-signed A2A 1.0 Agent Card (`supportedInterfaces`, `capabilities.extensions`, `securitySchemes`, `skills`, `signatures`) |
-| `POST /a2a` | `application/json` or `application/a2a+json` | Strict A2A 1.0 JSON-RPC (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask` SSE) |
+| `POST /a2a` | `application/json` or `application/a2a+json` | Strict A2A 1.0 JSON-RPC (`GetExtendedAgentCard`, `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask` SSE) |
 
 Body limit on `POST /a2a`: **64 KiB**. Unauthenticated or unconnected callers on `POST /a2a` are rejected before creating any task or owner notification.
 
@@ -86,6 +86,21 @@ A failed provider invocation carries its reason in `task.status.message.parts[0]
 - For `TargetEnforced` artifacts, once `now >= artifact_expires_at`, `GetTask` and retries return the completed task with `{ "expired": true, "expired_at": ... }` and omit the expired URL/capability.
 
 ---
+
+### 4.3 `GetExtendedAgentCard`
+
+The public card advertises extended-card support and the optional
+`urn:signet:operation-discovery:v1` extension. A paired caller sends a signed
+JSON-RPC request with a fresh ID. Signet returns a private, wallet-signed card
+with the eligible operation versions, input schemas and advisory access hints.
+The signature binds the wallet, caller, exact request digest and expiry (up to
+60 seconds). The client verifies these bindings and the task-selected endpoint
+before offering actions. Every invocation checks the current grant, including
+revocation, limits and step-up requirements. Discovery does not consume quota.
+
+The owner sets the explicitly discoverable versions with
+`PUT /api/v1/agents/{did}/operation-listings`. Active eligible grants can
+also make operations visible. [Discovery contract and examples](../proposals/authenticated-a2a-operation-discovery.md)
 
 ## 5. Browser-Mediated Connect (`Owner Control API :8091`)
 

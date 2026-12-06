@@ -1,6 +1,7 @@
 //! Portable, headless, A2A 1.0 deterministic Wallet Agent (`signet-core`, ADR-0007).
 pub mod a2a;
 pub mod custody;
+pub mod discovery;
 pub mod identity;
 pub mod owner;
 pub mod policy;
