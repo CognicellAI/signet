@@ -1,6 +1,6 @@
 # Signet containers and storage
 
-**Implemented on main.** For operators and integrators, this view shows the wallet process, its local stores, and its external connections. The policy service, custody backend, adapters, and telemetry exporter are components inside that process. [Visual diagram](c4-containers.html) · [System context](c4-context.md) · [Core components](core-engine.md)
+**Implemented on main.** For operators and integrators, this view shows the wallet process, its local stores, and its external connections. Embedded Rego evaluation, grant enforcement, custody, and telemetry export run inside the wallet process. [Visual diagram](c4-containers.html) · [System context](c4-context.md) · [Core components](core-engine.md)
 
 ```mermaid
 C4Container
@@ -8,19 +8,21 @@ C4Container
   System_Ext(agent, "Agent runtime", "signet-client, ADK/Cognition adapters, or hosted DID client")
   System_Ext(ui, "Owner interface", "Pairs agents, sets listings, and approves operations")
   System_Boundary(signet, "Owner-controlled wallet") {
-    Container(core, "Signet core", "Rust process", "Enforces grants, discovery, and capability execution")
-    ContainerDb(store, "Policy state", "SQLite", "Agents, listings, grants, tasks, nonces, and digest pins")
+    Container(core, "Signet core", "Rust process", "Evaluates Rego and enforces grants and approvals")
+    ContainerDb(store, "Policy state", "SQLite", "Installed Rego policies, grants, tasks, listings, and digest pins")
     ContainerDb(files, "Custody and connector files", "Owner-only filesystem", "Encrypted vault and installed manifest files")
   }
+  System_Ext(authzen, "AuthZEN policy service (optional)", "External policy decisions")
   System_Ext(provider, "Provider service", "Executes the authorized provider operation")
   System_Ext(collector, "Telemetry backend", "Stores wallet security signals")
   Rel(agent, core, "Invokes and collects tasks", "Signed A2A over HTTPS")
   Rel(ui, core, "Administers accounts and approvals", "Loopback HTTP")
-  Rel(core, store, "Checks grants and records task state", "SQL transactions")
+  Rel(core, store, "Loads installed policies and enforces grant limits", "SQL transactions")
   Rel(core, files, "Uses sealed credentials and reads pinned definitions", "Local files")
+  Rel(core, authzen, "Requests a policy decision when configured", "AuthZEN 1.0 over HTTPS")
   Rel(core, provider, "Executes a reviewed operation", "REST or MCP over HTTPS")
   Rel(core, collector, "Exports security events and traces", "OTLP")
   UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
 
-The wallet directory holds `policy.sqlite`, `wallet.age`, and digest-named connector files. Grants reference a credential handle and pin the reviewed manifest for declarative operations. Per-agent `operation_listings` and active grants control what `GetExtendedAgentCard` exposes to a connected caller. A caller receives only the projected result or a bounded artifact. The owner’s provider credential stays under wallet custody. [SQLite schema](../../migrations/001_wallet.sql) · [Manifest installation](../../src/manifests.rs) · [Execution and handoff](c4-dynamic-credential-use.md) · [SDK & runtime adapters](../../sdk/python/README.md)
+The wallet directory holds `policy.sqlite`, `wallet.age`, and digest-named connector files. SQLite holds the installed Rego modules and their digests. When the owner configures AuthZEN, the wallet can also request a policy decision over HTTPS. Signet still enforces grant limits and owner approval before execution. Grants reference a credential handle and pin the reviewed manifest for declarative operations. Per-agent `operation_listings` and active grants control what `GetExtendedAgentCard` exposes to a connected caller. A caller receives only the projected result or a bounded artifact. The owner’s provider credential stays under wallet custody. [SQLite schema](../../migrations/001_wallet.sql) · [Wallet policy configuration](../operations/wallet-policy.md) · [Manifest installation](../../src/manifests.rs) · [Execution and handoff](c4-dynamic-credential-use.md) · [SDK & runtime adapters](../../sdk/python/README.md)

@@ -9,14 +9,16 @@ C4Context
   System(wallet, "Signet Wallet Agent (did:webvh · Zero LLM)", "Deterministic A2A 1.0 endpoint, Owner Control API, WalletExecuted proxy & TargetEnforced capability minter")
   System_Ext(app, "External agent runtime", "Standalone agent (signet-client / ADK) or hosted agent (Cognition)")
   System_Ext(ags, "Signing Authority or Gateway (optional, e.g. AGS)", "Holds agent did:webvh keys; signs generic purpose=request-integrity JWS (0% Signet code)")
+  System_Ext(authzen, "AuthZEN policy service (optional)", "External policy decisions")
   System_Ext(saas, "WalletExecuted Provider", "Service accepting an authorized REST or MCP operation")
   System_Ext(target, "TargetEnforced Provider or Verifier", "S3/R2/GCS presigned storage, future VC verifiers & payment rails")
   Rel(owner, wallet, "Connects accounts, sets operation listings, approves/narrows tasks, revokes", "Loopback /api/v1 + SSE")
   Rel(app, ags, "Optional: requests generic content_sha256 proof or routes via gateway", "Operator API / Gateway")
   Rel(app, wallet, "Sends A2A 1.0 GetExtendedAgentCard / SendMessage / GetTask / CancelTask / SubscribeToTask", "HTTPS /a2a + Bearer JWS")
+  Rel(wallet, authzen, "Requests a policy decision when configured", "AuthZEN 1.0 over HTTPS")
   Rel(wallet, saas, "WalletExecuted: executes an approved operation with scoped inputs", "Allowlisted HTTPS (.no_proxy)")
   Rel(app, target, "TargetEnforced: redeems short-lived capability/artifact directly", "Provider protocol (e.g. S3 SigV4)")
   UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
 
-The caller’s runtime obtains a short-lived proof bound to the exact A2A request body (via an in-process key in `signet-client`, a local CLI, an optional signing authority, or an outbound signing gateway). The wallet verifies the signature, enforces the owner’s grant, and optionally exposes caller-specific schemas via signed `GetExtendedAgentCard`. For a wallet-executed operation, the wallet calls the provider via its chosen connector. For a target-enforced capability, the caller redeems the artifact directly. [Visual diagram](c4-context.html) · [Transport decision](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md) · [Discovery decision](../decisions/0012-authenticated-operation-discovery.md) · [SDK decision](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [Approved provider call](c4-dynamic-credential-use.md)
+The caller’s runtime obtains a short-lived proof bound to the exact A2A request body (via an in-process key in `signet-client`, a local CLI, an optional signing authority, or an outbound signing gateway). The wallet verifies the signature, enforces the owner’s grant, and optionally exposes caller-specific schemas via signed `GetExtendedAgentCard`. When configured, Signet consults an external AuthZEN service for a policy decision and enforces the owner’s grant locally. For a wallet-executed operation, the wallet calls the provider via its chosen connector. For a target-enforced capability, the caller redeems the artifact directly. [Visual diagram](c4-context.html) · [Transport decision](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md) · [Discovery decision](../decisions/0012-authenticated-operation-discovery.md) · [SDK decision](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [Policy decision boundary](../decisions/0010-pluggable-pep-pdp-boundary.md) · [Approved provider call](c4-dynamic-credential-use.md)
