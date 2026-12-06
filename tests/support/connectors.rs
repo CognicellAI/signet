@@ -1187,6 +1187,37 @@ async fn authenticated_catalog_is_wallet_caller_and_request_bound() -> Result<()
     assert!(verify_card(&card, &ch, &bob.did, &digest).is_err());
     assert!(verify_card(&card, &ah, &alice.did, &digest).is_err());
     assert!(verify_card(&card, &ah, &bob.did, "different request").is_err());
+    let extension = |card: &mut Value| -> usize {
+        card["capabilities"]["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|entry| entry["uri"] == signet_core::discovery::URI)
+            .unwrap()
+    };
+    let now = identity::now();
+    for (issued, expires, valid) in [
+        (now + 1, now + 61, true),
+        (now + 35, now + 95, false),
+        (now - 60, now, false),
+        (now, now + 61, false),
+        (now + 2, now + 1, false),
+    ] {
+        let mut variant = card.clone();
+        let index = extension(&mut variant);
+        let params = &mut variant["capabilities"]["extensions"][index]["params"];
+        params["issued_at"] = json!(issued);
+        params["expires_at"] = json!(expires);
+        let variant = alice.sign_agent_card(variant).await?;
+        assert_eq!(verify_card(&variant, &ah, &bob.did, &digest).is_ok(), valid);
+    }
+    let mut variant = card.clone();
+    let index = extension(&mut variant);
+    variant["capabilities"]["extensions"][index]["params"]["operations"][0]["description"] =
+        json!("contains\ncontrol character");
+    let variant = alice.sign_agent_card(variant).await?;
+    assert!(verify_card(&variant, &ah, &bob.did, &digest).is_err());
+
     let (status, card, digest) = carol_reply;
     assert_eq!(status, StatusCode::OK);
     assert!(verify_card(&card, &ch, &bob.did, &digest)?.is_empty());

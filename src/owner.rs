@@ -327,9 +327,23 @@ struct OperationListings {
     operations: Vec<String>,
 }
 
+async fn list_operation_listings(
+    State(st): State<OwnerState>,
+    Path(did): Path<String>,
+) -> Response {
+    match st.service.store.list_operation_listings(&did).await {
+        Ok(operations) => Json(json!({ "operations": operations })).into_response(),
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "inactive pairing or unavailable listings",
+        ),
+    }
+}
+
 async fn set_listings(
     State(st): State<OwnerState>,
     Path(did): Path<String>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
     Json(req): Json<OperationListings>,
 ) -> Response {
     match st
@@ -338,7 +352,21 @@ async fn set_listings(
         .set_operation_listings(&did, &req.operations, &st.service.registry)
         .await
     {
-        Ok(()) => Json(json!({"operations":req.operations})).into_response(),
+        Ok(()) => {
+            st.service.telemetry.emit_event(
+                &trace,
+                ConnectionEventDraft {
+                    category: "agent",
+                    event_type: "agent.operation_listings_updated",
+                    surface: Some("owner"),
+                    outcome: "ok",
+                    agent_did: Some(did),
+                    decision: Some("updated".into()),
+                    ..Default::default()
+                },
+            );
+            Json(json!({"operations":req.operations})).into_response()
+        }
         Err(_) => api_error(
             StatusCode::BAD_REQUEST,
             "inactive pairing or invalid operation listing",
@@ -500,7 +528,10 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         .route("/accounts", get(list_accounts).post(connect_account))
         .route("/accounts/{handle}", delete(delete_account))
         .route("/agents", get(list_agents))
-        .route("/agents/{did}/operation-listings", put(set_listings))
+        .route(
+            "/agents/{did}/operation-listings",
+            get(list_operation_listings).put(set_listings),
+        )
         .route("/agents/{did}/disconnect", post(disconnect_agent))
         .route("/connect/inspect", post(inspect_connect))
         .route("/connect/confirm", post(confirm_connect))

@@ -1,8 +1,10 @@
 # Signet Client SDK & Cross-Runtime Interoperability Proposal
 
-> **Status:** Proposed · 6 December 2026  
+> **Status:** Implemented and verified locally · 6 December 2026
 > **Target Base:** `main` (`d1fb7c5`)  
 > **Related:** [v3 A2A Proposal](../v3-a2a-wallet-agent-proposal.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [Delegated-Use Contract](../../delegated-use.md) · [Authenticated Operation Discovery](authenticated-a2a-operation-discovery.md) · [Google ADK Interop Research](../research/google-adk-signet-interop.md) · [Interoperability Candidates](../research/interoperability-candidates.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0011](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md) · [ADR-0012](../decisions/0012-authenticated-operation-discovery.md)
+
+[Implementation goal](../goals/sdk-runtime-interoperability.md) · [SDK quickstart](../../sdk/python/README.md) · [Verification results](../operations/acceptance.md#sdk-and-runtime-interoperability)
 
 ---
 
@@ -35,7 +37,7 @@ Because Signet is still in active development, we should fix protocol ambiguitie
 ### 2.1 Accept ProtoJSON Whole-Number Floats (`1.0` → `1`)
 - **Problem:** A2A v1.0's normative schema is `a2a.proto` + ProtoJSON, where `Part.data` is `google.protobuf.Struct` / `Value`. Protobuf `Struct` has **no integer type**—only `number_value` (`double`). Consequently, official Protobuf-backed A2A v1.x SDKs (such as `a2a-sdk` in Python) convert JSON integers into floats (`1` → `1.0`). Signet's `JitGrantRequest` (`requested_limit`, `requested_ttl_secs`, `requested_budget_max`), built-in adapters (`stripe.refund.create.v1` `amount_cents`, `github.issue.comment.v1` `issue`), and declarative integer schemas deserialize strictly into `i64`/`u64`, rejecting `1.0` with `-32602`.
 - **Change:**
-  - Add a shared strict integer deserializer / normalizer for `SendMessagePayload`, `JitGrantRequest`, and `CapabilityAdapter` integer fields (`src/policy.rs`, `src/providers/declarative/schema.rs`, `src/providers/{stripe,github}.rs`) that accepts either JSON integers (`i64`) **or** finite whole-number floats (`f.is_finite() && f.fract() == 0.0` within integer bounds), normalizing them to exact integer values before `canonical_request_digest` computation and policy evaluation.
+  - Add a shared strict integer deserializer / normalizer for `SendMessagePayload`, `JitGrantRequest`, and `CapabilityAdapter` integer fields (`src/policy.rs`, `src/providers/declarative/schema.rs`, `src/providers/{stripe,github}.rs`) that accepts either JSON integers (`i64`) **or** finite whole-number floats within the safe binary64 integer range (±(2⁵³ − 1)), normalizing them to exact integer values before `canonical_request_digest` computation and policy evaluation.
   - Continue rejecting fractional numbers (`1.5`), `NaN`, `Inf`, and out-of-range values.
 - **Invariant preserved:** Security bounds and `(iss, request_id)` idempotency remain deterministic; only wire representation tolerance for ProtoJSON `Struct` improves.
 
@@ -80,31 +82,32 @@ Keep the signed catalog protocol (`urn:signet:operation-discovery:v1`, `request_
 signet_client/
 ├── __init__.py
 ├── verifier.py     # CardVerifier protocol + RustCliVerifier (wraps signet-core verify-wallet / verify-discovery)
-├── signer.py       # SignetProofSigner protocol + LocalKeySigner (in-process), SignetCliSigner, HttpProofSigner
-├── transport.py    # A2aTransport protocol + DirectA2aTransport (httpx + SignetProofSigner) & gateway passthrough seam
+├── signer.py       # ProofSigner protocol + LocalKeySigner (in-process), SignetCliSigner, HttpProofSigner
+├── transport.py    # A2aTransport protocol + DirectA2aTransport (httpx + ProofSigner) & gateway passthrough seam
 ├── connect.py      # Browser ConnectPayload builder/signer + callback verifier (delegating proof checks to CardVerifier)
-├── client.py       # SignetA2aClient (GetExtendedAgentCard, SendMessage, GetTask, CancelTask, SubscribeToTask)
+├── client.py       # SignetClient (GetExtendedAgentCard, SendMessage, GetTask, CancelTask, SubscribeToTask)
 └── auth.py         # SignetHttpxAuth(httpx.Auth) with requires_request_body=True for framework A2A hooks
 ```
 
 #### Key Abstractions
 
-1. **Pluggable `SignetProofSigner` + `A2aTransport` Seam (Direct Signers vs. Outbound Gateways)**
+1. **Pluggable `ProofSigner` + `A2aTransport` Seam (Direct Signers vs. Outbound Gateways)**
    ```python
-   class SignetProofSigner(Protocol):
+   class ProofSigner(Protocol):
        @property
        def agent_did(self) -> str: ...
-       async def sign_request(self, wallet_did: str, raw_body: bytes, *, purpose: str = "request-integrity") -> str: ...
+       async def sign_request(self, wallet_did: str, raw_body: bytes) -> str: ...
 
    class A2aTransport(Protocol):
-       async def post_jsonrpc(self, target_url: str, target_did: str, raw_body: bytes) -> tuple[bytes, dict]: ...
+       def exchange(self, endpoint: str, wallet_did: str, raw_body: bytes, *,
+                    streaming: bool = False) -> AbstractAsyncContextManager[Exchange]: ...
    ```
-   - **Direct client-to-wallet (`DirectA2aTransport` + `SignetProofSigner`):**
-     - **`LocalKeySigner` (Default for standalone Python / ADK agents):** Loads an Ed25519 (`EdDSA`) or P-256 (`ES256`) keypair + `kid` (`<agent_did>#<fragment>`), computes `content_sha256` over `raw_body`, generates a 128-bit `jti`, and mints `request-proof+jwt` in-process (<1 ms, lock-free, async-safe, zero external signer dependency). An agent initializes its `did:webvh` identity once via `signet-core init` and serves/mirrors `did.jsonl`.
+   - **Direct client-to-wallet (`DirectA2aTransport` + `ProofSigner`):**
+     - **`LocalKeySigner` (Default for standalone Python / ADK agents):** Loads an Ed25519 (`EdDSA`) or P-256 (`ES256`) keypair + `kid` (`<agent_did>#<fragment>`), computes `content_sha256` over `raw_body`, generates a 128-bit `jti`, and mints `request-proof+jwt` in-process (<1 ms, lock-free, async-safe, zero external signer dependency). An agent can initialize its `did:webvh` identity with an Ed25519 key it already controls via `signet-core init --agent-jwk-stdin` and publish the resulting DID log. A caller with an existing P-256 identity can supply its existing key.
      - **`SignetCliSigner`:** Optional sidecar wrapper around `signet-core sign-request` for CLI parity.
      - **`HttpProofSigner`:** Generic HTTP signer adapter for external signing APIs (such as AGS `/v1/operator/agents/{id}/identity-proofs`, Vault, or KMS) when key custody lives in a remote signing service.
    - **Outbound signing gateway passthrough (`A2aTransport` without client JWS signing):**
-     - When a runtime operates behind an outbound signing gateway that computes `content_sha256` and injects the request proof on the egress path (such as Agentgateway + `ags-enforcement`, Cognition's `OutboundA2aTransport`, or other A2A gateways), the caller swaps in a gateway `A2aTransport` (workload auth + target metadata, zero client-side JWS signing) while reusing `CardVerifier`, `TaskOutcome`, and tool projection unchanged.
+     - When a runtime operates behind an outbound signing gateway that computes `content_sha256` and injects the request proof on the egress path (such as Agentgateway + `ags-enforcement`, Cognition's `OutboundA2aTransport`, or other A2A gateways), the caller swaps in a gateway `A2aTransport` (workload auth + target metadata, zero client-side JWS signing) while reusing `CardVerifier`, `TaskOutcome`, and tool projection. The exchange reports the digest of the final bytes authenticated by the wallet. A governed host supplies its separately authorized Connect signer.
 
 2. **Authoritative Discovery & Card Verification (`verifier.py`, `client.py`)**
    - Fetches `/.well-known/did.jsonl` and `/.well-known/agent-card.json` (over HTTPS, or HTTP loopback in local quickstart) and verifies them through `CardVerifier` (`signet-core verify-wallet`).
@@ -112,12 +115,7 @@ signet_client/
    - Enforces client-side description bounds (`<= 256` chars, no control chars), closed JSON Schemas (`additionalProperties: false`), and `<= 32` operations before projecting tools.
 
 3. **Explicit `TaskOutcome` State Machine (`client.py`)**
-   Instead of blocking blindly or hiding approvals inside exceptions, `SignetA2aClient.send_message(...)` returns a discriminated outcome:
-   - `TaskCompleted(task_id, grant_id, artifact, artifact_expires_at)`
-   - `TaskAuthRequired(task_id, context_id, grant_id, message)`
-   - `TaskRejected(task_id, code, reason)`
-   - `TaskFailed(task_id, reason, outcome_unknown: bool)`
-   Plus deterministic `uuid5` `request_id` derivation, `409 Conflict` detection, `SubscribeToTask` SSE streaming, `GetTask` polling, and expired `TargetEnforced` artifact (`artifact.expired == True`) handling.
+   `SignetClient` returns a `TaskOutcome` with the wire state, task ID, context ID, grant, reason and any artifact. The application supplies a stable business request ID for retries. ADK derives it from the bound session, wallet and tool call. `SubscribeToTask` streams task events and `GetTask` returns the latest state, including an expired artifact marker or an `outcome_unknown` failure.
 
 4. **Browser Connect Helpers (`connect.py`)**
    - `build_signed_connect_request(...)` for web apps initiating `/api/v1/connect/inspect` → `/confirm`.
@@ -134,9 +132,8 @@ Surveyed from primary framework manifests and docs (`docs/research/interoperabil
 
 ### 4.2 Target 1: Plain-Python Caller & 5-Minute Terminal Quickstart
 Before wrapping any LLM framework, prove `signet-client` with **one standalone plain-Python caller** and a 5-minute terminal quickstart:
-- Developer starts a local `signet-core` wallet, connects an account, and marks one read operation discoverable (`PUT /api/v1/agents/{did}/operation-listings`).
-- Developer initializes one local agent identity (`LocalKeySigner`), pairs it with the wallet, and runs the plain-Python caller **with zero connector schemas configured in the caller**.
-- Caller discovers the read operation via `GetExtendedAgentCard`, invokes it (`TASK_STATE_AUTH_REQUIRED`), developer approves once (`step_up: false`), caller collects the result via `GetTask`, and a second invocation completes unattended under the standing grant.
+- The walkthrough starts a local wallet with a disposable account and prepares a local agent identity. The developer confirms pairing, and the wallet exposes one read to that agent. The caller learns its operation ID and input schema from the signed catalog.
+- Caller discovers the read operation via `GetExtendedAgentCard`, invokes it (`TASK_STATE_AUTH_REQUIRED`), the developer explicitly approves two reads (`step_up: false`), caller collects the result via `GetTask`, and a second invocation completes unattended under the standing grant.
 
 ### 4.3 Target 2: Google ADK Adapter (`adapters/google_adk`, Unmodified `google-adk`)
 Once the plain-Python caller passes, run that **exact same `signet-client` caller** inside stock **`google-adk`**. As established in `docs/research/google-adk-signet-interop.md`, `RemoteA2aAgent` is **not** viable out of the box even after Phase 0 fixes (because `RemoteA2aAgent` skips `AgentCard` signatures and `GetExtendedAgentCard`, forwards chat history as `TextPart`s, wraps generic `DataPart` artifacts into `<a2a_datapart_json>` text tags, and resumes `TASK_STATE_AUTH_REQUIRED` via `SendMessage(taskId, TextPart)`).
@@ -145,7 +142,7 @@ Instead, wrap `signet-client` using stock `google-adk` extension points:
 
 ```text
 Google ADK Host App (stores verified target_url, target_did in session state)
-  └─► LlmAgent(tools=[SignetA2aToolset(...)])
+  └─► LlmAgent(tools=[SignetToolset(...)])
         ├─ BaseToolset.get_tools(readonly_context):
         │    calls signet-client discovery (backed by Rust CardVerifier) -> projects peer_<op_slug> tools
         ├─ LongRunningFunctionTool per discovered operation:
@@ -194,5 +191,5 @@ Once Phase 0's ProtoJSON integer normalization and `SendStreamingMessage` `AUTH_
 |---|---|---|
 | **Gate 1 — Signet Wire & Discovery Cleanups (`main`)** | ProtoJSON whole-number float normalization; `SendStreamingMessage` close on `AUTH_REQUIRED` (keeping `SubscribeToTask` open); `discovery::verify_card` `issued <= now + 30` skew + `safe_description` checks; canonical `Bearer` `securityScheme` + doc updates (`delegated-use.md`, `docs/contracts/a2a-v1.md`); `GET .../operation-listings` + OTel; prune v2 scripts. | `cargo test --locked --all-features` passes new tests for `1.0` floats, `1.5` rejection, `SendStreamingMessage` closing on `AUTH_REQUIRED`, `SubscribeToTask` staying open until terminal state, `issued <= now + 30` discovery skew, and client-side description rejection. |
 | **Gate 2 — `signet-client` SDK + Plain-Python 5-Minute Quickstart** | Implement `verifier.py` (wrapping `signet-core verify-wallet` / `verify-discovery`), `signer.py` (`LocalKeySigner` + `SignetCliSigner` + `HttpProofSigner`), `transport.py` (`A2aTransport` + `DirectA2aTransport`), `connect.py`, `client.py`, `auth.py`, plus a runnable 5-minute terminal quickstart with zero caller-configured operation schemas. | Fresh terminal walkthrough completes wallet start → pair → discover unconfigured read op → approve once → `GetTask` result → second unattended invocation under ~5 minutes; automated tests cover `409`, `outcome_unknown`, and expired `TargetEnforced` redaction. |
-| **Gate 3 — Google ADK + Cognition Validation** | Wrap the Gate 2 caller in `adapters/google_adk` (`SignetA2aToolset` + `LongRunningFunctionTool`) using `LocalKeySigner` (no AGS); align `adapters/cognition/signet_peer` onto `signet-client`. | ADK end-to-end test passes discovery, `AUTH_REQUIRED` pause/resume, revocation, and two-wallet isolation; `adapters/cognition/tests/test_worker_isolation.py` passes cleanly. |
+| **Gate 3 — Google ADK + Cognition Validation** | Wrap the Gate 2 caller in `adapters/google_adk` (`SignetToolset` + `LongRunningFunctionTool`) using `LocalKeySigner` (no AGS); align `adapters/cognition/signet_peer` onto `signet-client`. | ADK end-to-end test passes discovery, `AUTH_REQUIRED` pause/resume, revocation, and two-wallet isolation; `adapters/cognition/tests/test_worker_isolation.py` passes cleanly. |
 | **Gate 4 — Native A2A v1.x Client Probe** | Exercise `a2a-sdk` `ClientFactory` + `SignetHttpxAuth` (and Microsoft Agent Framework / Strands) against Gate 1 Signet. | Document exact compatibility matrix in `docs/research/interoperability-candidates.md` (what works out of the box vs. where framework tool wrappers remain necessary). |

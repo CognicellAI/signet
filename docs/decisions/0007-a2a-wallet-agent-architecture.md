@@ -13,7 +13,7 @@ Full architectural analysis and tradeoffs are recorded in [the Signet v3 Proposa
 1. **Expose Signet as a strict A2A 1.0 deterministic Wallet Agent (zero LLM in the trust path):**
    - Public endpoints on `:8090`: `GET /.well-known/did.json`, `GET /.well-known/did.jsonl` (and path-scoped log), `GET /.well-known/agent-card.json` (DID-signed A2A 1.0 Agent Card with configurable `agent_card_visibility: "minimal" | "full"`), and `POST /a2a` implementing strict A2A 1.0 JSON-RPC (`SendMessage`, `GetTask`, `CancelTask`, `SubscribeToTask` SSE).
    - Remove `src/mcp.rs` and `rmcp` from `signet-core` (deferred out of v3 while keeping Layer 2 transport-agnostic).
-2. **One Signet-agnostic, header-carried request proof (`Authorization: SignetProof <compact_jws>`):**
+2. **One Signet-agnostic, header-carried request proof (`Authorization: Bearer <compact_jws>`):**
    - Collapse all four v2 JWS formats into one generic content-bound proof (`typ` in `{"request-proof+jwt", "ags-request-proof+jwt"}`, `alg` in `{"EdDSA", "ES256"}`, `purpose: "request-integrity"`, `content_sha256` = lowercase hex SHA-256 of exact raw HTTP request body bytes, `iss`, `aud`, `jti`, `iat`, `exp`).
    - Carrying the proof in `Authorization` binds every A2A 1.0 method (`SendMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) without mutating A2A schemas, avoids reverse-proxy header fragility (RFC 9421), and keeps **0% Signet-specific code** inside AGS and KennelAMS.
 3. **Browser-mediated, account-bound Connect (`HostRecord` / `host_secret` removed):**

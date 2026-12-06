@@ -13,29 +13,11 @@ from dataclasses import dataclass
 from jsonschema import Draft202012Validator
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
+from signet_client.verifier import discovery_extension, operation_schema, run_core
 
 
 async def _verify(command, *options, evidence=None):
-    proc = await asyncio.create_subprocess_exec(
-        "signet-core",
-        "--dir",
-        ".",
-        command,
-        *options,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    try:
-        data = json.dumps(evidence).encode() if evidence is not None else b""
-        output, _ = await asyncio.wait_for(proc.communicate(data), 20)
-    finally:
-        if proc.returncode is None:
-            proc.kill()
-            await proc.wait()
-    if proc.returncode:
-        raise ValueError("Wallet identity or discovery verification failed")
-    return json.loads(output)
+    return await run_core("signet-core", command, *options, evidence=evidence)
 
 
 @dataclass(frozen=True)
@@ -54,30 +36,21 @@ def _tool_name(tool):
 
 def project(operations, reserved):
     actions = {}
+    if len(operations) > 32:
+        raise ValueError("Catalog exceeds the operation limit")
     for entry in operations:
+        validator = operation_schema(entry)
         op = entry["op"]
-        if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", op):
-            raise ValueError("Invalid operation ID")
         name = "peer_" + re.sub(r"[^a-zA-Z0-9_]", "_", op)
         if len(name) > 64 or name in reserved or name in actions:
             raise ValueError("Ambiguous or unsupported operation tool name")
-        schema = entry["input_schema"]
-        if (
-            schema.get("type") != "object"
-            or schema.get("additionalProperties") is not False
-        ):
-            raise ValueError("Expected a closed operation schema")
-        Draft202012Validator.check_schema(schema)
-        hint = entry["access_hint"]
-        if hint not in {"grant_present", "approval_required"}:
-            raise ValueError("Unknown access hint")
         function = {
             "name": name,
             "description": entry["description"],
-            "parameters": schema,
+            "parameters": entry["input_schema"],
         }
         actions[name] = Action(
-            op, function, Draft202012Validator(schema), hint == "approval_required"
+            op, function, validator, entry["access_hint"] == "approval_required"
         )
     return actions
 
@@ -132,13 +105,7 @@ class WalletActions(AgentMiddleware):
                 result.request_sha256,
                 evidence={"history": self.history, "card": result.card},
             )
-            if result.card["supportedInterfaces"][0]["url"] != self.target.url:
-                raise ValueError("Extended card refers to a different endpoint")
-            params = next(
-                e["params"]
-                for e in result.card["capabilities"]["extensions"]
-                if e["uri"] == "urn:signet:operation-discovery:v1"
-            )
+            params = discovery_extension(result.card, self.target.url)["params"]
             self.actions = project(ops, self.denied)
             self.expires_at = params["expires_at"]
             return self.actions
