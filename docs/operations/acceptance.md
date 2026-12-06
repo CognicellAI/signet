@@ -14,6 +14,18 @@ The local walkthrough completed in 9 seconds with dependencies and binaries alre
 
 The [quickstart and test commands](../../sdk/python/README.md) reproduce the local acceptance. The [compatibility matrix](../research/interoperability-candidates.md#local-probe-results--6-december-2026) records the tested versions and wrapper limits.
 
+### Live Google ADK model run
+
+On 6 December 2026, Google ADK 2.16.0 used OpenRouter's `z-ai/glm-5.3-flash` through LiteLLM 1.112.2. The app passed “What is the current status of resource 7?” and bound the selected local test wallet to the session. The app supplied zero operation names or schemas. The Signet toolset fetched and verified the caller-specific extended Agent Card, then exposed its operation to GLM through ADK's tool declaration.
+
+| Step | Observed result |
+| --- | --- |
+| Discover and choose | The first signed wallet request was `GetExtendedAgentCard`. GLM chose `peer_demo_resource_status_v1` and supplied `{"id":7}`. The SDK sent a signed `SendMessage` for `demo.resource.status.v1`. OpenRouter response `gen-1796585309-28F9DyscKNnhDosgszHR`. |
+| Approve and return | The wallet paused the first task at `TASK_STATE_AUTH_REQUIRED`. The test harness played the owner and approved exactly two reads. The app retrieved the original task through signed `GetTask` and passed its result back to ADK. The provider count was 1. GLM answered “Resource 7 is currently **available**.” OpenRouter response `gen-1796585312-GK6DeFI6fIkBAEV8NnD2`. |
+| Read again | Asked “Can you check the current status of resource 7 again?”, GLM chose the same tool again. A separate signed invocation used a new request ID and ran without another owner prompt. The provider count reached 2. GLM answered “I checked again — resource 7 is still **available**.” OpenRouter response `gen-1796585314-NobUl5RaoOs6TcLMUoEU`. |
+
+The model ran live. The wallet and provider were local disposable fixtures. [Live probe](../../sdk/python/examples/adk_live_probe.py) · [Run instructions](../../sdk/python/README.md#run-the-adk-probe-with-a-live-model) · [OpenRouter model](https://openrouter.ai/z-ai/glm-5.3-flash)
+
 ## Authenticated operation discovery
 
 Accepted on 6 December 2026. FinBrief sent a natural-language request and the selected wallet destination to the staging agent. Its submission contained no operation name or input schema. Cognition bound the destination to the task, the Signet adapter verified the caller-specific catalog, and the wallet enforced the grant. The following IDs identify staging traces in the test collector for as long as its retention allows.
