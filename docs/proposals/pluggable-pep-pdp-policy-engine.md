@@ -3,7 +3,7 @@
 > **Status:** Proposed Architecture & Slicing Plan  
 > **Date:** December 2026  
 > **Repository:** `signet`  
-> **Related:** [`AGENTS.md`](../../AGENTS.md) · [ADR-0010 (Proposed)](../decisions/0010-pluggable-pep-pdp-boundary.md) · [PEP/PDP Standards Review](../research/pep-pdp-policy-standards.md) · [Core Engine Architecture](../architecture/core-engine.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [Declarative Proxying Proposal](declarative-third-party-capability-proxying.md)
+> **Related:** [`AGENTS.md`](../../AGENTS.md) · [ADR-0010 (Proposed)](../decisions/0010-pluggable-pep-pdp-boundary.md) · [PEP/PDP Standards Review](../research/pep-pdp-policy-standards.md) · [Core Engine Architecture](../architecture/core-engine.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [ADR-0012](../decisions/0012-authenticated-operation-discovery.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [Declarative Proxying Proposal](declarative-third-party-capability-proxying.md)
 
 ---
 
@@ -61,11 +61,11 @@ pub trait PolicyDecisionPoint: Send + Sync {
 }
 ```
 
-`PdpInput` passes **read-only point-in-time attributes** (never raw secrets, `proof_jws`, or vault handles):
+`PdpInput` passes **read-only point-in-time attributes** (never raw secrets, `proof_jws`, or vault handles), constructed **after** `normalize_task_integers` (`ADR-0013`) so numeric arguments are exact `i64` values rather than ProtoJSON floats:
 - `subject`: `agent_did`, `caller_kid`, `agent_scid`, `denial_count`
 - `action`: `op`, `provider`, `enforcement_boundary`, `manifest_sha256`
-- `resource`: `target_ref` (allowlisted identifier), structured `args` / `grant_target` summary attributes, `budget_amount`
-- `grant`: `grant_id`, `grant_version`, `remaining_calls`, `limit_calls`, `budget_remaining`, `budget_max`, `expires_at`, `step_up`
+- `resource`: `target_ref` (allowlisted identifier), structured `args` / `grant_target` summary attributes, `budget_amount` *(for remote HTTP PDPs such as `AuthZenPdp`, pass only typed scalar/target attributes by default rather than arbitrary prose fields unless explicitly opted in)*
+- `grant`: `grant_id`, `grant_version`, `used_calls`, `remaining_calls`, `limit_calls`, `budget_spent`, `budget_remaining`, `budget_max`, `expires_at`, `step_up`
 - `context`: `wallet_scid`, `request_id`, `canonical_request_digest`, `occurred_at`, `weekday_utc`
 
 ### 2.2 Lattice Precedence (`OwnerGrantCheck ⊓ PdpOverlayCheck`)
@@ -75,18 +75,19 @@ pub trait PolicyDecisionPoint: Send + Sync {
 | No matching active grant (expired, revoked, quota/budget exhausted, `pinned_kid` mismatch, `manifest_sha256` drift, target out of bounds) | `Allow` / `StepUp` / `Deny` | **PDP `Allow` ignored:** `Deny` (or `TASK_STATE_AUTH_REQUIRED` if valid `jit_grant`). PDP cannot mint or bypass a missing grant. |
 | `Grant.step_up == true` or `PolicyDecision.dynamic_step_up == true` | `Allow` | **`StepUp` (`TASK_STATE_AUTH_REQUIRED`)** — PDP cannot downgrade owner step-up. |
 | Valid unattended grant (`step_up == false`) | `Deny` (or PDP error / timeout / unknown obligation) | **`Deny` (`PolicyDenied`)** — zero quota/budget reserved. |
-| Valid unattended grant (`step_up == false`) | `StepUp` | **`StepUp` (`TASK_STATE_AUTH_REQUIRED`)** — forces owner confirmation. |
-| Valid unattended grant (`step_up == false`) | `Allow` + `PolicyObligations` | **`Allow` (`ExecuteNow`)** with tightened bounds: `effective_ttl = min(remaining_secs, adapter_max_ttl, obligations.max_ttl_secs)`; reject (`Deny`) if `budget_amount > obligations.max_budget_amount` or `grant.limit_calls > obligations.max_limit_calls`. |
+| Valid unattended grant (`step_up == false`) | `StepUp` | **`StepUp` (`TASK_STATE_AUTH_REQUIRED`)** — forces owner confirmation (approval TTL clamped by `min(grant.approval_ttl, obligations.max_approval_ttl_secs)`). |
+| Valid unattended grant (`step_up == false`) | `Allow` + `PolicyObligations` | **`Allow` (`ExecuteNow`)** with tightened bounds: `effective_ttl_secs = min(remaining_secs, adapter_max_ttl, obligations.max_ttl_secs)` carried on `TaskRecord` / `ExecuteNow` to `execute_working_task`; reject (`Deny`) if `budget_amount > obligations.max_budget_amount` or `grant.used_calls >= obligations.max_limit_calls` (treating `max_limit_calls` as an effective call ceiling on the grant). |
 
-### 2.3 Evaluation Order & SQLite Locking Discipline (`src/runtime.rs`)
+### 2.3 Evaluation Order & SQLite Locking Discipline (`src/runtime.rs`, `src/policy.rs`)
 
 Inside `WalletService::handle_send_message_task_traced`:
-1. Verify `did:webvh`, `SignetProof` (`content_sha256`), and `jti` anti-replay.
-2. Check logical business idempotency `(iss, request_id)` in `PolicyStore` first (`Existing` returns immediately without re-invoking an external PDP).
-3. Validate `manifest_sha256`, `args` schema, and read candidate `Grant` + `CapabilityAdapter::evaluate_grant`.
-4. **Evaluate `PolicyDecisionPoint::evaluate(&input)` *outside* SQLite’s `BEGIN IMMEDIATE` write transaction** so remote AuthZEN/OPA HTTP latency never stalls the SQLite writer lock.
-5. Enter SQLite `BEGIN IMMEDIATE`, **re-verify** `grant.version`, `revoked`, `expires_at`, `used_calls`, and `budget_spent`, and commit the atomic reservation (or `PendingAuth` task).
-6. On `approve_task_traced` (owner approving a `TASK_STATE_AUTH_REQUIRED` task), re-evaluate the PDP against the owner-approved `EffectiveGrant` before creating the standing grant or dispatching so stale pending requests cannot bypass newly tightened rules.
+1. Verify `did:webvh`, `Authorization: Bearer <request-proof+jwt>` (`content_sha256`), and `jti` anti-replay (`ADR-0013`), then run `normalize_task_integers` before `canonical_request_digest`.
+2. Check logical business idempotency `(iss, request_id)` and read candidate matching `Grant`s (`ORDER BY created_at ASC` when `grant_id` is omitted) + `manifest_sha256` + `CapabilityAdapter::evaluate_grant` **outside** a write lock (splitting `SqlitePolicyStore::create_or_get_task`'s current single `BEGIN IMMEDIATE` transaction into read-only preparation and atomic commit).
+3. If `action == "request_grant"` or no standing grant matched (`jit_grant` fallback), run `BEGIN IMMEDIATE` directly to persist `PendingAuth`—or optionally evaluate the PDP with `grant = None` strictly to allow org-wide `Deny` guardrails before creating a pending task (a PDP can never convert a missing grant into `Allow`).
+4. **Evaluate `PolicyDecisionPoint::evaluate(&input)` *outside* SQLite’s `BEGIN IMMEDIATE` write transaction** so remote AuthZEN/OPA HTTP latency never stalls the SQLite writer lock. If `grant_id` was omitted and multiple active grants match, evaluate candidates in order and pick the first non-denied grant (or surface the last denial reason).
+5. Enter SQLite `BEGIN IMMEDIATE`, **re-verify** `grant.version`, `revoked`, `expires_at`, `used_calls`, `budget_spent`, and `obligations`, and commit the atomic reservation (carrying narrowed `effective_ttl_secs` on `ExecuteNow`, or clamping `PendingAuth` `expires_at` via `max_approval_ttl_secs`).
+6. On `approve_task_inner` (`src/runtime.rs`), compute the candidate owner-approved `EffectiveGrant` bounds outside `BEGIN IMMEDIATE`, re-evaluate the PDP against that `EffectiveGrant` before committing `TaskTransition::Approve`, and treat **`PdpVerdict::StepUp` as satisfied by the owner’s fresh approval** (while `Deny`, failed obligations such as `budget_amount > max_budget_amount` or `used_calls >= max_limit_calls`, or PDP errors still reject).
+7. **`GetExtendedAgentCard` (`ADR-0012`) remains PDP-free:** Discovery reads `operation_listings` + `grants` locally with zero side effects and zero PDP network I/O; live PDP enforcement runs at `SendMessage` and `approve_task`.
 
 ---
 
@@ -99,7 +100,7 @@ Evaluates `CapabilityManifest` `target_matchers` and `step_up_rules` alongside `
 - Activated only when the owner configures an HTTPS `pdp_url` in `settings` (pinned via `EgressClient::hardened()`, rejecting private IPs and redirects).
 - Optional discovery via `GET /.well-known/authzen-configuration` at configuration/`restore` time (pinned `evaluation_endpoint`, never re-fetched blindly per call).
 - Sends `POST /access/v1/evaluation` with `X-Request-ID = decision_id` and `{ subject, action, resource, context }`.
-- Maps `{"decision": true}` → `Allow` (applying `min(...)` on recognized narrowing keys in `context.obligations`; failing closed to `Deny` on any unrecognized mandatory key in `context.obligations`).
+- Maps `{"decision": true}` → `Allow` (applying `min(...)` on recognized narrowing keys in `context.obligations`; failing closed to `Deny` on any unrecognized key inside `context.obligations`, while ignoring benign metadata fields outside `obligations`).
 - Maps `{"decision": false}` → `Deny` by default, upgrading to `StepUp` only if `context` contains an explicitly configured step-up marker (e.g., `context.signet_verdict == "step_up"`).
 - Any HTTP error, timeout (bounded e.g. `2s`), or malformed response fails closed to `Deny` (`pdp_unreachable` / `pdp_timeout`).
 
@@ -116,11 +117,11 @@ Evaluates `CapabilityManifest` `target_matchers` and `step_up_rules` alongside `
 
 ## 4. Storage, `did:webvh` Portability & Owner API (`:8091`)
 
-- **SQLite `policies` table (`policy.sqlite`):** Stores local embedded policies (`policy_id`, `wallet_scid`, `engine`, `policy_revision = sha256`, `source`, `enabled`, `created_at`, `updated_at`), and `settings` stores optional pinned `pdp_url` / `pdp_mode`.
+- **SQLite `policies` table (`policy.sqlite`):** Extends the current 7-table schema (`settings`, `agents`, `grants`, `tasks`, `nonces`, `manifests`, `operation_listings`) with `policies` (`policy_id`, `wallet_scid`, `engine`, `policy_revision = sha256`, `source`, `enabled`, `created_at`, `updated_at`), while `settings` stores optional pinned `pdp_url` / `pdp_mode`.
 - **Integrity & Portability (`src/transfer.rs`):**
   - Every local policy verifies `SHA-256(canonical_policy_bytes) == policy_revision` before evaluation (fail-closed on tamper).
-  - Because `policies` live inside `policy.sqlite` bound to immutable `wallet_scid`, `transfer::export` / `transfer::restore` (`Bundle` v3) carries policies intact across both **Service Host Move** and **Portable Domain Rename** (provided policies match immutable `wallet_scid` / `agent_did` rather than mutable host URLs).
-  - On `restore` with a configured `AuthZenPdp`, Signet re-verifies the pinned `pdp_url` / `authzen-configuration` before resuming unattended grants.
+  - Because `policies` live inside `policy.sqlite` bound to immutable `wallet_scid`, `transfer::export` / `transfer::restore` (`Bundle` v3) exports them automatically with no bundle format bump across both **Service Host Move** and **Portable Domain Rename** (provided policies match immutable `wallet_scid` / `agent_did` rather than mutable host URLs).
+  - On non-handoff backup `restore` (where active grants are revoked), local `policies` remain intact (or optionally disabled until reviewed, mirroring `manifests` integrity checks) and on `restore` with a configured `AuthZenPdp`, Signet re-verifies the pinned `pdp_url` / `authzen-configuration` before resuming unattended grants.
 - **Owner Control API (`:8091`, authenticated + CSRF-guarded):**
   - `GET /api/v1/policies`, `POST /api/v1/policies` (validates syntax/schema and computes `policy_revision` before persisting), `DELETE /api/v1/policies/{id}`, and `PUT /api/v1/settings` (`pdp_url`, `pdp_mode`).
 
@@ -139,7 +140,7 @@ Extend `AuditFields` (`src/telemetry.rs`) and `MetricsRegistry` with strictly no
 
 | Slice | Scope | Acceptance Evidence |
 |---|---|---|
-| **Slice 1: `PolicyDecisionPoint` Trait + `LocalGrantPdp` + OTel Provenance** | Extract `PolicyDecisionPoint` (`PdpVerdict`, `PolicyObligations`, `PdpDecision`), wire `OwnerGrant ⊓ PdpOverlay` composition and `approve_task_traced` re-check in `WalletService`, add `AuditFields` PDP provenance + `signet.pdp.evaluate`. | All existing `tests/wallet.rs` pass unchanged; unit tests verify lattice narrowing, unknown-obligation fail-closed, and `<10 MB` best-effort default binary target intact. |
+| **Slice 1: `PolicyDecisionPoint` Trait + `LocalGrantPdp` + OTel Provenance** | Extract `PolicyDecisionPoint` (`PdpVerdict`, `PolicyObligations`, `PdpDecision`), split `create_or_get_task` read/prep from `BEGIN IMMEDIATE` reservation commit, wire `OwnerGrant ⊓ PdpOverlay`, carry `effective_ttl_secs` to `execute_working_task`, add `approve_task_inner` PDP re-check (`StepUp` satisfied by approval), and add `AuditFields` PDP provenance + `signet.pdp.evaluate`. | All existing `tests/wallet.rs` and `tests/support/connectors.rs` pass unchanged; tests verify lattice narrowing (`max_ttl_secs`, `max_limit_calls` ceiling, `max_approval_ttl_secs`), `StepUp` approval completion without deadlock, unknown-obligation fail-closed, `GetExtendedAgentCard` staying PDP-free, and zero new default crates (`~9.8 MB` baseline at `ADR-0009`). |
 | **Slice 2: Built-in `AuthZenPdp` (OpenID AuthZEN 1.0)** | Implement `AuthZenPdp` over `reqwest` + `EgressClient::hardened()`, `settings` persistence (`pdp_url`), and non-blocking evaluation before SQLite `BEGIN IMMEDIATE`. | Mock AuthZEN server integration tests in `tests/wallet.rs` covering `Allow`, `Deny`, `StepUp` marker, narrowing `obligations`, unknown obligation fail-closed, timeout fail-closed, and zero SQLite lock held across HTTP. |
 | **Slice 3: Embedded `RegorusPdp` (`--features pdp-rego`) + `policies` Table** | Add `policies` table (`policy_revision` SHA-256 pinning), `:8091` policy CRUD, `RegorusPdp` with all 3 DoS limits and `sort(...)[0]` determinism, and `Bundle` v3 portability checks. | Integration tests proving business-hour/budget guardrails, dynamic `StepUp`, DoS instruction-limit fail-closed, tamper rejection, and `Service Host Move` + `Portable Domain Rename` policy preservation. |
 | **Slice 4: Optional `CedarPdp` (`--features pdp-cedar`)** | Two-phase Cedar evaluation (`guardrail_policies` + `step_up_policies`), schema validation, `diagnostics().errors()` fail-closed, allowlisted `@...` obligations. | Conformance parity suite matching Slice 3 guardrail, step-up, fail-closed, and portability assertions. |
