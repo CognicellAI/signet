@@ -75,7 +75,6 @@ async def run(args):
         wallet,
     ):
         history = await pair(owner, http, signer, wallet, setup, assume_yes=True)
-        binding = WalletBinding(wallet, history)
         exchanges = []
         verified_tools = []
 
@@ -125,7 +124,9 @@ async def run(args):
                 tools=[
                     SignetToolset(
                         lambda user, session: (
-                            binding if (user, session) == ("demo", "test") else None
+                            WalletBinding(wallet, history)
+                            if (user, session) == ("demo", "test")
+                            else None
                         ),
                         jit_limit=2,
                     )

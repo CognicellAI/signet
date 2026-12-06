@@ -6,6 +6,7 @@ import os
 import time
 from contextlib import aclosing
 from pathlib import Path
+from urllib.parse import quote
 from uuid import uuid4
 
 import pytest
@@ -89,6 +90,12 @@ async def test_approval_idempotency_stream_and_strict_integers():
 
         second = await client.invoke(op, {key: 7}, request_id=str(uuid4()))
         assert second.artifact == {"reads": 2, "status": "available"}
+
+        disconnect = "agents/" + quote(signer.agent_did, safe="") + "/disconnect"
+        (await owner.post(disconnect)).raise_for_status()
+        with pytest.raises(RpcError) as denied:
+            await client.discover(history)
+        assert (denied.value.status, denied.value.code) == (403, -32001)
 
 
 @pytest.mark.asyncio

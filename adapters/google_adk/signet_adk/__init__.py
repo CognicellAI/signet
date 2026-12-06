@@ -19,6 +19,10 @@ class WalletBinding:
     client: SignetClient
     history: str
 
+    @property
+    def destination(self) -> tuple[str, str, str]:
+        return self.client.wallet_did, self.client.endpoint, self.client.agent_did
+
 
 def result_for_tool(task: TaskOutcome) -> dict:
     result = {"state": task.state, "task_id": task.task_id}
@@ -30,7 +34,7 @@ def result_for_tool(task: TaskOutcome) -> dict:
 
 
 class WalletOperation(LongRunningFunctionTool):
-    def __init__(self, name, entry, binding, scope, resolver, jit_limit):
+    def __init__(self, name, entry, destination, scope, resolver, jit_limit):
         async def invoke():
             raise RuntimeError("Use the schema-aware wallet operation")
 
@@ -38,7 +42,7 @@ class WalletOperation(LongRunningFunctionTool):
         self.name = name
         self.description = entry["description"]
         self.entry = entry
-        self.binding = binding
+        self.destination = destination
         self.scope = scope
         self.resolve = resolver
         self.jit_limit = jit_limit
@@ -52,14 +56,13 @@ class WalletOperation(LongRunningFunctionTool):
         )
 
     async def run_async(self, *, args, tool_context):
-        if (
-            tool_context.user_id,
-            tool_context.session.id,
-        ) != self.scope or self.resolve(*self.scope) is not self.binding:
+        scope = (tool_context.user_id, tool_context.session.id)
+        binding = self.resolve(*scope) if scope == self.scope else None
+        if binding is None or binding.destination != self.destination:
             return {"error": "The active wallet selection changed"}
         if not tool_context.function_call_id or not self.validator.is_valid(args):
             return {"error": "Invalid arguments or missing tool call ID"}
-        client = self.binding.client
+        client = binding.client
         business_key = [
             *self.scope,
             client.wallet_did,
@@ -102,6 +105,7 @@ class SignetToolset(BaseToolset):
         binding = self.resolve(*scope)
         if binding is None:
             return []
+        destination = binding.destination
         operations = await binding.client.discover(binding.history)
         names = set(self.reserved_names)
         tools = []
@@ -114,7 +118,7 @@ class SignetToolset(BaseToolset):
             names.add(name)
             tools.append(
                 WalletOperation(
-                    name, entry, binding, scope, self.resolve, self.jit_limit
+                    name, entry, destination, scope, self.resolve, self.jit_limit
                 )
             )
         return tools
