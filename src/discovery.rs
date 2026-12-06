@@ -83,12 +83,20 @@ pub fn verify_card<'a>(
         .context("missing expiry time")?;
     let now = crate::identity::now();
     ensure!(
-        issued <= now && now < expires && expires <= issued.saturating_add(60),
+        issued <= now.saturating_add(30)
+            && now < expires
+            && (1..=60).contains(&expires.saturating_sub(issued)),
         "invalid catalog lifetime"
     );
     let operations = params["operations"]
         .as_array()
         .context("missing operations")?;
     ensure!(operations.len() <= MAX_OPERATIONS, "catalog too large");
+    ensure!(
+        operations.iter().all(|operation| operation["description"]
+            .as_str()
+            .is_some_and(safe_description)),
+        "unsafe operation description"
+    );
     Ok(operations)
 }

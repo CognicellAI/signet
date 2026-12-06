@@ -2174,7 +2174,7 @@ async fn bearer_auth_peer_onboarding_separation_and_message_id_fallback() -> Res
     let base = format!("http://{a2a_addr}");
     let client = reqwest::Client::new();
 
-    // 2. Agent Card advertises standard `Bearer` scheme alongside `SignetProof`.
+    // 2. The Agent Card advertises Bearer as the canonical scheme.
     let card: Value = client
         .get(format!("{base}/.well-known/agent-card.json"))
         .send()
@@ -2185,6 +2185,8 @@ async fn bearer_auth_peer_onboarding_separation_and_message_id_fallback() -> Res
         card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"]["scheme"],
         "Bearer"
     );
+
+    assert!(card["securitySchemes"].get("signetProof").is_none());
 
     // 3. `POST /a2a` omits `data.request_id` and falls back to `params.message.messageId`
     //    with `Authorization: Bearer <ags-request-proof+jwt>`.

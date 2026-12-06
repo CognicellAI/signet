@@ -695,7 +695,7 @@ impl WalletService {
                         "wallet_did": settings.wallet_did,
                         "wallet_scid": settings.wallet_scid,
                         "proof_header": "Authorization",
-                        "proof_scheme": "SignetProof",
+                        "proof_scheme": "Bearer",
                         "proof_profiles": REQUEST_PROOF_TYPS,
                         "supported_algs": ["EdDSA", "ES256"]
                     }
@@ -708,24 +708,12 @@ impl WalletService {
                         "bearerFormat": "request-proof+jwt",
                         "description": "Content-bound request-integrity JWS"
                     }
-                },
-                "signetProof": {
-                    "httpAuthSecurityScheme": {
-                        "scheme": "SignetProof",
-                        "bearerFormat": "request-proof+jwt",
-                        "description": "Content-bound request-integrity JWS"
-                    }
                 }
             },
             "securityRequirements": [
                 {
                     "schemes": {
                         "bearer": { "list": [] }
-                    }
-                },
-                {
-                    "schemes": {
-                        "signetProof": { "list": [] }
                     }
                 }
             ],
@@ -1539,10 +1527,11 @@ impl WalletService {
         &self,
         hdr: &Header,
         claims: &RequestProofClaims,
-        payload_val: Value,
+        mut payload_val: Value,
         fallback_request_id: Option<&str>,
         trace: &TraceContext,
     ) -> Result<TaskRecord> {
+        crate::a2a::normalize_task_integers(&mut payload_val, &self.registry)?;
         let payload: SendMessagePayload = serde_json::from_value(payload_val.clone())?;
         ensure!(
             payload.wallet_did == self.store.wallet_did(),

@@ -62,6 +62,9 @@ enum Command {
         service_url: Option<String>,
         #[arg(long)]
         p256: bool,
+        /// Import an agent-owned Ed25519 private JWK from stdin when initializing a standalone signer.
+        #[arg(long, conflicts_with_all = ["p256", "service_url"])]
+        agent_jwk_stdin: bool,
     },
     /// Run the headless wallet (loopback Owner Control API + public A2A 1.0 Agent Surface).
     Serve {
@@ -266,12 +269,25 @@ async fn main() -> Result<()> {
         println!("{result}");
         return Ok(());
     }
+    if matches!(
+        &c.cmd,
+        Command::Init {
+            agent_jwk_stdin: true,
+            ..
+        }
+    ) {
+        ensure!(
+            c.passphrase_file.is_some(),
+            "--agent-jwk-stdin requires --passphrase-file"
+        );
+    }
     let pass = read_pass(c.passphrase_file.as_deref())?;
     match c.cmd {
         Command::Init {
             address,
             service_url,
             p256,
+            agent_jwk_stdin,
         } => {
             ensure!(!c.dir.join("wallet.age").exists(), "wallet already exists");
             if !c.dir.exists() {
@@ -284,9 +300,21 @@ async fn main() -> Result<()> {
                 builder.create(&c.dir)?;
             }
             ensure_owner_only_dir(&c.dir)?;
-            let key =
+            let key = if agent_jwk_stdin {
+                use didwebvh_rs::prelude::Secret;
+                let jwk: Value = serde_json::from_reader(std::io::stdin().take(4096))
+                    .map_err(|_| anyhow::anyhow!("invalid agent JWK"))?;
+                ensure!(
+                    jwk["kty"] == "OKP" && jwk["crv"] == "Ed25519" && jwk["d"].is_string(),
+                    "expected a private Ed25519 JWK"
+                );
+                let key = Secret::from_jwk_value("authentication", &jwk)
+                    .map_err(|_| anyhow::anyhow!("invalid agent authentication key"))?;
+                LocalIdentity::create_with_authentication(&address, None, None, key).await?
+            } else {
                 LocalIdentity::create_with_service(&address, p256, service_url.as_deref(), None)
-                    .await?;
+                    .await?
+            };
             let did = key.did.clone();
             let history = key.history.clone();
             Vault {

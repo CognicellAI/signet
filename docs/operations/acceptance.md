@@ -1,5 +1,19 @@
 # Signet Acceptance Evidence
 
+## SDK and runtime interoperability
+
+The local walkthrough completed in 9 seconds with dependencies and binaries already available and prompt inputs supplied immediately. It used a provider-neutral demo resource. The plain-Python caller learned the operation ID and argument from the wallet, retrieved the original task after the owner approved two reads, and sent a fresh unattended request. The provider returned counts of 1 and 2.
+
+| Check | Observed outcome |
+| --- | --- |
+| Rust wallet | 25 tests passed with all features, including discovery skew, replay, revocation and provider dispatch. All-target Clippy passed with warnings denied. |
+| Python client | The live fixture tested a gateway that reserialized and signed the final request, whole-number ProtoJSON normalization, fractional and unsafe float rejection, SSE subscription across approval, idempotent retry and HTTP 409 conflict. A second test verified ambiguous provider outcome and expired-artifact redaction. |
+| Stock Google ADK | The 2.16.0 runner discovered wallet operations, resumed the original invocation after approval and ran a second read. Revocation interrupted the next call and a second wallet session remained isolated. The model was scripted. |
+| Cognition | Three adapter tests passed against the governed outbound integration at `18dc6911e63066966043de59c2e0bb134c083f89`, covering concurrent isolation on one worker with memory and SQLite and rejection of a projected name collision. |
+| Native A2A and runtime wrappers | The `a2a-sdk 1.4.0` probe passed signed discovery, structured streaming invocation and retrieval after approval. Microsoft Agent Framework sent authenticated text and received a structured-input error. Strands 1.69.0's wrapper imports A2A 0.3 types. |
+
+The [quickstart and test commands](../../sdk/python/README.md) reproduce the local acceptance. The [compatibility matrix](../research/interoperability-candidates.md#local-probe-results--6-december-2026) records the tested versions and wrapper limits.
+
 ## Authenticated operation discovery
 
 Accepted on 6 December 2026. FinBrief sent a natural-language request and the selected wallet destination to the staging agent. Its submission contained no operation name or input schema. Cognition bound the destination to the task, the Signet adapter verified the caller-specific catalog, and the wallet enforced the grant. The following IDs identify staging traces in the test collector for as long as its retention allows.

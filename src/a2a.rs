@@ -449,7 +449,7 @@ async fn post_a2a_inner(
                     StatusCode::UNAUTHORIZED,
                     Value::Null,
                     -32001,
-                    "invalid or expired SignetProof",
+                    "invalid or expired request proof",
                 ),
                 "unknown",
                 "denied",
@@ -617,9 +617,15 @@ async fn post_a2a_inner(
                     let resp = if rpc.method == "SendMessage" {
                         rpc_ok(rpc.id, json!({ "task": task.to_a2a_task(identity::now()) }))
                     } else {
-                        Sse::new(live_task_stream(rpc.id, task, Arc::clone(service)))
-                            .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
-                            .into_response()
+                        Sse::new(live_task_stream(
+                            rpc.id,
+                            task,
+                            Arc::clone(service),
+                            service.subscribe_events(),
+                            true,
+                        ))
+                        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+                        .into_response()
                     };
                     (resp, method_name, "ok", "none")
                 }
@@ -704,6 +710,7 @@ async fn post_a2a_inner(
                     "invalid_params",
                 );
             };
+            let updates = service.subscribe_events();
             let task = match service.store.get_task(&task_id).await {
                 Ok(Some(t)) if t.iss == claims.iss => t,
                 Ok(Some(_)) => {
@@ -752,9 +759,15 @@ async fn post_a2a_inner(
                 );
             }
             (
-                Sse::new(live_task_stream(rpc.id, task, Arc::clone(service)))
-                    .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
-                    .into_response(),
+                Sse::new(live_task_stream(
+                    rpc.id,
+                    task,
+                    Arc::clone(service),
+                    updates,
+                    false,
+                ))
+                .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+                .into_response(),
                 "SubscribeToTask",
                 "ok",
                 "none",
@@ -788,9 +801,12 @@ fn build_initial_task_sse(rpc_id: &Value, task: &TaskRecord) -> SseTaskEvent {
     }
 }
 
-fn build_sse_events_for_task(rpc_id: &Value, task: &TaskRecord) -> Vec<SseTaskEvent> {
+fn build_sse_events_for_task(
+    rpc_id: &Value,
+    task: &TaskRecord,
+    terminal: bool,
+) -> Vec<SseTaskEvent> {
     let a2a_task = task.to_a2a_task(identity::now());
-    let terminal = task.is_terminal();
     let mut out = Vec::new();
     if let Some(artifacts) = a2a_task["artifacts"].as_array()
         && let Some(first) = artifacts.first()
@@ -834,33 +850,32 @@ fn live_task_stream(
     rpc_id: Value,
     initial: TaskRecord,
     service: Arc<WalletService>,
+    mut rx: tokio::sync::broadcast::Receiver<crate::runtime::WalletEvent>,
+    return_on_approval: bool,
 ) -> impl Stream<Item = Result<Event, Infallible>> + Send {
     let task_id = initial.id.clone();
-    let rx = service.subscribe_events();
-    async_stream_loop(rpc_id, initial, task_id, service, rx)
-}
-
-fn async_stream_loop(
-    rpc_id: Value,
-    initial: TaskRecord,
-    task_id: String,
-    service: Arc<WalletService>,
-    mut rx: tokio::sync::broadcast::Receiver<crate::runtime::WalletEvent>,
-) -> impl Stream<Item = Result<Event, Infallible>> + Send {
     let (tx, out_rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(16);
     tokio::spawn(async move {
         // A2A 1.0 §3.1.2 / §3.1.6: Stream MUST begin with the Task object representing current state.
         let first = build_initial_task_sse(&rpc_id, &initial);
-        let done = first.terminal;
+        let done = first.terminal
+            || (return_on_approval && initial.state == crate::policy::STATE_AUTH_REQUIRED);
         if tx.send(Ok(first.event)).await.is_err() || done {
             return;
         }
-        while let Ok(evt) = rx.recv().await {
+        loop {
+            let message = tokio::select! {
+                _ = tx.closed() => return,
+                message = rx.recv() => message,
+            };
+            let Ok(evt) = message else { return };
             if evt.task_id != task_id {
                 continue;
             }
             if let Ok(Some(latest)) = service.store.get_task(&task_id).await {
-                for se in build_sse_events_for_task(&rpc_id, &latest) {
+                let terminal = latest.is_terminal()
+                    || (return_on_approval && latest.state == crate::policy::STATE_AUTH_REQUIRED);
+                for se in build_sse_events_for_task(&rpc_id, &latest, terminal) {
                     let done = se.terminal;
                     if tx.send(Ok(se.event)).await.is_err() || done {
                         return;
@@ -921,4 +936,69 @@ pub fn router_with_limits(
 
 pub fn router(service: Arc<WalletService>, hosts: Vec<String>) -> Router {
     router_with_limits(service, hosts, RATE_LIMIT_PER_WINDOW)
+}
+
+/// Normalize only declared integer fields after authenticating the original request.
+pub(crate) fn normalize_task_integers(
+    payload: &mut Value,
+    registry: &crate::providers::CapabilityRegistry,
+) -> anyhow::Result<()> {
+    fn integer(value: &mut Value) -> anyhow::Result<()> {
+        if value.is_f64() {
+            let number = value.as_f64().unwrap();
+            const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+            anyhow::ensure!(
+                number.fract() == 0.0 && number.abs() <= MAX_SAFE_INTEGER,
+                "expected an exactly representable integer"
+            );
+            *value = (number as i64).into();
+        }
+        Ok(())
+    }
+
+    fn declared(value: &mut Value, schema: &Value) -> anyhow::Result<()> {
+        match schema["type"].as_str() {
+            Some("integer") => integer(value)?,
+            Some("object") => {
+                if let Some(fields) = value.as_object_mut() {
+                    for (name, field) in fields {
+                        declared(field, &schema["properties"][name])?;
+                    }
+                }
+            }
+            Some("array") => {
+                if let Some(items) = value.as_array_mut() {
+                    for item in items {
+                        declared(item, &schema["items"])?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    if let Some(jit) = payload.get_mut("jit_grant") {
+        for key in [
+            "requested_limit",
+            "requested_budget_max",
+            "requested_ttl_secs",
+        ] {
+            if let Some(value) = jit.get_mut(key) {
+                integer(value)?;
+            }
+        }
+    }
+    let grant_request = payload["action"] == "request_grant";
+    if let Some(adapter) = payload["op"].as_str().and_then(|op| registry.get(op).ok())
+        && let Some(args) = payload.get_mut("args")
+    {
+        let schema = if grant_request {
+            adapter.grant_target_schema()
+        } else {
+            adapter.input_schema()
+        };
+        declared(args, &schema)?;
+    }
+    Ok(())
 }
