@@ -221,9 +221,9 @@ impl PolicyObligations {
             && self.max_budget_amount.is_none_or(|n| budget_amount <= n)
     }
 
-    pub(crate) fn pending_expiry(&self, now: i64, default: i64) -> i64 {
+    pub(crate) fn pending_expiry(&self, created_at: i64, deadline: i64) -> i64 {
         self.max_approval_ttl_secs
-            .map_or(default, |cap| default.min(now.saturating_add(cap)))
+            .map_or(deadline, |cap| deadline.min(created_at.saturating_add(cap)))
     }
 }
 
