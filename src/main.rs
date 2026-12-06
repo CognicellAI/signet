@@ -150,6 +150,22 @@ enum Command {
     },
     /// Print the filename used by a local public-history mirror.
     HistoryName { did: String },
+    /// Verify public discovery at the exact task-bound wallet endpoint.
+    InspectDiscoveryPeer {
+        #[arg(long)]
+        wallet: String,
+        #[arg(long)]
+        endpoint: String,
+    },
+    /// Verify a personalized card against the chosen wallet, caller and original JSON-RPC body digest.
+    VerifyDiscovery {
+        #[arg(long)]
+        wallet: String,
+        #[arg(long)]
+        caller: String,
+        #[arg(long)]
+        request_sha256: String,
+    },
     /// Verify public wallet discovery and, optionally, a returned browser proof from stdin.
     VerifyWallet {
         #[arg(long)]
@@ -162,6 +178,54 @@ async fn main() -> Result<()> {
     let c = Cli::parse();
     if let Command::HistoryName { did } = &c.cmd {
         println!("{}", runtime::identity_filename(did));
+        return Ok(());
+    }
+    if let Command::InspectDiscoveryPeer { wallet, endpoint } = &c.cmd {
+        let raw = identity::fetch_history(wallet).await?;
+        let history = identity::validate_history(wallet, &raw)?;
+        ensure!(
+            !history.deactivated && history.service_endpoints.contains(endpoint),
+            "unbound peer endpoint"
+        );
+        let url =
+            signet_core::http_auth::https_url(endpoint)?.join("/.well-known/agent-card.json")?;
+        let client = signet_core::providers::EgressClient::hardened()?;
+        let response = client
+            .send(client.client().get(url).build()?)
+            .await?
+            .error_for_status()?;
+        let card = signet_core::providers::bounded_json(response).await?;
+        identity::verify_agent_card(&card, &history)?;
+        ensure!(
+            card["supportedInterfaces"][0]["url"] == endpoint.as_str()
+                && card["capabilities"]["extendedAgentCard"] == true
+                && card["capabilities"]["extensions"]
+                    .as_array()
+                    .is_some_and(|items| items
+                        .iter()
+                        .any(|item| item["uri"] == signet_core::discovery::URI)),
+            "peer does not advertise signed operation discovery"
+        );
+        println!("{}", serde_json::to_string(&raw)?);
+        return Ok(());
+    }
+    if let Command::VerifyDiscovery {
+        wallet,
+        caller,
+        request_sha256,
+    } = &c.cmd
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Evidence {
+            history: String,
+            card: Value,
+        }
+        let evidence: Evidence = serde_json::from_reader(std::io::stdin().take(1024 * 1024))?;
+        let history = identity::validate_history(wallet, &evidence.history)?;
+        let operations =
+            signet_core::discovery::verify_card(&evidence.card, &history, caller, request_sha256)?;
+        println!("{}", serde_json::to_string(operations)?);
         return Ok(());
     }
     if let Command::VerifyWallet { wallet } = &c.cmd {
@@ -504,7 +568,10 @@ async fn main() -> Result<()> {
             input,
             resume_handoff,
         } => transfer::restore(&c.dir, &input, &pass, resume_handoff).await?,
-        Command::HistoryName { .. } | Command::VerifyWallet { .. } => unreachable!(),
+        Command::HistoryName { .. }
+        | Command::VerifyWallet { .. }
+        | Command::InspectDiscoveryPeer { .. }
+        | Command::VerifyDiscovery { .. } => unreachable!(),
     }
     Ok(())
 }

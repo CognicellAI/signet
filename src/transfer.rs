@@ -231,6 +231,9 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     .execute(&mut *tx)
     .await?;
     if !resume {
+        sqlx::query("DELETE FROM operation_listings")
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "UPDATE grants SET revoked=1, version=version+1, updated_at=?1 WHERE revoked=0",
         )

@@ -38,6 +38,6 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
 
 ## Roadmap (Proposed)
 
-- [Authenticated operation discovery](docs/proposals/authenticated-a2a-operation-discovery.md) and [scalable connector packs](docs/experimental/scalable-connector-packs.md) describe proposed agent discovery and connector authoring workflows.
+- [Authenticated operation discovery](docs/proposals/authenticated-a2a-operation-discovery.md) lets a paired agent discover requestable operations. [Scalable connector packs](docs/experimental/scalable-connector-packs.md) describe an experimental connector authoring workflow.
 
 - **Pluggable PEP/PDP authorization boundary ([ADR-0010](docs/decisions/0010-pluggable-pep-pdp-boundary.md) · [Proposal](docs/proposals/pluggable-pep-pdp-policy-engine.md)):** `PolicyDecisionPoint` trait separating stateful SQLite enforcement (PEP) from narrow-only rule overlays (`LocalGrantPdp`, built-in OpenID AuthZEN 1.0, and feature-gated embedded Rego/Cedar).

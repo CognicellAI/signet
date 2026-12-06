@@ -1,12 +1,13 @@
 # Authenticated operation discovery over A2A
 
-**Status** — Proposed · 6 December 2026  
+**Status** — Accepted and closed · 6 December 2026
+
 **Audience** — Wallet implementers, connector authors, and agent-host developers  
-**Related** — [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [Delegated-Use Contract](../../delegated-use.md) · [Governed Outbound A2A Proposal](governed-outbound-a2a-architecture.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0011](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md)
+**Related** — [ADR-0012](../decisions/0012-authenticated-operation-discovery.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [Delegated-Use Contract](../../delegated-use.md) · [Governed Outbound A2A Proposal](governed-outbound-a2a-architecture.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0011](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md)
 
 ---
 
-## 1. Decision requested
+## 1. Decision
 
 Let a paired external agent discover the operations an owner has exposed to it at runtime using the standard A2A 1.0 `GetExtendedAgentCard` method carrying one optional Signet extension (`urn:signet:operation-discovery:v1`) with disclosure-safe input schemas.
 
@@ -46,7 +47,7 @@ Lifecycle invariants:
 
 ---
 
-## 4. Proposed wire exchange
+## 4. Wire exchange
 
 1. The caller verifies the selected wallet’s public card against its `did:webvh` history and checks `capabilities.extendedAgentCard: true`.
 2. The runtime sends a standard A2A 1.0 `GetExtendedAgentCard` JSON-RPC request to `/a2a` with a **fresh random JSON-RPC `id`** (e.g. `disc_<uuid>`) and the ordinary `Authorization: SignetProof <jws>` (or `Bearer <jws>`) content-bound proof (`iss = agent_did`, `aud = wallet_did`, `purpose = "request-integrity"`, `content_sha256` over the exact raw request bytes, fresh `jti`). No `A2A-Extensions` request header is required.
@@ -58,7 +59,7 @@ Lifecycle invariants:
 3. Signet verifies the proof, pairing, and replay nonce, then returns a short-lived, wallet-signed `AgentCard` in `result` using its existing JCS + `typ: "JOSE"` card-signing mechanism. Signet always includes `urn:signet:operation-discovery:v1` (`required: false`) in the extended card—just as `urn:signet:protocol:v1` is always included in the public card—so standard A2A clients that do not understand the extension simply ignore it.
 4. Before exposing any operation to the model, the client adapter verifies the card’s JWS signature against the wallet’s `did:webvh` history, `wallet_did == target_did`, `agent_did == caller_did`, `request_sha256 == SHA-256(exact_raw_discovery_request_bytes)` (valid even behind an external signer like AGS that generates `jti` out-of-band), and `issued_at`/`expires_at` (`<= 60s`).
 
-Proposed extension entry inside the returned `AgentCard` (matching [`examples/connectors/linear.issue.read.v3.json`](../../examples/connectors/linear.issue.read.v3.json)):
+Example extension entry inside the returned `AgentCard` (matching [`examples/connectors/linear.issue.read.v3.json`](../../examples/connectors/linear.issue.read.v3.json)):
 
 ```json
 {
@@ -143,16 +144,18 @@ Any external runtime can interoperate with Signet discovery and execution with *
 
 ---
 
-## 7. What is standard, proven, and remaining
+## 7. Acceptance
 
 | Layer | Status | Evidence / Notes |
 |---|---|---|
 | **A2A `GetExtendedAgentCard` method** | **Standard** | A2A 1.0 specification (`§§3.1, 9.4`). |
 | **Live execution with supplied `op`** | **Proven** | Hosted KennelAMS/Cognition/AGS agent invoked Signet over A2A to create and read a live Linear issue via Linear’s MCP server ([Acceptance](../operations/acceptance.md#declarative-connectors-on-main)). |
 | **Wallet-specific catalog isolation** | **Proven (local)** | Local test verified distinct per-wallet catalogs, approved simulated read, and zero provider calls after revocation. |
-| **Full live discovery chain** | **Proposed (unproven)** | Join live execution + discovery: give the hosted agent only *“What’s the title of HER-7?”* (or FinBrief’s *“Bob, get my weekly report”*) and the verified wallet destination; verify discovery, selection, approval/resume, live provider call, and revocation. |
+| **Full live discovery chain** | **Verified on staging** | FinBrief supplied the question and peer destination. Bob discovered and read HER-7 with approval and unattended. He also created HER-8 and read it by its returned ID. A subsequent governed check used an unexpired catalog after revocation and received a denial before provider dispatch. |
 
 ---
+
+See the [closeout evidence](../operations/acceptance.md#authenticated-operation-discovery) for the staging traces, same-worker isolation test and AGS policy restoration. The [Cognition integration PR](https://github.com/CognicellAI/Cognition/pull/245) targets the existing governed outbound branch.
 
 ## 8. Delivery plan & acceptance gates
 
