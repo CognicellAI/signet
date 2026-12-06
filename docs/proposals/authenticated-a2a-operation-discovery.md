@@ -2,6 +2,8 @@
 
 **Status** — Accepted and closed · 6 December 2026
 
+The wallet implementation merged into Signet’s `main`. The runtime integration merged into Cognition’s `feat/governed-outbound-a2a`. [Signet #5](https://github.com/CognicellAI/signet/pull/5) · [Cognition #245](https://github.com/CognicellAI/Cognition/pull/245) · [Staging acceptance evidence](../operations/acceptance.md#authenticated-operation-discovery)
+
 **Audience** — Wallet implementers, connector authors, and agent-host developers  
 **Related** — [ADR-0012](../decisions/0012-authenticated-operation-discovery.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [Delegated-Use Contract](../../delegated-use.md) · [Governed Outbound A2A Proposal](governed-outbound-a2a-architecture.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0011](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md)
 
@@ -155,7 +157,7 @@ Any external runtime can interoperate with Signet discovery and execution with *
 
 ---
 
-See the [closeout evidence](../operations/acceptance.md#authenticated-operation-discovery) for the staging traces, same-worker isolation test and AGS policy restoration. The [Cognition integration PR](https://github.com/CognicellAI/Cognition/pull/245) targets the existing governed outbound branch.
+The acceptance record includes staging trace IDs for the Linear operations, grant revocation and AGS policy restoration. It also links the local tests for concurrent wallet isolation on a shared worker. [Acceptance evidence](../operations/acceptance.md#authenticated-operation-discovery)
 
 ## 8. Delivery plan & acceptance gates
 
