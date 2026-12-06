@@ -22,7 +22,7 @@ cargo build --release --locked --bin signet-core
 python3 scripts/verify-wire.py
 ```
 
-Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Connect, recurring approval, direct S3 retrieval, independent revocation across two customers, and OTLP collector verification (`examples/finbrief/tests/observability.py`).
+Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Connect, recurring approval, direct S3 retrieval, independent revocation across two customers, and OTLP collector verification (`examples/finbrief/tests/observability.py`), or run the [Python SDK 5-minute quickstart](sdk/python/README.md) for a standalone local caller, Google ADK toolset, and native `a2a-sdk` 1.0 interop.
 
 [Weekly report workflow diagram](docs/architecture/weekly-report-workflow.html)
 
@@ -30,15 +30,14 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
 
 [System context](docs/architecture/c4-context.md) · [Containers](docs/architecture/c4-containers.md) · [Approval and task handoff](docs/architecture/c4-dynamic-credential-use.md)
 
-- **Layer 1 (`PolicyStore`, `CustodyBackend`):** SQLite policy state and manifest digest pins + `age`-encrypted `LocalCustody` (with zeroization and pluggable hardware/VTA seam).
+- **Layer 1 (`PolicyStore`, `CustodyBackend`):** SQLite policy state, manifest digest pins, and per-agent operation listings + `age`-encrypted `LocalCustody` (with zeroization and pluggable hardware/VTA seam).
 - **Layer 2 (`WalletService` / `TaskEngine`, `CapabilityRegistry`, `TelemetrySink`):** Transport-agnostic orchestration, unified A2A 1.0 `Task` state machine (`SUBMITTED` → `AUTH_REQUIRED` → `WORKING` → `COMPLETED` / `REJECTED`), reserve-before-dispatch `(iss, request_id)` business idempotency, hardened `EgressClient`, and non-blocking two-tier 5-Ws OTLP/HTTP JSON + OpenMetrics observability (W3C `traceparent`, optional `--audit-checkpoints`, zero secrets/URLs/raw payloads, and zero long-term audit storage in SQLite).
 - **Layer 3 (`a2a.rs`, `owner.rs`):**
-  - **Public Agent Surface (`:8090`):** `/.well-known/did.json`, `/.well-known/did.jsonl`, DID-signed `/.well-known/agent-card.json` (`minimal` or `full` skill visibility), and strict A2A 1.0 JSON-RPC `/a2a` (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`).
-  - **Headless Owner Control API (`127.0.0.1:8091`):** Loopback Bearer + `Host`/CSRF-guarded `/api/v1/*`, SSE `/api/v1/events`, recent connection story `/api/v1/events/recent`, OpenMetrics `/api/v1/metrics`, and browser-mediated Connect inspection & confirmation (`/api/v1/connect/inspect`, `/api/v1/connect/confirm`).
+  - **Public Agent Surface (`:8090`):** `/.well-known/did.json`, `/.well-known/did.jsonl`, DID-signed `/.well-known/agent-card.json` (`minimal` or `full` skill visibility), and strict A2A 1.0 JSON-RPC `/a2a` (`GetExtendedAgentCard`, `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) with `Authorization: Bearer <request-proof+jwt>`.
+  - **Headless Owner Control API (`127.0.0.1:8091`):** Loopback Bearer + `Host`/CSRF-guarded `/api/v1/*` (accounts, OAuth 2.1 PKCE, pairing, `/agents/{did}/operation-listings`, grants, approvals), SSE `/api/v1/events`, recent connection story `/api/v1/events/recent`, OpenMetrics `/api/v1/metrics`, and browser-mediated Connect inspection & confirmation (`/api/v1/connect/inspect`, `/api/v1/connect/confirm`).
+- **Caller SDK & Runtime Adapters (`sdk/python/`, `adapters/`):** Standalone [`signet-client`](sdk/python/README.md) Python package (`CardVerifier` backed by `signet-core`, in-process `LocalKeySigner`, `HttpProofSigner`, and `A2aTransport` gateway seam) plus adapters for [Google ADK](adapters/google_adk/signet_adk/__init__.py) and [Cognition](adapters/cognition/signet_peer/__init__.py).
 
-## Roadmap (Proposed)
+## Roadmap (Proposed & Experimental)
 
-- [Python SDK quickstart](sdk/python/README.md) pairs a local caller, discovers one read and exercises approval and unattended reuse.
-- [Authenticated operation discovery](docs/proposals/authenticated-a2a-operation-discovery.md) lets a paired agent discover requestable operations. [Scalable connector packs](docs/experimental/scalable-connector-packs.md) describe an experimental connector authoring workflow.
-
+- [Scalable connector packs](docs/experimental/scalable-connector-packs.md) describe an experimental connector authoring workflow.
 - **Pluggable PEP/PDP authorization boundary ([ADR-0010](docs/decisions/0010-pluggable-pep-pdp-boundary.md) · [Proposal](docs/proposals/pluggable-pep-pdp-policy-engine.md)):** `PolicyDecisionPoint` trait separating stateful SQLite enforcement (PEP) from narrow-only rule overlays (`LocalGrantPdp`, built-in OpenID AuthZEN 1.0, and feature-gated embedded Rego/Cedar).

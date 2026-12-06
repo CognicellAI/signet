@@ -28,7 +28,7 @@ Signet combines both—flipping custody and enforcement from the agent builder t
 - **Vendor-owned agent auth platforms** (Auth0 Token Vault, Arcade, Composio, Descope) place your credentials inside the *agent vendor’s* cloud.
 - **Enterprise identity federation** (Okta Cross App Access) stops at a single company’s corporate identity provider and cannot govern cross-organizational delegation.
 
-**What Signet does:** Signet puts the credential vault and policy deadbolt back in the **account owner’s** hands. Built as an open-source single-binary Rust Wallet Agent (**`8.7 MB`**, SQLite + `age` local custody, Apache-2.0, zero LLMs), Signet exposes a strict **A2A `v1.0.0` JSON-RPC** surface (`/.well-known/agent-card.json` + `/a2a`) authenticated by one generic, content-bound `did:webvh` proof (`Authorization: SignetProof <request-proof+jwt>`).
+**What Signet does:** Signet puts the credential vault and policy deadbolt back in the **account owner’s** hands. Built as an open-source single-binary Rust Wallet Agent (`<10 MB` best-effort target, SQLite + `age` local custody, Apache-2.0, zero LLMs), Signet exposes a strict **A2A `v1.0.0` JSON-RPC** surface (`/.well-known/agent-card.json` + `/a2a`) authenticated by one generic, content-bound `did:webvh` proof (`Authorization: Bearer <request-proof+jwt>`).
 
 Signet enforces exact target, per-call, cumulative spend (`budget_max`), quota, idempotency (`request_id`), and time limits—pausing at **`TASK_STATE_AUTH_REQUIRED`** (with live `SubscribeToTask` SSE) whenever owner approval is needed—and executes through one universal **`CapabilityAdapter`** seam:
 
@@ -60,7 +60,7 @@ flowchart LR
     TE["TargetEnforced Adapters\n(S3 60s SigV4 links, VPs, mandates)"]
   end
 
-  A -->|"A2A 1.0 JSON-RPC\n(Authorization: SignetProof)"| W
+  A -->|"A2A 1.0 JSON-RPC\n(Authorization: Bearer JWS)"| W
   W -.->|"A2A Task (COMPLETED / AUTH_REQUIRED)"| A
   W -->|"Single approved call\n(auth injected at egress)"| WE
   W -.->|"Short-lived, target-enforced\nartifact minted"| TE
