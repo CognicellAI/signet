@@ -2,7 +2,7 @@
 
 > **Status:** Accepted and closed · 6 December 2026
 > **Target Base:** `main` (`d1fb7c5`)  
-> **Related:** [v3 A2A Proposal](../v3-a2a-wallet-agent-proposal.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [Delegated-Use Contract](../../delegated-use.md) · [Authenticated Operation Discovery](authenticated-a2a-operation-discovery.md) · [Google ADK Interop Research](../research/google-adk-signet-interop.md) · [Interoperability Candidates](../research/interoperability-candidates.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0011](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md) · [ADR-0012](../decisions/0012-authenticated-operation-discovery.md)
+> **Related:** [v3 A2A Proposal](../v3-a2a-wallet-agent-proposal.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [Delegated-Use Contract](../../delegated-use.md) · [Authenticated Operation Discovery](authenticated-a2a-operation-discovery.md) · [Google ADK Interop Research](../research/google-adk-signet-interop.md) · [Interoperability Candidates](../research/interoperability-candidates.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0011](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md) · [ADR-0012](../decisions/0012-authenticated-operation-discovery.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md)
 
 The SDK and runtime adapters merged into Signet’s `main`. In the live Google ADK run, GLM 5.3 Flash selected the wallet-discovered operation from a plain-language question. The local fixture recorded two signed reads under one owner approval. [Merged PR #7](https://github.com/CognicellAI/signet/pull/7) · [Live GLM test evidence](../operations/acceptance.md#live-google-adk-model-run)
 
