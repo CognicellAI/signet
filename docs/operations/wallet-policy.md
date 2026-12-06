@@ -44,7 +44,7 @@ Enabled modules are evaluated independently. Deny wins over step-up, step-up win
 | `max_ttl_secs` | Caps the lifetime the wallet passes to the capability adapter when issuing an artifact. |
 | `max_budget_amount` | Caps the amount on this operation in the connector’s units. The owner’s cumulative budget still applies. |
 | `max_limit_calls` | Caps total calls on the matching grant using Signet’s existing atomic reservation. |
-| `max_approval_ttl_secs` | Caps the time the owner has to approve a pending request. |
+| `max_approval_ttl_secs` | Caps the time the owner has to approve a pending request, measured from task creation. At approval, the wallet uses the earlier of the stored deadline and the current policy deadline. |
 
 Wallet transfer bundles carry policies and labels. Restore verifies the module digests. A planned handoff also revalidates AuthZEN metadata when discovery is configured.
 
