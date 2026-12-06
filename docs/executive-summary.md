@@ -28,7 +28,7 @@ Signet combines both—flipping custody and enforcement from the agent builder t
 - **Vendor-owned agent auth platforms** (Auth0 Token Vault, Arcade, Composio, Descope) place your credentials inside the *agent vendor’s* cloud.
 - **Enterprise identity federation** (Okta Cross App Access) stops at a single company’s corporate identity provider and cannot govern cross-organizational delegation.
 
-**What Signet does:** Signet puts the credential vault and policy deadbolt back in the **account owner’s** hands. Built as an open-source single-binary Rust Wallet Agent (`<10 MB` best-effort target, SQLite + `age` local custody, Apache-2.0, zero LLMs), Signet exposes a strict **A2A `v1.0.0` JSON-RPC** surface (`/.well-known/agent-card.json` + `/a2a`) authenticated by one generic, content-bound `did:webvh` proof (`Authorization: Bearer <request-proof+jwt>`).
+**What Signet does:** Signet puts the credential vault and policy deadbolt back in the **account owner’s** hands. Built as an open-source single-binary Rust Wallet Agent (best-effort minimal footprint, SQLite + `age` local custody, Apache-2.0, zero LLMs), Signet exposes a strict **A2A `v1.0.0` JSON-RPC** surface (`/.well-known/agent-card.json` + `/a2a`) authenticated by one generic, content-bound `did:webvh` proof (`Authorization: Bearer <request-proof+jwt>`).
 
 Signet enforces exact target, per-call, cumulative spend (`budget_max`), quota, idempotency (`request_id`), and time limits—pausing at **`TASK_STATE_AUTH_REQUIRED`** (with live `SubscribeToTask` SSE) whenever owner approval is needed—and executes through one universal **`CapabilityAdapter`** seam:
 
@@ -73,7 +73,7 @@ flowchart LR
 | **Raw API keys / OAuth tokens** | Agent / vendor platform | Yes (via broad consent) | No (provider-coarse only) | N/A |
 | **Vendor token vaults** *(Auth0 Token Vault, Arcade, Composio)* | Agent vendor’s cloud | Yes (vendor-centric) | Varies (vendor-enforced) | No |
 | **Enterprise IdP federation** *(Okta XAA)* | Single company’s IdP | No (stops at company wall) | Coarse / IdP-centric | No |
-| **Signet v3** | **Account owner’s portable Wallet Agent** | **Yes (`did:webvh` + A2A 1.0)** | **Yes (`WalletExecuted` proxy + `TargetEnforced` caps)** | **Yes (`8.7 MB` binary + Service Move & Domain Rename)** |
+| **Signet v3** | **Account owner’s portable Wallet Agent** | **Yes (`did:webvh` + A2A 1.0)** | **Yes (`WalletExecuted` proxy + `TargetEnforced` caps)** | **Yes (single binary + Service Move & Domain Rename)** |
 
 ---
 
