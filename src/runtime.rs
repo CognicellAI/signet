@@ -113,6 +113,7 @@ pub struct WalletInfo {
     pub public_base_url: String,
     pub agent_card_visibility: CardVisibility,
     pub operations: Vec<OperationSpec>,
+    pub authorization: crate::pdp::PolicySettings,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -250,6 +251,18 @@ impl WalletService {
         Ok(())
     }
 
+    fn policy_evaluation<'a>(
+        &'a self,
+        trace: &'a TraceContext,
+    ) -> crate::pdp::PolicyEvaluation<'a> {
+        crate::pdp::PolicyEvaluation {
+            egress: &self.egress,
+            custody: self.custody.as_ref(),
+            telemetry: self.telemetry.as_ref(),
+            trace,
+        }
+    }
+
     pub fn subscribe_events(&self) -> broadcast::Receiver<WalletEvent> {
         self.events.subscribe()
     }
@@ -275,6 +288,7 @@ impl WalletService {
             public_base_url: s.public_base_url,
             agent_card_visibility: s.agent_card_visibility,
             operations: self.registry.specs(),
+            authorization: s.authorization,
         })
     }
 
@@ -337,7 +351,12 @@ impl WalletService {
     ) -> Result<AccountSummary> {
         let provider = credential.provider_kind().to_owned();
         let operations = self.registry.operations_for_provider(&provider);
-        ensure!(!operations.is_empty(), "unsupported credential provider");
+        let pdp_bearer = matches!(&credential, Credential::HttpAuth { provider, auth, .. }
+            if provider == "authzen" && auth.kind() == "bearer");
+        ensure!(
+            !operations.is_empty() || pdp_bearer,
+            "unsupported credential provider"
+        );
         self.custody.connect(handle.clone(), credential).await?;
         self.telemetry.emit_event(
             trace,
@@ -1320,6 +1339,9 @@ impl WalletService {
         let adapter = self.registry.get(op)?;
         let provider = adapter.provider_kind();
         let remaining_seconds = grant.expires_at.saturating_sub(identity::now()).max(0) as u64;
+        let remaining_seconds = task
+            .effective_ttl_secs
+            .map_or(remaining_seconds, |max| remaining_seconds.min(max));
         let idem_key = adapter.meta().supports_idempotency_key.then(|| {
             identity::sha256_hex(
                 format!("{}:{}:{}", task.wallet_scid, task.iss, task.request_id).as_bytes(),
@@ -1329,6 +1351,10 @@ impl WalletService {
         let child = trace.child();
         let start_ns = now_unix_ns();
         let exec_res = async {
+            ensure!(
+                remaining_seconds > 0,
+                crate::providers::BeforeDispatch("grant_expired")
+            );
             self.store
                 .verify_dispatch_manifest(grant, adapter.manifest_digest())
                 .await
@@ -1568,7 +1594,12 @@ impl WalletService {
 
         let child = trace.child();
         let start_ns = now_unix_ns();
-        let created = self.store.create_or_get_task(&input, &self.registry).await;
+        let evaluator = self.policy_evaluation(&child);
+        let created = retry_authorization(|| {
+            self.store
+                .create_or_get_task(&input, &self.registry, &evaluator)
+        })
+        .await;
         let end_ns = now_unix_ns();
         let policy_ms = (end_ns.saturating_sub(start_ns)) / 1_000_000;
 
@@ -1924,16 +1955,27 @@ impl WalletService {
         self.ensure_fresh_projection(&before.iss, None, trace)
             .await?;
 
-        let approved = self
-            .store
-            .transition_task(
-                TaskTransition::Approve {
-                    task_id: task_id.to_owned(),
-                    approval,
-                },
-                &self.registry,
-            )
-            .await?;
+        let policy_trace = child.child();
+        let check_started = now_unix_ns();
+        let evaluator = self.policy_evaluation(&policy_trace);
+        let approved = retry_authorization(|| {
+            self.store
+                .approve_task(task_id, &approval, &self.registry, &evaluator)
+        })
+        .await;
+        self.telemetry.record_span(SpanRecord {
+            trace_id: policy_trace.trace_id.clone(),
+            span_id: policy_trace.span_id.clone(),
+            parent_span_id: policy_trace.parent_span_id.clone(),
+            name: "signet.policy.check".into(),
+            kind: 1,
+            start_unix_ns: check_started,
+            end_unix_ns: now_unix_ns(),
+            ok: approved.is_ok(),
+            status_message: None,
+            attributes: vec![Attr::str("signet.task_id", task_id)],
+        });
+        let approved = approved?;
         let end_ns = now_unix_ns();
 
         self.telemetry.record_span(SpanRecord {
@@ -2123,6 +2165,20 @@ fn classify_policy_error(err: &anyhow::Error) -> &'static str {
 pub fn identity_filename(did: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}.jsonl", Sha256::digest(did.as_bytes()))
+}
+
+async fn retry_authorization<T, F, Fut>(mut prepare: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    for _ in 0..4 {
+        match prepare().await {
+            Err(error) if error.is::<crate::policy::AuthorizationChanged>() => continue,
+            result => return result,
+        }
+    }
+    Err(PolicyDenied("authorization_changed".into()).into())
 }
 
 pub async fn open_with_config(

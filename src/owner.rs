@@ -51,6 +51,33 @@ struct UpdateSettingsRequest {
     public_base_url: Option<String>,
     #[serde(default)]
     agent_card_visibility: Option<CardVisibility>,
+    pdp_mode: Option<PdpMode>,
+    pdp_url: Option<url::Url>,
+    pdp_discover: Option<bool>,
+    pdp_credential_handle: Option<String>,
+    pdp_wallet_extensions: Option<bool>,
+    wallet_labels: Option<crate::pdp::Labels>,
+    agent_labels: Option<std::collections::BTreeMap<String, crate::pdp::Labels>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PdpMode {
+    Rego,
+    Authzen,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PutPolicy {
+    policy_id: String,
+    source: String,
+    #[serde(default = "default_enabled")]
+    enabled: bool,
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 fn ct_matches(a: &str, b: &str) -> bool {
@@ -185,18 +212,149 @@ async fn put_settings(
     State(st): State<OwnerState>,
     Json(req): Json<UpdateSettingsRequest>,
 ) -> Response {
-    match st
-        .service
-        .update_settings(req.public_base_url.as_deref(), req.agent_card_visibility)
-        .await
-    {
+    match apply_settings(&st.service, req).await {
         Ok(settings) => Json(settings).into_response(),
         Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid wallet settings"),
     }
 }
 
-// Provider redirects carry no owner bearer. The authenticated start, one-time
-// state, pinned issuer and PKCE verifier bind this callback to its owner.
+async fn apply_settings(
+    service: &WalletService,
+    req: UpdateSettingsRequest,
+) -> anyhow::Result<crate::policy::WalletSettings> {
+    let previous = service.store.settings().await?.authorization;
+    let mut next = previous.clone();
+    if let Some(labels) = req.wallet_labels {
+        next.wallet_labels = labels;
+    }
+    if let Some(labels) = req.agent_labels {
+        next.agent_labels = labels;
+    }
+    let remote_configured = req.pdp_url.is_some()
+        || req.pdp_discover.is_some()
+        || req.pdp_credential_handle.is_some()
+        || req.pdp_wallet_extensions.is_some();
+    if matches!(req.pdp_mode, Some(PdpMode::Rego)) {
+        anyhow::ensure!(!remote_configured, "remote settings require AuthZEN");
+        next.authzen = None;
+    } else if remote_configured || matches!(req.pdp_mode, Some(PdpMode::Authzen)) {
+        let old = next.authzen.as_ref();
+        let url = req
+            .pdp_url
+            .or_else(|| old.map(|config| config.pdp_url.clone()))
+            .ok_or_else(|| anyhow::anyhow!("AuthZEN URL required"))?;
+        let discover = req
+            .pdp_discover
+            .or_else(|| old.map(|config| config.discover))
+            .unwrap_or(false);
+        let credential_handle = req
+            .pdp_credential_handle
+            .or_else(|| old.and_then(|config| config.credential_handle.clone()))
+            .filter(|handle| !handle.is_empty());
+        if let Some(handle) = &credential_handle {
+            anyhow::ensure!(
+                service
+                    .custody
+                    .accounts()
+                    .await
+                    .get(handle)
+                    .is_some_and(|provider| provider == "authzen"),
+                "unknown AuthZEN credential"
+            );
+        }
+        let endpoint = crate::pdp::authzen_endpoint(&service.egress, &url, discover).await?;
+        next.authzen = Some(crate::pdp::AuthZenSettings {
+            pdp_url: url,
+            access_evaluation_endpoint: endpoint,
+            discover,
+            credential_handle,
+            wallet_extensions: req
+                .pdp_wallet_extensions
+                .or_else(|| old.map(|c| c.wallet_extensions))
+                .unwrap_or(false),
+        });
+    }
+    service
+        .store
+        .update_settings_with_policy(
+            req.public_base_url.as_deref(),
+            req.agent_card_visibility,
+            (next != previous).then_some((&previous, &next)),
+        )
+        .await
+}
+
+async fn list_policies(State(st): State<OwnerState>) -> Response {
+    match st.service.store.list_policies().await {
+        Ok(policies) => Json(json!({"policies":policies})).into_response(),
+        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policies unavailable"),
+    }
+}
+
+async fn put_policy(
+    State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+    Json(req): Json<PutPolicy>,
+) -> Response {
+    match st
+        .service
+        .store
+        .set_policy(&req.policy_id, &req.source, req.enabled)
+        .await
+    {
+        Ok(policy) => {
+            st.service.telemetry.emit_event(
+                &trace,
+                ConnectionEventDraft {
+                    category: "policy",
+                    event_type: "policy.saved",
+                    surface: Some("owner"),
+                    outcome: "ok",
+                    audit: AuditFields {
+                        policy_id: Some(policy.policy_id.clone()),
+                        policy_revision: Some(policy.policy_revision.clone()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            Json(policy).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid policy or policy limit reached",
+        ),
+    }
+}
+
+async fn delete_policy(
+    State(st): State<OwnerState>,
+    Path(id): Path<String>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+) -> Response {
+    match st.service.store.delete_policy(&id).await {
+        Ok(true) => {
+            st.service.telemetry.emit_event(
+                &trace,
+                ConnectionEventDraft {
+                    category: "policy",
+                    event_type: "policy.deleted",
+                    surface: Some("owner"),
+                    outcome: "ok",
+                    audit: AuditFields {
+                        policy_id: Some(id),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(false) => api_error(StatusCode::NOT_FOUND, "policy does not exist"),
+        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policies unavailable"),
+    }
+}
+
 async fn oauth_callback(
     State(st): State<OwnerState>,
     headers: HeaderMap,
@@ -524,6 +682,8 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
     let api: Router<OwnerState> = Router::new()
         .route("/wallet", get(get_wallet))
         .route("/settings", put(put_settings))
+        .route("/policies", get(list_policies).post(put_policy))
+        .route("/policies/{id}", delete(delete_policy))
         .route("/oauth/start", post(start_oauth))
         .route("/accounts", get(list_accounts).post(connect_account))
         .route("/accounts/{handle}", delete(delete_account))

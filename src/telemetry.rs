@@ -339,6 +339,16 @@ impl SpanRecord {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AuditFields {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdp_engine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obligations_applied: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub caller_kid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proof_typ: Option<String>,
@@ -665,6 +675,7 @@ pub struct MetricsRegistry {
     a2a_requests: Counters<3>,
     auth_failures: Counters<2>,
     grant_decisions: Counters<2>,
+    pdp_evaluations: Counters<3>,
     task_transitions: Counters<2>,
     provider_executions: Counters<3>,
     duration_buckets: [AtomicU64; 9],
@@ -690,6 +701,9 @@ impl MetricsRegistry {
     }
     pub fn record_grant_decision(&self, op: &str, decision: &str) {
         self.grant_decisions.increment([op, decision]);
+    }
+    pub fn record_pdp_evaluation(&self, engine: &str, verdict: &str, reason: &str) {
+        self.pdp_evaluations.increment([engine, verdict, reason]);
     }
     pub fn record_task_transition(&self, state: &str, op: &str) {
         self.task_transitions.increment([state, op]);
@@ -734,6 +748,14 @@ impl MetricsRegistry {
                 "signet_grant_decisions_total{{wallet_scid=\"{scid}\",op=\"{}\",decision=\"{}\"}} {count}\n",
                 escape_prom(op),
                 escape_prom(decision)
+            ));
+        }
+
+        out.push_str("# HELP signet_pdp_evaluations_total Policy decision point evaluations.\n");
+        out.push_str("# TYPE signet_pdp_evaluations_total counter\n");
+        for ([engine, verdict, reason], count) in self.pdp_evaluations.values() {
+            out.push_str(&format!(
+                "signet_pdp_evaluations_total{{wallet_scid=\"{scid}\",pdp_engine=\"{engine}\",verdict=\"{verdict}\",reason_code=\"{reason}\"}} {count}\n"
             ));
         }
 
@@ -930,6 +952,22 @@ impl MetricsRegistry {
             self.telemetry_export_errors.load(Ordering::Relaxed),
         )];
 
+        let pdp_points = self
+            .pdp_evaluations
+            .values()
+            .map(|([engine, verdict, reason], count)| {
+                dp_int(
+                    &[
+                        Attr::str("pdp_engine", engine),
+                        Attr::str("verdict", verdict),
+                        Attr::str("reason_code", reason),
+                    ],
+                    start_ns,
+                    now_ns,
+                    count,
+                )
+            })
+            .collect::<Vec<_>>();
         let mut metrics = vec![duration_metric];
         if !a2a_points.is_empty() {
             metrics.push(sum_metric("signet.a2a.requests", a2a_points));
@@ -945,6 +983,9 @@ impl MetricsRegistry {
         }
         if !provider_points.is_empty() {
             metrics.push(sum_metric("signet.provider.executions", provider_points));
+        }
+        if !pdp_points.is_empty() {
+            metrics.push(sum_metric("signet.pdp.evaluations", pdp_points));
         }
         metrics.push(sum_metric("signet.telemetry.dropped", dropped_points));
         metrics.push(sum_metric("signet.telemetry.export_errors", err_points));

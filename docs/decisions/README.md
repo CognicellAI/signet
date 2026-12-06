@@ -11,7 +11,7 @@
 | [0007](0007-a2a-wallet-agent-architecture.md) | A2A 1.0 Deterministic Wallet Agent Architecture | Accepted |
 | [0008](0008-wallet-security-observability.md) | Export wallet security decisions through OpenTelemetry | Accepted |
 | [0009](0009-declarative-capability-manifests.md) | Declarative Capability Manifests and Generic HTTP Custody | Accepted |
-| [0010](0010-pluggable-pep-pdp-boundary.md) | Pluggable PEP/PDP Authorization Boundary (`PolicyDecisionPoint`) | Proposed |
+| [0010](0010-pluggable-pep-pdp-boundary.md) | Pluggable PEP/PDP Authorization Boundary (`PolicyDecisionPoint`) | Accepted |
 | [0011](0011-a2a-wallet-ingress-and-provider-transports.md) | Use A2A for agent calls to Signet and defer the experimental local MCP bridge | Accepted |
 | [0012](0012-authenticated-operation-discovery.md) | Discover caller-specific operations through a signed A2A extended card | Accepted |
 | [0013](0013-python-sdk-and-a2a-interoperability.md) | Python Client SDK, Wire Normalization, and Runtime Adapter Seam | Accepted |
