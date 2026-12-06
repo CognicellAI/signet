@@ -37,7 +37,8 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
   - **Headless Owner Control API (`127.0.0.1:8091`):** Loopback Bearer + `Host`/CSRF-guarded `/api/v1/*` (accounts, OAuth 2.1 PKCE, pairing, `/agents/{did}/operation-listings`, grants, approvals), SSE `/api/v1/events`, recent connection story `/api/v1/events/recent`, OpenMetrics `/api/v1/metrics`, and browser-mediated Connect inspection & confirmation (`/api/v1/connect/inspect`, `/api/v1/connect/confirm`).
 - **Caller SDK & Runtime Adapters (`sdk/python/`, `adapters/`):** Standalone [`signet-client`](sdk/python/README.md) Python package (`CardVerifier` backed by `signet-core`, in-process `LocalKeySigner`, `HttpProofSigner`, and `A2aTransport` gateway seam) plus adapters for [Google ADK](adapters/google_adk/signet_adk/__init__.py) and [Cognition](adapters/cognition/signet_peer/__init__.py).
 
+[Wallet authorization policies](docs/operations/wallet-policy.md) run embedded Rego by default and can also consult a remote AuthZEN PDP over HTTPS. Owner-defined policies can tighten or deny execution under existing owner grants. [ADR-0010](docs/decisions/0010-pluggable-pep-pdp-boundary.md)
+
 ## Roadmap (Proposed & Experimental)
 
 - [Scalable connector packs](docs/experimental/scalable-connector-packs.md) describe an experimental connector authoring workflow.
-- **Pluggable PEP/PDP authorization boundary ([ADR-0010](docs/decisions/0010-pluggable-pep-pdp-boundary.md) · [Proposal](docs/proposals/pluggable-pep-pdp-policy-engine.md)):** `PolicyDecisionPoint` trait separating stateful SQLite/grant enforcement (PEP) from standard policy evaluation—default embedded **OPA Rego** (`RegorusPdp`) plus optional **OpenID AuthZEN 1.0** (`AuthZenPdp`) over HTTPS, keeping owner grants as an unbypassable hard ceiling.
