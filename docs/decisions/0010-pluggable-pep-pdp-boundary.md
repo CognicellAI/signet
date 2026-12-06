@@ -16,10 +16,11 @@ Full standards research and slicing design live in [Pluggable PEP/PDP Policy Eng
 2. **Enforce narrow-only composition and deny-biased fail-closed semantics:**
    - Compose `EffectiveDecision = OwnerGrantCheck ⊓ PdpOverlayCheck` (`Deny < StepUp < Allow`, `min(...)` over bounds): a PDP can never widen a grant, bypass `Grant.step_up == true`, or authorize an action without an active owner grant. On `approve_task`, fresh owner confirmation satisfies `PdpVerdict::StepUp` while `Deny` and failed obligations still block approval.
    - Per XACML 3.0 §7.2.2, fail closed to `Deny` on any evaluation error, timeout, unreachable remote PDP, or unrecognized obligation, and split SQLite read/prep from `BEGIN IMMEDIATE` commit so external HTTP PDP calls never hold the SQLite writer lock.
-3. **Zero-daemon default (`LocalGrantPdp` + optional `AuthZenPdp`); feature-gated embedded engines:**
-   - Ship `LocalGrantPdp` (`0 KB` overhead) and built-in optional **OpenID AuthZEN 1.0** HTTPS evaluation (`EgressClient::hardened()`) by default; gate embedded **Rego (`regorus`, `--features pdp-rego`)** and **Cedar (`cedar-policy`, `--features pdp-cedar`)** behind opt-in Cargo features, storing local policies in `policy.sqlite` (`policies` table bound to `wallet_scid` with `policy_revision = sha256`) for `did:webvh` portability.
+3. **Standard PDPs by default (`RegorusPdp` OPA Rego + optional `AuthZenPdp`):**
+   - Compile **OPA Rego (`regorus` with `default-features = false`)** as the built-in default PDP with a minimal default Rego policy (`grant.step_up` / `dynamic_step_up`) and store operator policies in `policy.sqlite` (`policies` table bound to `wallet_scid` with `policy_revision = sha256`) for `did:webvh` portability, rather than inventing a custom Signet policy engine.
+   - Include built-in optional **OpenID AuthZEN 1.0** HTTPS evaluation (`EgressClient::hardened()`) for external enterprise PDPs; defer additional engines (such as Cedar behind an opt-in Cargo feature) until demanded by concrete deployments.
 
 ## Consequences & Verification
 
-- Preserves Signet’s lightweight single-binary default (`<10 MB` best-effort target) and zero-daemon operation on laptops, Pis, and hardware companions while supporting enterprise OPA/AuthZEN/Rego/Cedar overlays.
-- Remains **Proposed** until Slices 1–4 in [the PEP/PDP proposal](../proposals/pluggable-pep-pdp-policy-engine.md) pass integration and portability tests in `tests/wallet.rs`; `AGENTS.md`’s four-seam invariant will be updated to five seams (`PolicyDecisionPoint`) once this ADR is Accepted.
+- Preserves Signet’s lightweight single-binary, zero-daemon architecture (best-effort minimal footprint without unnecessary bloat) on laptops, Pis, and hardware companions while using standard OPA Rego and OpenID AuthZEN 1.0 out of the box.
+- Remains **Proposed** until Slices 1–2 in [the PEP/PDP proposal](../proposals/pluggable-pep-pdp-policy-engine.md) pass integration and portability tests in `tests/wallet.rs`; `AGENTS.md`’s four-seam invariant will be updated to five seams (`PolicyDecisionPoint`) once this ADR is Accepted.
