@@ -94,3 +94,10 @@ CREATE TABLE IF NOT EXISTS manifests (
     manifest_sha256 TEXT NOT NULL,
     document BLOB NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS operation_listings (
+    agent_did TEXT NOT NULL REFERENCES agents(did) ON DELETE CASCADE,
+    op TEXT NOT NULL,
+    manifest_sha256 TEXT,
+    PRIMARY KEY (agent_did, op)
+);

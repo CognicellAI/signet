@@ -1,5 +1,19 @@
 # Signet Acceptance Evidence
 
+## Authenticated operation discovery
+
+Accepted on 6 December 2026. FinBrief sent a natural-language request and the selected wallet destination to the staging agent. Its submission contained no operation name or input schema. Cognition bound the destination to the task, the Signet adapter verified the caller-specific catalog, and the wallet enforced the grant. The following IDs identify staging traces in the test collector for as long as its retention allows.
+
+| Check | Observed outcome | Evidence |
+| --- | --- | --- |
+| Live Linear read | Bob discovered and read HER-7. Alice approved the first run. A fresh task with an up-front one-use grant completed unattended. | Unattended discovery `abc5d5c9730b6152eb3430fe3c865ac0`, read `026bee865fd0790d59958a7529b2a989` |
+| Live Linear create and read | Bob discovered both operations, created one issue, and used the returned HER-8 key for a signed read. Owner approval released the read. The provider results and final FinBrief response agreed. | Discovery `6d748ef77d0ccd36b285cd9f12f5189e`, create `0a83a2ca8f4fa9b1a7e8dc3c00de44dc`, read request `bc5e3f53488f49ed039b13a47f97c1c1`, approval and execution `8939be89864a626a37cc5d0d2ab6b78a` |
+| Revocation with a current card | A staging workload probe used Bob's governed Cognition transport to fetch and verify a card showing an available HER-7 read. After owner revocation, it sent the advertised operation before card expiry. Signet returned HTTP 403 and “no matching active grant”. The grant had zero used calls and the wallet emitted zero provider execution spans in the probe window. | Discovery `e68e839116d45d5e49901dba43958a96`, revoke `cffd9751b13eb53b998d48e2535b3040`, denied send `434190ff6b4a6ddb5ef533a7b20edd82` |
+| AGS outbound block | Bob's existing recipient and method allowlist included the wallet and extended-card method. Changing only his outbound block flag at revision 28 produced HTTP 403 with `outbound_a2a_blocked`. Revision 29 restored the full policy contents from revision 27. A fresh signed discovery returned HTTP 200. | Restored discovery AGS trace `98caf1f311994c80b1633efe3c3b3c0d` |
+| Concurrent wallet isolation | Two requests entered the same local Cognition worker for the same agent and API client. A barrier forced both discoveries to overlap. Alice and Carol received distinct catalogs, request IDs and results even with the same model tool-call ID. A projected operation colliding with a registered tool failed before model dispatch. | [Worker test](../../adapters/cognition/tests/test_worker_isolation.py) using deterministic model and HTTP wallet fixtures on memory and SQLite. The [separate Rust integration](../../tests/support/connectors.rs) exercises concurrent discovery against two real wallets, signed cards, caller and request binding, and a counted provider. |
+
+To repeat the worker test, install the [Cognition integration](https://github.com/CognicellAI/Cognition/pull/245) and its test dependencies. From Signet, make the Cognition checkout and `adapters/cognition` importable and run `python -m pytest adapters/cognition/tests`. Run the real-wallet suite with `cargo test --locked --all-features`.
+
 ## Declarative connectors on main
 
 **Accepted · 5 December 2026.** The GitHub run verified a bounded REST read and comment write using bearer custody. The Linear run verified an OAuth-backed MCP create and read. Both used signed A2A calls from Bob’s real KennelAMS staging agent. [GitHub acceptance record](../../examples/connectors/README.md#acceptance-evidence) · [Linear connectors merged to main](https://github.com/CognicellAI/signet/pull/3)

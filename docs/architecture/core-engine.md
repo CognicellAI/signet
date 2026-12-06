@@ -20,4 +20,4 @@ The provider connection and the agent connection serve different purposes. In th
 
 ## Proposed extensions
 
-The configurable policy decision point, authenticated agent-specific catalog, and distributed connector packs have their own proposals. Current grant enforcement lives in the wallet service, policy store, and adapters. [Policy decision proposal](../decisions/0010-pluggable-pep-pdp-boundary.md) · [Authenticated discovery](../proposals/authenticated-a2a-operation-discovery.md) · [Connector packs](../experimental/scalable-connector-packs.md)
+The wallet builds a caller-specific operation catalog on authenticated A2A discovery. The configurable policy decision point and distributed connector packs have their own proposals. Current grant enforcement lives in the wallet service, policy store, and adapters. [Policy decision proposal](../decisions/0010-pluggable-pep-pdp-boundary.md) · [Authenticated discovery](../proposals/authenticated-a2a-operation-discovery.md) · [Connector packs](../experimental/scalable-connector-packs.md)

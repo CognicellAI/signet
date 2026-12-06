@@ -486,7 +486,12 @@ async fn post_a2a_inner(
     }
     if !matches!(
         rpc.method.as_str(),
-        "SendMessage" | "SendStreamingMessage" | "GetTask" | "CancelTask" | "SubscribeToTask"
+        "SendMessage"
+            | "SendStreamingMessage"
+            | "GetTask"
+            | "CancelTask"
+            | "SubscribeToTask"
+            | "GetExtendedAgentCard"
     ) && let Some(original) = bounded_rpc_id(&rpc.method)
     {
         attributes.push(Attr::str("rpc.method_original", original));
@@ -506,6 +511,70 @@ async fn post_a2a_inner(
     }
 
     match rpc.method.as_str() {
+        "GetExtendedAgentCard" => {
+            let method = "GetExtendedAgentCard";
+            if !(rpc.params.is_null() || rpc.params.as_object().is_some_and(|p| p.is_empty())) {
+                return (
+                    rpc_err(
+                        StatusCode::BAD_REQUEST,
+                        rpc.id,
+                        -32602,
+                        "expected empty parameters",
+                    ),
+                    method,
+                    "error",
+                    "invalid_params",
+                );
+            }
+            let (mut response, outcome, reason) = match service.discovery_card(&hdr, &claims).await
+            {
+                Ok((card, count)) => {
+                    attributes.push(Attr::int("signet.discovery.result_count", count as i64));
+                    (rpc_ok(rpc.id, card), "ok", "none")
+                }
+                Err(e) if e.is::<PolicyDenied>() => (
+                    rpc_err(StatusCode::FORBIDDEN, rpc.id, -32001, "access denied"),
+                    "denied",
+                    "policy_denied",
+                ),
+                Err(e) if e.to_string() == "discovery catalog too large" => (
+                    rpc_err(
+                        StatusCode::BAD_REQUEST,
+                        rpc.id,
+                        -32011,
+                        "discovery catalog too large",
+                    ),
+                    "error",
+                    "catalog_too_large",
+                ),
+                Err(_) => (
+                    rpc_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        rpc.id,
+                        -32603,
+                        "catalog unavailable",
+                    ),
+                    "error",
+                    "catalog_unavailable",
+                ),
+            };
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("private, no-store"),
+            );
+            service.telemetry.emit_event(
+                trace,
+                ConnectionEventDraft {
+                    category: "a2a",
+                    event_type: "a2a.discovery",
+                    outcome,
+                    agent_did: Some(claims.iss.clone()),
+                    reason_code: Some(reason.into()),
+                    ..Default::default()
+                },
+            );
+            (response, method, outcome, reason)
+        }
         "SendMessage" | "SendStreamingMessage" => {
             let method_name = if rpc.method == "SendMessage" {
                 "SendMessage"

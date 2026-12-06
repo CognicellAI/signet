@@ -625,6 +625,56 @@ impl WalletService {
                 }));
             }
         }
+        self.sign_card(
+            &settings,
+            skills,
+            json!({"uri": crate::discovery::URI, "required": false}),
+        )
+        .await
+    }
+
+    pub async fn discovery_card(
+        &self,
+        hdr: &Header,
+        claims: &RequestProofClaims,
+    ) -> Result<(Value, usize)> {
+        let settings = self.store.settings().await?;
+        let rows = self.store.discovery_rows(&claims.iss, &hdr.kid).await?;
+        let mut skills = Vec::new();
+        let mut operations = Vec::new();
+        for (op, pin, usable) in rows {
+            let Ok(a) = self.registry.get(&op) else {
+                continue;
+            };
+            if pin.as_deref() != a.manifest_digest() || !crate::discovery::disclosable(a.as_ref()) {
+                continue;
+            }
+            skills.push(json!({"id":op,"name":op,"description":a.description(),"tags":["signet"]}));
+            operations.push(
+                json!({"op":op, "description":a.description(), "input_schema":a.input_schema(),
+                "access_hint":if usable {"grant_present"} else {"approval_required"}}),
+            );
+        }
+        let count = operations.len();
+        let issued_at = identity::now();
+        let entry = json!({"uri":crate::discovery::URI, "required":false, "params":{
+            "wallet_did":settings.wallet_did, "agent_did":claims.iss,
+            "request_sha256":claims.content_sha256, "issued_at":issued_at,
+            "expires_at":issued_at + 60, "operations":operations}});
+        let card = self.sign_card(&settings, skills, entry).await?;
+        ensure!(
+            serde_json::to_vec(&card)?.len() <= crate::discovery::MAX_CARD_BYTES,
+            "discovery catalog too large"
+        );
+        Ok((card, count))
+    }
+
+    async fn sign_card(
+        &self,
+        settings: &WalletSettings,
+        skills: Vec<Value>,
+        discovery: Value,
+    ) -> Result<Value> {
         let card = json!({
             "name": "Signet Wallet Agent",
             "description": "Deterministic owner-controlled Signet credential wallet.",
@@ -637,7 +687,7 @@ impl WalletService {
             "capabilities": {
                 "streaming": true,
                 "pushNotifications": false,
-                "extendedAgentCard": false,
+                "extendedAgentCard": true,
                 "extensions": [{
                     "uri": "urn:signet:protocol:v1",
                     "required": true,
@@ -649,7 +699,7 @@ impl WalletService {
                         "proof_profiles": REQUEST_PROOF_TYPS,
                         "supported_algs": ["EdDSA", "ES256"]
                     }
-                }]
+                },discovery]
             },
             "securitySchemes": {
                 "bearer": {

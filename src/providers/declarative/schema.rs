@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Schema {
     #[serde(rename = "type")]
     pub kind: String,
+    pub description: Option<String>,
     #[serde(default)]
     pub properties: BTreeMap<String, Schema>,
     #[serde(default)]
@@ -36,6 +37,12 @@ pub fn slug(s: &str) -> bool {
 }
 impl Schema {
     pub fn check(&self) -> Result<()> {
+        ensure!(
+            self.description
+                .as_deref()
+                .is_none_or(crate::discovery::safe_description),
+            "invalid schema description"
+        );
         ensure!(
             self.kind == "object"
                 || (self.properties.is_empty()

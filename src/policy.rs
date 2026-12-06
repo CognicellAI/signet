@@ -407,6 +407,18 @@ pub trait PolicyStore: Send + Sync {
     async fn list_agents(&self) -> Result<Vec<AgentSummary>>;
     async fn disconnect_agent(&self, did: &str) -> Result<()>;
 
+    async fn set_operation_listings(
+        &self,
+        did: &str,
+        operations: &[String],
+        registry: &CapabilityRegistry,
+    ) -> Result<()>;
+    async fn discovery_rows(
+        &self,
+        did: &str,
+        kid: &str,
+    ) -> Result<Vec<(String, Option<String>, bool)>>;
+
     // Wire Replay Protection (1)
     async fn record_nonce(&self, iss: &str, jti: &str, expires_at: i64) -> Result<bool>;
 
@@ -670,6 +682,19 @@ impl SqlitePolicyStore {
     }
 }
 
+async fn require_connected(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, did: &str) -> Result<()> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agents WHERE did=? AND connected=1 AND deactivated=0)",
+    )
+    .bind(did)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !active {
+        return Err(PolicyDenied("access denied".into()).into());
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl PolicyStore for SqlitePolicyStore {
     async fn verify_dispatch_manifest(
@@ -704,7 +729,10 @@ impl PolicyStore for SqlitePolicyStore {
             .await?;
         let mut map = BTreeMap::new();
         for r in rows {
-            map.insert(r.try_get::<String, _>("key")?, r.try_get::<String, _>("value")?);
+            map.insert(
+                r.try_get::<String, _>("key")?,
+                r.try_get::<String, _>("value")?,
+            );
         }
         let visibility = map
             .get("agent_card_visibility")
@@ -809,8 +837,14 @@ impl PolicyStore for SqlitePolicyStore {
 
         if let Some(row) = existing {
             let old_history: String = row.try_get("history")?;
-            let prev_lines: Vec<&str> = old_history.lines().filter(|l| !l.trim().is_empty()).collect();
-            let new_lines: Vec<&str> = raw_history.lines().filter(|l| !l.trim().is_empty()).collect();
+            let prev_lines: Vec<&str> = old_history
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            let new_lines: Vec<&str> = raw_history
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .collect();
             ensure!(
                 new_lines.len() >= prev_lines.len()
                     && new_lines[..prev_lines.len()] == prev_lines[..],
@@ -906,6 +940,10 @@ impl PolicyStore for SqlitePolicyStore {
         .execute(&mut *tx)
         .await?;
         ensure!(res.rows_affected() == 1, "agent is not connected");
+        sqlx::query("DELETE FROM operation_listings WHERE agent_did=?")
+            .bind(did)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("UPDATE grants SET revoked=1, version=version+1, updated_at=?1 WHERE agent_did=?2 AND revoked=0")
             .bind(now)
             .bind(did)
@@ -925,15 +963,77 @@ impl PolicyStore for SqlitePolicyStore {
         Ok(())
     }
 
+    async fn set_operation_listings(
+        &self,
+        did: &str,
+        operations: &[String],
+        registry: &CapabilityRegistry,
+    ) -> Result<()> {
+        ensure!(
+            operations.len() <= crate::discovery::MAX_OPERATIONS,
+            "too many listings"
+        );
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        require_connected(&mut tx, did).await?;
+        sqlx::query("DELETE FROM operation_listings WHERE agent_did=?")
+            .bind(did)
+            .execute(&mut *tx)
+            .await?;
+        for op in operations {
+            let adapter = registry.get(op)?;
+            ensure!(
+                crate::discovery::disclosable(adapter.as_ref()),
+                "operation lacks a discovery-safe schema"
+            );
+            let pin = adapter.manifest_digest();
+            self.verify_pin(&mut tx, op, pin, pin).await?;
+            sqlx::query(
+                "INSERT INTO operation_listings(agent_did,op,manifest_sha256) VALUES(?,?,?)",
+            )
+            .bind(did)
+            .bind(op)
+            .bind(pin)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn discovery_rows(
+        &self,
+        did: &str,
+        kid: &str,
+    ) -> Result<Vec<(String, Option<String>, bool)>> {
+        let mut tx = self.pool.begin().await?;
+        require_connected(&mut tx, did).await?;
+        let rows = sqlx::query_as(
+            "SELECT op, pin, MAX(usable) FROM (
+                SELECT op, manifest_sha256 AS pin, 0 AS usable FROM operation_listings WHERE agent_did=?1
+                UNION ALL
+                SELECT op, manifest_sha256, 1 FROM grants WHERE agent_did=?1 AND wallet_scid=?3
+                    AND (pinned_kid IS NULL OR pinned_kid=?2) AND revoked=0 AND expires_at>unixepoch()
+                    AND used_calls<limit_calls AND (budget_max IS NULL OR budget_spent<budget_max)
+             ) WHERE pin IS (SELECT manifest_sha256 FROM manifests WHERE operation=op)
+             GROUP BY op, pin ORDER BY op LIMIT ?4")
+            .bind(did).bind(kid).bind(&self.wallet_scid)
+            .bind(crate::discovery::MAX_OPERATIONS as i64 + 1)
+            .fetch_all(&mut *tx).await?;
+        ensure!(
+            rows.len() <= crate::discovery::MAX_OPERATIONS,
+            "discovery catalog too large"
+        );
+        Ok(rows)
+    }
+
     async fn record_nonce(&self, iss: &str, jti: &str, expires_at: i64) -> Result<bool> {
-        let res = sqlx::query(
-            "INSERT OR IGNORE INTO nonces (iss, jti, expires_at) VALUES (?1, ?2, ?3)",
-        )
-        .bind(iss)
-        .bind(jti)
-        .bind(expires_at)
-        .execute(&self.pool)
-        .await?;
+        let res =
+            sqlx::query("INSERT OR IGNORE INTO nonces (iss, jti, expires_at) VALUES (?1, ?2, ?3)")
+                .bind(iss)
+                .bind(jti)
+                .bind(expires_at)
+                .execute(&self.pool)
+                .await?;
         Ok(res.rows_affected() == 1)
     }
 
@@ -989,12 +1089,11 @@ impl PolicyStore for SqlitePolicyStore {
     }
 
     async fn list_grants(&self) -> Result<Vec<GrantSummary>> {
-        let rows = sqlx::query(
-            "SELECT * FROM grants WHERE wallet_scid=?1 ORDER BY created_at DESC",
-        )
-        .bind(&self.wallet_scid)
-        .fetch_all(&self.pool)
-        .await?;
+        let rows =
+            sqlx::query("SELECT * FROM grants WHERE wallet_scid=?1 ORDER BY created_at DESC")
+                .bind(&self.wallet_scid)
+                .fetch_all(&self.pool)
+                .await?;
         rows.iter().map(Self::row_to_grant).collect()
     }
 
@@ -1175,14 +1274,12 @@ impl PolicyStore for SqlitePolicyStore {
 
         // 3. Resolve standing grant (explicit grant_id or best matching active grant).
         let candidate_rows = if let Some(gid) = &input.grant_id {
-            sqlx::query(
-                "SELECT * FROM grants WHERE id=?1 AND wallet_scid=?2 AND agent_did=?3",
-            )
-            .bind(gid)
-            .bind(&self.wallet_scid)
-            .bind(&input.iss)
-            .fetch_all(&mut *tx)
-            .await?
+            sqlx::query("SELECT * FROM grants WHERE id=?1 AND wallet_scid=?2 AND agent_did=?3")
+                .bind(gid)
+                .bind(&self.wallet_scid)
+                .bind(&input.iss)
+                .fetch_all(&mut *tx)
+                .await?
         } else {
             sqlx::query(
                 "SELECT * FROM grants
@@ -1307,7 +1404,10 @@ impl PolicyStore for SqlitePolicyStore {
             .bind(&grant.id)
             .execute(&mut *tx)
             .await?;
-            ensure!(reserve.rows_affected() == 1, "failed atomic grant reservation");
+            ensure!(
+                reserve.rows_affected() == 1,
+                "failed atomic grant reservation"
+            );
 
             sqlx::query(
                 "INSERT INTO tasks (id, context_id, iss, request_id, canonical_request_digest, wallet_scid,
@@ -1457,7 +1557,10 @@ impl PolicyStore for SqlitePolicyStore {
                     .await?
                     .ok_or_else(|| anyhow!("unknown task"))?;
                 let task = Self::row_to_task(&row)?;
-                ensure!(task.state == STATE_AUTH_REQUIRED, "task is not awaiting approval");
+                ensure!(
+                    task.state == STATE_AUTH_REQUIRED,
+                    "task is not awaiting approval"
+                );
                 if task.expires_at <= now {
                     sqlx::query("UPDATE tasks SET state=?1, error='approval_expired', updated_at=?2 WHERE id=?3")
                         .bind(STATE_CANCELED)
@@ -1507,7 +1610,10 @@ impl PolicyStore for SqlitePolicyStore {
                     .bind(&grant.id)
                     .execute(&mut *tx)
                     .await?;
-                    ensure!(reserve.rows_affected() == 1, "grant quota or budget exhausted");
+                    ensure!(
+                        reserve.rows_affected() == 1,
+                        "grant quota or budget exhausted"
+                    );
 
                     sqlx::query(
                         "UPDATE tasks SET state=?1, budget_reserved=?2, updated_at=?3 WHERE id=?4",
@@ -1520,10 +1626,9 @@ impl PolicyStore for SqlitePolicyStore {
                     .await?;
                 } else {
                     // JIT grant or `request_grant` approval: create grant (allowing owner narrowing).
-                    let cred_handle = approval
-                        .credential_handle
-                        .as_deref()
-                        .ok_or_else(|| anyhow!("credential_handle required to approve new grant"))?;
+                    let cred_handle = approval.credential_handle.as_deref().ok_or_else(|| {
+                        anyhow!("credential_handle required to approve new grant")
+                    })?;
                     let requested_args = task
                         .payload
                         .get("args")
@@ -1540,15 +1645,23 @@ impl PolicyStore for SqlitePolicyStore {
                     adapter.validate_approval_target(&default_target, &target)?;
                     let jit = task.jit_grant.as_ref();
                     let req_limit = jit.map(|j| j.requested_limit).unwrap_or(1);
-                    let req_ttl = jit.map(|j| j.requested_ttl_secs).unwrap_or(DEFAULT_JIT_TTL_SECS);
+                    let req_ttl = jit
+                        .map(|j| j.requested_ttl_secs)
+                        .unwrap_or(DEFAULT_JIT_TTL_SECS);
                     let limit_calls = approval.limit_calls.unwrap_or(req_limit);
                     ensure!(
                         limit_calls > 0 && limit_calls <= req_limit,
                         "approved limit_calls cannot exceed requested limit"
                     );
-                    let budget_max = match (approval.budget_max, jit.and_then(|j| j.requested_budget_max)) {
+                    let budget_max = match (
+                        approval.budget_max,
+                        jit.and_then(|j| j.requested_budget_max),
+                    ) {
                         (Some(a), Some(r)) => {
-                            ensure!(a > 0 && a <= r, "approved budget_max cannot exceed requested budget");
+                            ensure!(
+                                a > 0 && a <= r,
+                                "approved budget_max cannot exceed requested budget"
+                            );
                             Some(a)
                         }
                         (a, r) => a.or(r),

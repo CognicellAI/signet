@@ -19,6 +19,7 @@ use url::Url;
 struct Manifest {
     version: u32,
     operation: String,
+    description: Option<String>,
     provider: String,
     transport: String,
     auth_scheme: String,
@@ -160,6 +161,12 @@ impl DeclarativeAdapter {
         let document::Document(doc) = serde_json::from_slice(raw)?;
         let digest = identity::sha256_hex(&serde_json_canonicalizer::to_vec(&doc)?);
         let m: Manifest = serde_json::from_value(doc)?;
+        ensure!(
+            m.description
+                .as_deref()
+                .is_none_or(crate::discovery::safe_description),
+            "invalid operation description"
+        );
         ensure!(
             m.version == 1
                 && slug(&m.operation)
@@ -549,7 +556,7 @@ impl CapabilityAdapter for DeclarativeAdapter {
         &self.m.provider
     }
     fn description(&self) -> &str {
-        &self.m.operation
+        self.m.description.as_deref().unwrap_or(&self.m.operation)
     }
     fn input_schema(&self) -> Value {
         self.m.input_schema.clone()
