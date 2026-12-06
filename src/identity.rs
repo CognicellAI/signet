@@ -115,7 +115,12 @@ pub struct RequestProofClaims {
 
 impl RequestProofClaims {
     pub fn check(&self, expected_wallet_did: &str, raw_body: &[u8], time: i64) -> Result<()> {
-        self.check_with_purposes(expected_wallet_did, raw_body, time, &[REQUEST_INTEGRITY_PURPOSE])
+        self.check_with_purposes(
+            expected_wallet_did,
+            raw_body,
+            time,
+            &[REQUEST_INTEGRITY_PURPOSE],
+        )
     }
 
     pub fn check_with_purposes(
@@ -552,15 +557,25 @@ impl LocalIdentity {
         version_time: Option<DateTime<FixedOffset>>,
     ) -> Result<Self> {
         use didwebvh_rs::prelude::*;
-        let (_, update) = generate_did_key(KeyType::Ed25519)?;
-        let (_, next_update) = generate_did_key(KeyType::Ed25519)?;
-        let next_pub = next_update.get_public_keymultibase()?;
-        let next_hash = Secret::base58_hash_string(&next_pub)?;
         let (_, authentication) = generate_did_key(if p256 {
             KeyType::P256
         } else {
             KeyType::Ed25519
         })?;
+        Self::create_with_authentication(address, service_url, version_time, authentication).await
+    }
+
+    pub async fn create_with_authentication(
+        address: &str,
+        service_url: Option<&str>,
+        version_time: Option<DateTime<FixedOffset>>,
+        authentication: didwebvh_rs::prelude::Secret,
+    ) -> Result<Self> {
+        use didwebvh_rs::prelude::*;
+        let (_, update) = generate_did_key(KeyType::Ed25519)?;
+        let (_, next_update) = generate_did_key(KeyType::Ed25519)?;
+        let next_pub = next_update.get_public_keymultibase()?;
+        let next_hash = Secret::base58_hash_string(&next_pub)?;
         let mut doc = serde_json::json!({
             "@context":["https://www.w3.org/ns/did/v1","https://w3id.org/security/multikey/v1"],
             "id":"{DID}",

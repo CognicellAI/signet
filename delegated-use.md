@@ -27,9 +27,9 @@ All Signet wallets and external agents identify themselves using **`did:webvh`**
    - Unconnected callers on public `/a2a` are rejected immediately with `403` and never create approval queue spam.
 3. **Grants (`PolicyStore`):** Grants are bound to `(wallet_scid, agent_did, credential_handle, op, target_json)`, enforcing call limits (`limit_calls`), optional cumulative spend caps (`budget_max`), expiry (`expires_at`), optional `pinned_kid`, and `step_up` (`auto` vs. interactive approval).
 
-## 3. Single wire proof contract (`Authorization: SignetProof <jws>`)
+## 3. Single wire proof contract (`Authorization: Bearer <jws>`)
 
-Every A2A 1.0 JSON-RPC request (`SendMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) carries a compact JWS in `Authorization: SignetProof <jws>`:
+Every A2A 1.0 JSON-RPC request (`SendMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) carries a compact JWS in `Authorization: Bearer <jws>`:
 
 - **Protected header:** `alg` in `{"EdDSA", "ES256"}`, `typ` in `{"request-proof+jwt", "ags-request-proof+jwt"}`, `kid`.
 - **Claims (zero Signet-specific fields):** `iss` (agent DID), `aud` (active wallet DID), `purpose: "request-integrity"`, `content_sha256` (lowercase hex SHA-256 of the exact raw HTTP JSON-RPC request body bytes), `jti` (unique nonce), `iat`, `exp` (`exp - iat <= 120s`, `±30s` skew).

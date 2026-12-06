@@ -113,6 +113,7 @@ async def test_two_concurrent_tasks_on_one_worker(tmp_path, monkeypatch, storage
             result = {
                 "supportedInterfaces": [{"url": str(request.url)}],
                 "capabilities": {
+                    "extendedAgentCard": True,
                     "extensions": [
                         {"uri": "urn:signet:operation-discovery:v1", "params": params}
                     ]

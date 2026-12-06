@@ -47,7 +47,7 @@ Make an **access request** the unit of owner consent before a grant exists, keep
 
 ## Sequencing and delivery
 
-1. **Product milestone priority:** Keep live Stripe Test Mode acceptance (`scripts/accept-stripe.py`) and the first independent Alice–Bob trial as the immediate product validation milestone ([PRD distillate](../prfaq-signet/prfaq-signet-distillate.md)).
+1. **Product milestone priority:** Keep live Stripe Test Mode acceptance (`archive/v2/scripts/accept-stripe.py`) and the first independent Alice–Bob trial as the immediate product validation milestone ([PRD distillate](../prfaq-signet/prfaq-signet-distillate.md)).
 2. **Host-neutral Signet access-request flow + standalone signer (implemented in `signet-core`):** Implement `hosts` + `access_requests` in `PolicyStore`, `WalletService`, Owner Control API, Public Host HTTPS API, transfer/fencing rules, and `signet-core sign-access-request`, verified by the **multi-owner concurrent acceptance test** below using a standalone signer with zero KennelAMS dependency.
 3. **KennelAMS & Cognition continuation:** Wire KennelAMS host setup/polling, per-invocation grant profile reconciliation, and Cognition A2A waiting-task continuation against the verified Signet contract.
 

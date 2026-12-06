@@ -413,6 +413,7 @@ pub trait PolicyStore: Send + Sync {
         operations: &[String],
         registry: &CapabilityRegistry,
     ) -> Result<()>;
+    async fn list_operation_listings(&self, did: &str) -> Result<Vec<String>>;
     async fn discovery_rows(
         &self,
         did: &str,
@@ -998,6 +999,17 @@ impl PolicyStore for SqlitePolicyStore {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    async fn list_operation_listings(&self, did: &str) -> Result<Vec<String>> {
+        let mut conn = self.pool.begin().await?;
+        require_connected(&mut conn, did).await?;
+        Ok(
+            sqlx::query_scalar("SELECT op FROM operation_listings WHERE agent_did=? ORDER BY op")
+                .bind(did)
+                .fetch_all(&mut *conn)
+                .await?,
+        )
     }
 
     async fn discovery_rows(

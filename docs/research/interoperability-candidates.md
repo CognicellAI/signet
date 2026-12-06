@@ -24,3 +24,16 @@ Signet’s current contract combines A2A 1.0 JSON-RPC, a signed Agent Card, and 
 4. Record pinned versions, the signing boundary, and any custom code. Repeat against the same Signet build and grant policy. Exercise the DID, protocol, and gateway paths independently so a passing result identifies what actually interoperated.
 
 Start with the official SDK as a protocol baseline, then Microsoft Agent Framework as a second runtime. Use the same client and test cases for both where possible. That produces a reusable integration contract before adding gateway-specific behavior.
+
+## Local probe results · 6 December 2026
+
+The probes used the same local Signet wallet fixture and Python signer. The tool adapters take operation schemas from Signet's signed extended card.
+
+| Client | Version | Result |
+| --- | --- | --- |
+| Native A2A Python SDK | `a2a-sdk 1.4.0` | `ClientFactory` accepted the signed wallet's public card, discovered the private catalog, sent a structured invocation through `SignetHttpxAuth`, received the approval-required task and closed the send stream. `GetTask` retrieved the approved result. The probe captures the original extended card JSON and the final request digest for Rust verification. |
+| Google ADK | `google-adk 2.16.0` | The Signet toolset projected wallet-supplied schemas. The stock runner paused, accepted the matching function response, ran a second read, and kept two wallet sessions separate. The model was scripted and all HTTP calls used the local fixture. |
+| Microsoft Agent Framework | `agent-framework-a2a 1.0.0b261112` | `A2AAgent` accepted the injected HTTP client. The signed natural-language call reached Signet and returned `-32602` because the wrapper sent a text part. Use the SDK as a framework tool to send Signet's structured operation. [Wrapper documentation](https://learn.microsoft.com/en-us/agent-framework/user-guide/agents/agent-types/a2a-agent) |
+| AWS Strands | `strands-agents 1.69.0` | The installed `A2AAgent` could not import with A2A SDK 1.4.0. Its package metadata requires A2A SDK 0.3.x for the A2A extra, and the wrapper imports the 0.3 `DataPart` type. [Wrapper documentation](https://strandsagents.com/docs/api/python/strands.agent.a2a_agent/index) |
+
+The [native probe](../../sdk/python/examples/native_probe.py), [ADK probe](../../sdk/python/examples/adk_probe.py), and [Microsoft and Strands probe](../../sdk/python/examples/framework_probe.py) are runnable against the bundled fixture. Use an isolated Python environment for the wrapper probe with `agent-framework-a2a==1.0.0b261112`, `strands-agents==1.69.0`, and `a2a-sdk==1.4.0`.
