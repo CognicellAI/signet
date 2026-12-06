@@ -1048,3 +1048,235 @@ async fn connector_author_controls_linear_issue_mapping_across_mcp_sessions() ->
     assert_eq!(closes.load(Ordering::SeqCst), 4);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn authenticated_catalog_is_wallet_caller_and_request_bound() -> Result<()> {
+    use signet_core::discovery::verify_card;
+    let root = tempdir()?;
+    let alice_dir = root.path().join("alice");
+    let carol_dir = root.path().join("carol");
+    let mirror = root.path().join("mirror");
+    std::fs::create_dir(&mirror)?;
+    let alice = init_wallet_dir(&alice_dir, "https://alice.example", false).await?;
+    let carol = init_wallet_dir(&carol_dir, "https://carol.example", false).await?;
+    let bob = LocalIdentity::create("https://bob.example", false).await?;
+    write_mirror(&mirror, &bob.did, &bob.history)?;
+    let op = "linear.issue.read.v3";
+    for (directory, wallet) in [(&alice_dir, &alice), (&carol_dir, &carol)] {
+        install(
+            directory,
+            wallet,
+            include_bytes!("../../examples/connectors/linear.issue.read.v3.json"),
+        )
+        .await?;
+        install(
+            directory,
+            wallet,
+            include_bytes!("../../examples/connectors/linear.issue.create.v2.json"),
+        )
+        .await?;
+    }
+    let provider_calls = Arc::new(AtomicUsize::new(0));
+    let counter = provider_calls.clone();
+    let mcp = post(move |Json(req): Json<Value>| {
+        let counter = counter.clone();
+        async move {
+            use axum::response::IntoResponse;
+            let result = match req["method"].as_str() {
+                Some("initialize") => {
+                    json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}}})
+                }
+                Some("notifications/initialized") => return StatusCode::ACCEPTED.into_response(),
+                Some("tools/call") => {
+                    assert_eq!(req["params"]["name"], "get_issue");
+                    assert_eq!(req["params"]["arguments"], json!({"id":"DEMO-42"}));
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let issue = json!({"id":"DEMO-42","title":"Discovery test","url":"https://example.org/issue/DEMO-42"});
+                    json!({"content":[{"type":"text","text":issue.to_string()}]})
+                }
+                other => panic!("unexpected upstream call {other:?}"),
+            };
+            Json(json!({"jsonrpc":"2.0","id":req["id"],"result":result})).into_response()
+        }
+    });
+    let a = runtime::open_with_config(
+        &alice_dir,
+        pass(),
+        RuntimeConfig {
+            history_dir: Some(mirror.clone()),
+            egress: mock(Router::new().route("/mcp", mcp)).await?,
+            ..Default::default()
+        },
+    )
+    .await?;
+    a.connect_account("alice".into(), serde_json::from_value(json!({
+        "type":"http_auth","provider":"linear","origin":"https://mcp.linear.app",
+        "auth":{"scheme":"oauth2","token_url":"https://issuer.example/token","client_id":"fixture",
+        "client_auth_method":"none","refresh_token":"fixture-refresh","access_token":"fixture-access",
+        "access_token_expires_at":identity::now()+600}
+    }))?).await?;
+    let c = runtime::open(&carol_dir, pass(), Some(mirror)).await?;
+    let http = reqwest::Client::new();
+    let owner = spawn_owner_api(a.clone()).await?;
+    let listings = format!(
+        "http://{owner}/api/v1/agents/{}/operation-listings",
+        bob.did
+    );
+    let make_visible = || http.put(&listings).json(&json!({"operations":[op]}));
+    assert!(!make_visible().send().await?.status().is_success());
+    let addr = spawn_public_a2a(a.clone()).await?;
+    let other = spawn_public_a2a(c.clone()).await?;
+    let discover = |address, wallet: String| {
+        let http = http.clone();
+        let bob = &bob;
+        async move {
+            let raw = serde_json::to_vec(
+                &json!({"jsonrpc":"2.0","id":identity::nonce(),"method":"GetExtendedAgentCard"}),
+            )?;
+            let proof = sign_request_proof(bob, &wallet, &raw, AGS_REQUEST_PROOF_TYP).await?;
+            let res = http
+                .post(format!("http://{address}/a2a"))
+                .header("content-type", "application/json")
+                .bearer_auth(proof)
+                .body(raw.clone())
+                .send()
+                .await?;
+            let status = res.status();
+            if status.is_success() {
+                assert_eq!(res.headers()["cache-control"], "private, no-store");
+            }
+            Ok::<_, anyhow::Error>((
+                status,
+                res.json::<Value>().await?["result"].clone(),
+                identity::sha256_hex(&raw),
+            ))
+        }
+    };
+    assert_eq!(
+        discover(addr, alice.did.clone()).await?.0,
+        StatusCode::FORBIDDEN
+    );
+    for (svc, label) in [(&a, "alice"), (&c, "carol")] {
+        browser_connect(svc, &bob, "https://finbrief.example", label).await?;
+        assert!(svc.store.list_grants().await?.is_empty());
+    }
+    assert!(
+        make_visible()
+            .bearer_auth(&a.owner_token)
+            .send()
+            .await?
+            .status()
+            .is_success()
+    );
+    let ah = identity::validate_history(&alice.did, &alice.history)?;
+    let ch = identity::validate_history(&carol.did, &carol.history)?;
+    let (alice_reply, carol_reply) = tokio::try_join!(
+        discover(addr, alice.did.clone()),
+        discover(other, carol.did.clone())
+    )?;
+    let (status, card, digest) = alice_reply;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    let operations = verify_card(&card, &ah, &bob.did, &digest)?;
+    assert_eq!(operations.len(), 1);
+    assert_eq!(operations[0]["op"], op);
+    assert_eq!(operations[0]["access_hint"], "approval_required");
+    assert_eq!(operations[0]["input_schema"]["required"], json!(["id"]));
+    assert!(operations[0].get("grant_target_schema").is_none());
+    assert_eq!(card["skills"].as_array().unwrap().len(), 1);
+    assert!(!card.to_string().contains("linear.issue.create"));
+    assert!(verify_card(&card, &ch, &bob.did, &digest).is_err());
+    assert!(verify_card(&card, &ah, &alice.did, &digest).is_err());
+    assert!(verify_card(&card, &ah, &bob.did, "different request").is_err());
+    let (status, card, digest) = carol_reply;
+    assert_eq!(status, StatusCode::OK);
+    assert!(verify_card(&card, &ch, &bob.did, &digest)?.is_empty());
+    assert!(!discover(other, alice.did.clone()).await?.0.is_success());
+    assert!(a.store.list_grants().await?.is_empty());
+    assert!(a.list_tasks(TaskFilter::default()).await?.is_empty());
+    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+    // Request construction uses only the wallet's verified catalog plus the issue reference.
+    let operation = &operations[0];
+    let input = operation["input_schema"]["required"][0].as_str().unwrap();
+    let args = json!({(input):"DEMO-42"});
+    let invoke = |jit: bool| {
+        let mut data = json!({"wallet_did":alice.did,"request_id":identity::nonce(),"action":"invoke",
+            "op":operation["op"],"args":args});
+        if jit {
+            data["jit_grant"] = json!({"reason":"Read the requested issue","requested_limit":2});
+        }
+        json!({"jsonrpc":"2.0","id":identity::nonce(),"method":"SendMessage","params":{"message":{
+            "role":"ROLE_USER","messageId":identity::nonce(),"parts":[{"data":data}]}}})
+    };
+    let base = format!("http://{addr}");
+    let (status, reply) = send_a2a_rpc(
+        &http,
+        &base,
+        &bob,
+        &alice.did,
+        &invoke(true),
+        AGS_REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let task = &reply["result"]["task"];
+    assert_eq!(task["status"]["state"], STATE_AUTH_REQUIRED);
+    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+    let approval: TaskApproval =
+        serde_json::from_value(json!({"credential_handle":"alice","target":args,"step_up":false}))?;
+    let completed = a
+        .approve_task(task["id"].as_str().unwrap(), approval)
+        .await?;
+    assert_eq!(completed.state, STATE_COMPLETED, "{:?}", completed.error);
+    let get = json!({"jsonrpc":"2.0","id":"collect","method":"GetTask","params":{"id":task["id"]}});
+    let (_, collected) =
+        send_a2a_rpc(&http, &base, &bob, &alice.did, &get, AGS_REQUEST_PROOF_TYP).await?;
+    assert!(
+        collected["result"]["artifacts"]
+            .to_string()
+            .contains("DEMO-42")
+    );
+    let clear = || {
+        http.put(&listings)
+            .bearer_auth(&a.owner_token)
+            .json(&json!({"operations":[]}))
+    };
+    assert!(clear().send().await?.status().is_success());
+    let (_, granted, digest) = discover(addr, alice.did.clone()).await?;
+    assert_eq!(
+        verify_card(&granted, &ah, &bob.did, &digest)?[0]["access_hint"],
+        "grant_present"
+    );
+    assert_eq!(a.store.list_grants().await?[0].used_calls, 1);
+    assert!(a.store.discovery_rows(&bob.did, &bob.kid()).await?.len() == 1);
+    a.revoke_grant(completed.grant_id.as_ref().unwrap()).await?;
+    let (_, empty, digest) = discover(addr, alice.did.clone()).await?;
+    assert!(verify_card(&empty, &ah, &bob.did, &digest)?.is_empty());
+    let (_, denied) = send_a2a_rpc(
+        &http,
+        &base,
+        &bob,
+        &alice.did,
+        &invoke(false),
+        AGS_REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert_ne!(denied["result"]["task"]["status"]["state"], STATE_COMPLETED);
+    assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
+    assert!(
+        make_visible()
+            .bearer_auth(&a.owner_token)
+            .send()
+            .await?
+            .status()
+            .is_success()
+    );
+    a.disconnect_agent(&bob.did).await?;
+    assert_eq!(
+        discover(addr, alice.did.clone()).await?.0,
+        StatusCode::FORBIDDEN
+    );
+    browser_connect(&a, &bob, "https://finbrief.example", "alice").await?;
+    let (_, card, digest) = discover(addr, alice.did.clone()).await?;
+    assert!(verify_card(&card, &ah, &bob.did, &digest)?.is_empty());
+    Ok(())
+}

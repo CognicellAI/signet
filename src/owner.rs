@@ -321,6 +321,31 @@ async fn disconnect_agent(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperationListings {
+    operations: Vec<String>,
+}
+
+async fn set_listings(
+    State(st): State<OwnerState>,
+    Path(did): Path<String>,
+    Json(req): Json<OperationListings>,
+) -> Response {
+    match st
+        .service
+        .store
+        .set_operation_listings(&did, &req.operations, &st.service.registry)
+        .await
+    {
+        Ok(()) => Json(json!({"operations":req.operations})).into_response(),
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "inactive pairing or invalid operation listing",
+        ),
+    }
+}
+
 async fn inspect_connect(
     State(st): State<OwnerState>,
     axum::Extension(trace): axum::Extension<TraceContext>,
@@ -475,6 +500,7 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         .route("/accounts", get(list_accounts).post(connect_account))
         .route("/accounts/{handle}", delete(delete_account))
         .route("/agents", get(list_agents))
+        .route("/agents/{did}/operation-listings", put(set_listings))
         .route("/agents/{did}/disconnect", post(disconnect_agent))
         .route("/connect/inspect", post(inspect_connect))
         .route("/connect/confirm", post(confirm_connect))

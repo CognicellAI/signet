@@ -9,10 +9,10 @@ WAITING = {"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}
 DENIALS = {"grant_revoked", "grant_expired", "grant_quota_exhausted", "access_denied"}
 
 
-def agent_rpc(config, method, params, *, declare=False):
+def agent_rpc(config, method, params, *, declare=False, timeout=20):
     agent = config["kennel"]
     headers = {"A2A-Extensions": EXTENSION} if declare else {}
-    return call(agent["url"], method, params, lambda _: "Bearer " + bearer(agent), headers)
+    return call(agent["url"], method, params, lambda _: "Bearer " + bearer(agent), headers, timeout=timeout)
 
 
 def wallet_result(parent):

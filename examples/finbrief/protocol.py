@@ -32,10 +32,10 @@ class RemoteError(Exception):
         super().__init__(f"Remote request failed ({code})")
 
 
-def fetch(url, raw=None, headers=None, method=None):
+def fetch(url, raw=None, headers=None, method=None, *, timeout=20):
     req = request.Request(url, data=raw, headers={"User-Agent": "FinBrief/1.0", **(headers or {})}, method=method)
     try:
-        with request.build_opener(NoRedirect).open(req, timeout=20) as response:
+        with request.build_opener(NoRedirect).open(req, timeout=timeout) as response:
             data = response.read(1024 * 1024 + 1)
             if len(data) > 1024 * 1024:
                 raise ValueError("response too large")
@@ -115,10 +115,10 @@ def rpc(method, params):
     return {"jsonrpc": "2.0", "method": method, "id": nonce(), "params": params}
 
 
-def call(url, method, params, authorization, headers=None):
+def call(url, method, params, authorization, headers=None, *, timeout=20):
     raw = encode(rpc(method, params))
     response = json.loads(fetch(url, raw, {"Content-Type": "application/json",
-        "A2A-Version": "1.0", **(headers or {}), "Authorization": authorization(raw)}))
+        "A2A-Version": "1.0", **(headers or {}), "Authorization": authorization(raw)}, timeout=timeout))
     if "error" in response:
         raise RemoteError(200, response["error"].get("message", ""))
     return response["result"]
