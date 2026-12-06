@@ -23,8 +23,8 @@ Body limit on `POST /a2a`: **64 KiB**. Unauthenticated or unconnected callers on
 ## 2. DID-Signed A2A 1.0 Agent Card
 
 - **`supportedInterfaces[0]`:** `{ "url": "<public_base_url>/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }`
-- **`capabilities.extensions`:** Includes `{ "uri": "urn:signet:protocol:v1", "required": true, "params": { "wallet_did", "wallet_scid", "proof_header": "Authorization", "proof_scheme": "SignetProof", "proof_profiles": ["request-proof+jwt", "ags-request-proof+jwt"], "supported_algs": ["EdDSA", "ES256"] } }`.
-- **`securitySchemes` & `securityRequirements`:** `{ "signetProof": { "httpAuthSecurityScheme": { "scheme": "SignetProof", "bearerFormat": "request-proof+jwt" } } }` and `[{ "schemes": { "signetProof": { "list": [] } } }]`.
+- **`capabilities.extensions`:** Includes `{ "uri": "urn:signet:protocol:v1", "required": true, "params": { "wallet_did", "wallet_scid", "proof_header": "Authorization", "proof_scheme": "Bearer", "proof_profiles": ["request-proof+jwt", "ags-request-proof+jwt"], "supported_algs": ["EdDSA", "ES256"] } }`.
+- **`securitySchemes` & `securityRequirements`:** `{ "bearer": { "httpAuthSecurityScheme": { "scheme": "Bearer", "bearerFormat": "request-proof+jwt" } } }` and `[{ "schemes": { "bearer": { "list": [] } } }]`.
 - **`skills` visibility (`agent_card_visibility`):**
   - `minimal` (default): `signet.grant.request.v1` only.
   - `full`: `signet.grant.request.v1` + all registered `CapabilityAdapter` operations.
@@ -32,9 +32,9 @@ Body limit on `POST /a2a`: **64 KiB**. Unauthenticated or unconnected callers on
 
 ---
 
-## 3. Header Authentication (`Authorization: SignetProof <jws>`)
+## 3. Header Authentication (`Authorization: Bearer <jws>`)
 
-Every `POST /a2a` call MUST include `Authorization: SignetProof <compact_jws>`:
+Clients send `Authorization: Bearer <compact_jws>` on every `POST /a2a` call. The wallet also accepts the legacy `SignetProof` prefix for compatibility.
 
 - **Header:** `{ "alg": "EdDSA" | "ES256", "typ": "request-proof+jwt" | "ags-request-proof+jwt", "kid": "<iss>#<fragment>" }`
 - **Claims (strict `deny_unknown_fields`, zero Signet-specific claims):**
@@ -71,7 +71,9 @@ Every `POST /a2a` call MUST include `Authorization: SignetProof <compact_jws>`:
 ```
 
 - `action`: `"request_grant"` or `"invoke"`.
+- After verifying the original request bytes, the wallet normalizes whole-number floats within the safe binary64 integer range (±(2⁵³ − 1)) for declared integer fields before computing business idempotency and evaluating policy.
 - Returns JSON-RPC `result: { "task": <A2aTask> }`.
+- `SendStreamingMessage` starts with a task snapshot and closes when the task reaches a terminal state or pauses for owner approval. Clients can retain the task ID and use `GetTask` or `SubscribeToTask`.
 - For a multi-call JIT grant, the owner approval must explicitly set `step_up: false` to permit unattended invocations. The default requires owner interaction on future runs.
 - When a grant is assigned, the authenticated task includes `metadata.grant_id`. The caller can name that grant on later invocations. Each invocation still requires a fresh request proof and current authorization.
 - Retrying an identical `(iss, request_id)` returns the existing `<A2aTask>`. Mutating payload under an existing `(iss, request_id)` returns JSON-RPC error `-32010` (HTTP `409 Conflict`).
@@ -94,13 +96,11 @@ The public card advertises extended-card support and the optional
 JSON-RPC request with a fresh ID. Signet returns a private, wallet-signed card
 with the eligible operation versions, input schemas and advisory access hints.
 The signature binds the wallet, caller, exact request digest and expiry (up to
-60 seconds). The client verifies these bindings and the task-selected endpoint
+60 seconds). The verifier tolerates up to 30 seconds of future issuance skew while enforcing the signed expiry. The client verifies these bindings and the task-selected endpoint
 before offering actions. Every invocation checks the current grant, including
 revocation, limits and step-up requirements. Discovery does not consume quota.
 
-The owner sets the explicitly discoverable versions with
-`PUT /api/v1/agents/{did}/operation-listings`. Active eligible grants can
-also make operations visible. [Discovery contract and examples](../proposals/authenticated-a2a-operation-discovery.md)
+The owner reads and replaces the explicit listings with `GET` and `PUT /api/v1/agents/{did}/operation-listings`. A replacement emits `agent.operation_listings_updated`. Active eligible grants can also make operations visible. [Discovery contract and examples](../proposals/authenticated-a2a-operation-discovery.md)
 
 ## 5. Browser-Mediated Connect (`Owner Control API :8091`)
 

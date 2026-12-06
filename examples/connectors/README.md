@@ -88,3 +88,8 @@ The GitHub run used a GitHub CLI bearer credential supplied to the wallet. OAuth
 The live Linear run verified OAuth-backed provider MCP and an approved read through the same agent-facing A2A interface. [Execution and app handoff](../../docs/operations/acceptance.md#declarative-connectors-on-main)
 
 Run `cargo test --locked --all-features` to exercise signed A2A, SQLite and file pin changes, export/restore, OpenAPI import, MCP response projection, PKCE, and concurrent refresh.
+
+
+## Authenticated discovery
+
+The wallet exposes reviewed operations with disclosure-safe input schemas. Declarative input schemas containing literal enums, such as the Stripe refund connector's currency and reason fields, remain usable with explicit invocation. They are ineligible for discovery because arbitrary manifest literals may identify private resources. The wallet preserves the reviewed schema when an operation is eligible for publication. [Discovery contract](../../docs/contracts/a2a-v1.md#43-getextendedagentcard)

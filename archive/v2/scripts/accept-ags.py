@@ -613,7 +613,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--wallet-binary",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / "target/debug/signet-core",
+        default=Path(__file__).resolve().parents[3] / "target/debug/signet-core",
     )
     parser.add_argument(
         "--storage-image", default=minio, help="Local or pullable MinIO test image"
