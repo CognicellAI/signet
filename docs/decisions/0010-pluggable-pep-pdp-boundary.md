@@ -1,6 +1,8 @@
 # ADR-0010 · Pluggable PEP/PDP Authorization Boundary (`PolicyDecisionPoint`)
 
-**Proposed · 5 December 2026** *(Refines [ADR-0007](0007-a2a-wallet-agent-architecture.md) and pairs with [ADR-0008](0008-wallet-security-observability.md) once implemented and verified.)*
+**Accepted · 6 December 2026**
+
+Refines [ADR-0007](0007-a2a-wallet-agent-architecture.md) and pairs with [ADR-0008](0008-wallet-security-observability.md).
 
 ## Context
 
@@ -8,7 +10,7 @@ In `ADR-0007`, authorization rules beyond exact/numeric grant matching are coupl
 
 Full standards research and slicing design live in [Pluggable PEP/PDP Policy Engine Proposal](../proposals/pluggable-pep-pdp-policy-engine.md), [PEP/PDP Standards Review](../research/pep-pdp-policy-standards.md), and [Core Engine Architecture](../architecture/core-engine.md).
 
-## Proposed Decision
+## Decision
 
 1. **Separate stateful enforcement (PEP) from rule evaluation (`PolicyDecisionPoint` PDP):**
    - Keep `WalletService` + `SqlitePolicyStore` as the stateful **PEP** owning `did:webvh` / `Bearer` proof verification, `normalize_task_integers` (`ADR-0013`), `jti` anti-replay, `(iss, request_id)` business idempotency, `manifest_sha256` verification, atomic `BEGIN IMMEDIATE` quota/budget reservation and reservation release on proven pre-dispatch failures, denial cooldowns, and `TASK_STATE_AUTH_REQUIRED` human approval. Authenticated `GetExtendedAgentCard` discovery (`ADR-0012`) remains local and PDP-free.
@@ -23,4 +25,4 @@ Full standards research and slicing design live in [Pluggable PEP/PDP Policy Eng
 ## Consequences & Verification
 
 - Preserves Signet’s lightweight single-binary, zero-daemon architecture (best-effort minimal footprint without unnecessary bloat) on laptops, Pis, and hardware companions while using standard OPA Rego and OpenID AuthZEN 1.0 out of the box.
-- Remains **Proposed** until Slices 1–2 in [the PEP/PDP proposal](../proposals/pluggable-pep-pdp-policy-engine.md) pass integration and portability tests in `tests/wallet.rs`; `AGENTS.md`’s four-seam invariant will be updated to five seams (`PolicyDecisionPoint`) once this ADR is Accepted.
+- See the [wallet policy guide](../operations/wallet-policy.md) for configuration and the [acceptance record](../operations/acceptance.md#policy-decision-engine) for the concurrent, fail-closed, and portability checks.

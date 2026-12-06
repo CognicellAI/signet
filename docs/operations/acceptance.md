@@ -1,5 +1,21 @@
 # Signet Acceptance Evidence
 
+## Policy decision engine
+
+[ADR-0010](../decisions/0010-pluggable-pep-pdp-boundary.md) covers embedded Rego and an optional remote AuthZEN endpoint. The signed A2A wallet tests used local real wallets and an HTTP AuthZEN fixture to control response timing and count requests.
+
+| Check | Observed outcome |
+| --- | --- |
+| Context and owner authority | The same standing grant was denied without the required labels and reached owner approval with the matching verified app origin and labels. A policy installed while the request was pending blocked approval. Restoring the eligible policy allowed approval and issued an artifact with the capped lifetime. Owner-required approval persisted under an allow overlay. |
+| Bounds and failure behavior | A two-call race against an effective one-call limit returned one artifact and used one call. An AuthZEN amount ceiling rejected a refund without consuming calls or spend. Timeouts, unknown obligations, missing request-ID echo, a mismatched Rego digest and an exceeded Rego execution limit failed closed. |
+| AuthZEN contract | The wallet discovered the same-origin evaluation endpoint, sent the standard evaluation envelope, and used an origin-bound bearer credential. A positive decision after owner approval completed the same task. The test fixture saw typed facts and no raw provider arguments. |
+| Locking and discovery | While AuthZEN was deliberately held, the owner installed a deny policy. The wallet discarded the stale allow and reserved zero calls. Extended-card discovery made zero AuthZEN requests. |
+| Portability and audit | A policy pinned to the wallet SCID retained its digest across backup restore, planned handoff, and portable domain rename. Evaluation emitted policy provenance and bounded metrics. |
+
+All 31 Rust tests and both live-wallet Python SDK tests passed. Clippy and the independent signing fixtures passed. The stripped macOS arm64 release increased from 9,954,368 to 11,344,320 bytes (+1,389,952 bytes). Regorus builds without its optional YAML and JSON Schema features.
+
+Reproduce with `cargo test --locked --all-features`, `cargo clippy --locked --all-features --all-targets -- -D warnings`, and `python3 scripts/verify-wire.py`. [Policy tests](../../tests/support/policies.rs) · [Restore and rename test](../../tests/wallet.rs) · [Goal prompt](../goals/pluggable-policy-engine.md)
+
 ## SDK and runtime interoperability
 
 The local walkthrough completed in 9 seconds with dependencies and binaries already available and prompt inputs supplied immediately. It used a provider-neutral demo resource. The plain-Python caller learned the operation ID and argument from the wallet, retrieved the original task after the owner approved two reads, and sent a fresh unattended request. The provider returned counts of 1 and 2.

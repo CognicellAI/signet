@@ -3,7 +3,7 @@
 
 use crate::{
     identity,
-    policy::SqlitePolicyStore,
+    policy::{PolicyStore, SqlitePolicyStore},
     vault::{Vault, ensure_owner_only_dir, set_owner_only_file},
 };
 use age::{scrypt, secrecy::SecretString};
@@ -211,6 +211,22 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     .await?;
     check(&store.pool).await?;
     store.restore_manifests().await?;
+    store.validate_policy_restore().await?;
+    if resume
+        && let Some(remote) = store.settings().await?.authorization.authzen
+        && remote.discover
+    {
+        let endpoint = crate::pdp::authzen_endpoint(
+            &crate::providers::EgressClient::hardened()?,
+            &remote.pdp_url,
+            true,
+        )
+        .await?;
+        ensure!(
+            endpoint == remote.access_evaluation_endpoint,
+            "AuthZEN evaluation endpoint changed"
+        );
+    }
     let now = identity::now();
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("UPDATE agents SET refreshed=0")
