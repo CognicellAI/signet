@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
       - name: Build signet-core and sdk_fixture
         run: cargo build --locked --bin signet-core --example sdk_fixture
       - name: Verify wire fixtures
