@@ -41,4 +41,4 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
 
 ## Roadmap (Proposed & Experimental)
 
-- [Scalable connector packs](docs/experimental/scalable-connector-packs.md) describe an experimental connector authoring workflow.
+- [Scalable connector packs](docs/proposals/scalable-connector-packs.md) propose authenticated batch import, signed provider packs, and bounded list output projection.
