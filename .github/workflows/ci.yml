@@ -13,8 +13,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    uses: ./.github/workflows/change-scope.yml
+
+  # Keep required jobs visible to branch protection on docs-only changes.
   rust:
     name: Rust fmt, clippy & test
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +34,8 @@ jobs:
 
   python-and-wire:
     name: Wire fixtures, Python SDK & Adapters
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -89,6 +97,8 @@ jobs:
 
   docker-check:
     name: Docker build check
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

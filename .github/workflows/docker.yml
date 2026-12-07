@@ -11,8 +11,15 @@ permissions:
   packages: write
 
 jobs:
+  changes:
+    uses: ./.github/workflows/change-scope.yml
+    permissions:
+      contents: read
+
   publish:
     name: Build and push GHCR image
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
