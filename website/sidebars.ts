@@ -9,6 +9,7 @@ export default {
       label: 'Wallet owners',
       items: [
         'wallet-owners/first-grant',
+        'wallet-owners/owner-companion',
         'wallet-owners/accounts-and-access',
         'wallet-owners/policies',
         'wallet-owners/run-a-wallet',
