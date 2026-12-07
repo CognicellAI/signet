@@ -14,7 +14,7 @@ The manual's app-developer and wallet-owner guides are accurate but terminate in
 
 Until both are answered, `docs/stakeholders.md`'s success test—*"an outside developer runs it with their own account"*—cannot be evaluated.
 
-## 2. Decision: TwoRunnable Field Guide Tracks Shipped Under `docs/manual/field-guides/`
+## 2. Decision: Two Runnable Field Guide Tracks Shipped Under `docs/manual/field-guides/`
 
 All guides are **runnable, versioned Markdown + scripts** (not marketing pages), each with a teardown, and each wired into the manual sidebar alongside `source-walkthroughs.md`.
 
@@ -31,15 +31,21 @@ Deliverables:
 3. **Verification checklist:** `signet-core inspect-discovery-peer --wallet <did> --endpoint <url>/a2a` from a *second machine*, then one real signed `GetExtendedAgentCard`.
 4. **A companion script (`scripts/expose-check.py`)** that runs the checklist and prints pass/fail per requirement (reachable, history valid, card signature valid, endpoint matches DID document).
 
+> **`--allowed-host` gotcha:** do **not** include the port for standard HTTPS. Browsers and HTTP clients send `Host: <host>` without `:443`, so `--allowed-host <tunnel-host>:443` rejects every request with `403 disallowed Host header`. Use `--allowed-host <tunnel-host>,127.0.0.1:8090` (a port suffix is only correct for non-default ports such as `127.0.0.1:8090`).
+
 ### Track B — Real-provider walkthroughs (GitHub, Linear, Stripe Test Mode)
 
-Three end-to-end guides, each following the same skeleton so skills transfer: **provision provider credential → install pack → connect account → pair agent → list operation → approve → invoke → revoke → verify 403.**
+Three end-to-end guides, each following the same skeleton so skills transfer: **provision provider credential → install pack → connect account → pair agent → list (or explicitly invoke) operation → approve → invoke → revoke → verify 403.**
 
 | Guide | Provider & pack | Distinct capability proven | Policy shown |
 |---|---|---|---|
 | `field-guides/github-issues.md` | Existing `connectors/github/github.issue.read.v1.json` + `comment.v1` (bearer PAT) | Real REST read + write with `target_matchers` pinning `owner/repo/issue`; comment write requires owner approval | Rego: *"comments require step-up outside 09:00–17:00 UTC"* |
 | `field-guides/linear-issues.md` | Existing `connectors/linear/` pack + `connectors/linear/pack.json` (OAuth 2.1 PKCE via `POST /api/v1/oauth/start`) | Real OAuth-backed **outbound MCP Streamable HTTP** with session negotiation; create → use returned `id` → approved read | Rego: *"`agent_labels.role == 'reader'` may only read"* |
 | `field-guides/stripe-refunds.md` | Existing `connectors/stripe/stripe.refund.create.v1.json` (Stripe Test Mode `sk_test_…`) | Irreversible money movement with preflight GET + idempotency key + cumulative `budget_max`; prompt-injection attempt blocked | Rego: *"deny refunds over `max_budget_amount`; step up above 2500 cents"* |
+
+> **Discovery eligibility note (Stripe):** because `stripe.refund.create.v1` declares a literal `reason` enum in its `input_schema`, `discovery::safe_schema` marks it **not** `discovery_safe`—`GET /api/v1/agents/{did}/operation-listings` rejects it and `GetExtendedAgentCard` never advertises it. The Stripe guide therefore invokes the operation **explicitly** (`op: "stripe.refund.create.v1"` with a `grant_id`) rather than through discovery, and teaches that distinction as part of the walkthrough.
+
+> **Pack installation note (GitHub & Stripe):** `connectors/github/` and `connectors/stripe/` do not yet ship a `pack.json`; those guides install the checked-in manifests individually (`signet-core --dir "$wallet" manifest add <file>`), while the Linear guide installs via `pack add connectors/linear --allow-unsigned`. Building a signed local pack with `signet-import publish` is shown once in `source-walkthroughs.md`.
 
 Each guide includes:
 - Exact commands from a fresh wallet (`init` → `pack add` → `account add`/`oauth/start` → `serve`).
