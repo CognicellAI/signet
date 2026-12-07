@@ -160,12 +160,19 @@ async fn signed_bridge_approval_budget_preflight_digest_and_transfer() -> Result
     std::fs::write(&file, &bytes)?;
     let db =
         SqlitePolicyStore::open(&wd.join("policy.sqlite"), w.did.clone(), w.scid()?, None).await?;
-    for (table, filter, key) in [
-        ("grants", "id", grant.id.as_str()),
-        ("manifests", "operation", COMMENT),
+    for (table, sql, key) in [
+        (
+            "grants",
+            "UPDATE grants SET manifest_sha256=? WHERE id=?",
+            grant.id.as_str(),
+        ),
+        (
+            "manifests",
+            "UPDATE manifests SET manifest_sha256=? WHERE operation=?",
+            COMMENT,
+        ),
     ] {
-        let sql = format!("UPDATE {table} SET manifest_sha256=? WHERE {filter}=?");
-        sqlx::query(&sql)
+        sqlx::query(sql)
             .bind("unreviewed")
             .bind(key)
             .execute(&db.pool)
@@ -181,7 +188,7 @@ async fn signed_bridge_approval_budget_preflight_digest_and_transfer() -> Result
         .await?;
         assert_ne!(r["result"]["task"]["status"]["state"], STATE_COMPLETED);
         assert_eq!(count.load(Ordering::SeqCst), 2);
-        sqlx::query(&sql)
+        sqlx::query(sql)
             .bind(&digest)
             .bind(key)
             .execute(&db.pool)
