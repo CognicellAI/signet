@@ -3559,6 +3559,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sfv"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ad2f82c45c83ee1bf0628f2d677a4fd6b08d755c25fad27a9f5600fb2e470b2"
+dependencies = [
+ "base64 0.23.1",
+ "indexmap 2.14.2",
+ "ref-cast",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3643,6 +3654,7 @@ dependencies = [
  "serde_json",
  "serde_json_canonicalizer",
  "serde_yaml_ng",
+ "sfv",
  "sha2 0.10.9",
  "sqlx",
  "subtle",

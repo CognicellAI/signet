@@ -24,5 +24,19 @@
     "issuer": "did:webvh:QmcJDD2aMwzUgt8KtxeNenr1riVHh4jbCLwVxwaehH14h1:agent.example",
     "name": "rfc9421-p256",
     "raw_body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"GetTask\",\"params\":{\"id\":\"tsk_fixture\"}}"
+  },
+  {
+    "audience": "did:webvh:QmAliceFixtureWalletSCID1234567890:wallet.example",
+    "headers": {
+      "a2a-target-did": "did:webvh:QmAliceFixtureWalletSCID1234567890:wallet.example",
+      "content-digest": "sha-256=:mQulp4rYA6GQr0KAi2LSzhvrrzjYod6QjfhG9Hiw3Ok=:",
+      "signature": "client=:AUNYHrsfbyg4ILE6QYHfWkcncsXav8x9PBce/Pw6NfcAYjqkvV3iC36IgRvUOaDxQbDFvSQlUkq9s4O3svtoDQ==:",
+      "signature-input": "client=(  \"@method\"   \"content-digest\"  \"a2a-target-did\" );created=01796625554;  expires=1796625674;keyid=\"did:webvh:QmbT54e33WPVmWpgsxZxQt3k4YFQWEXfG226h7qiQprt7Q:canonical.example#authentication\";flag=?1;comment=\"space, then; punctuation\";alg=\"ed25519\";nonce=\"canonical-nonce-for-test\";tag=\"request-integrity\""
+    },
+    "history": "{\"versionId\":\"1-QmYQVw5XDoUXxs5XEvYVuPqictB3jirU1k7Xwv6VS4DSog\",\"versionTime\":\"2026-12-07T07:38:29Z\",\"parameters\":{\"method\":\"did:webvh:1.0\",\"scid\":\"QmbT54e33WPVmWpgsxZxQt3k4YFQWEXfG226h7qiQprt7Q\",\"updateKeys\":[\"z6MkszyebSLFitQ9vD6wMzQ1oAe3yibsNbQvEJJ8rm1GZcYd\"],\"portable\":true,\"nextKeyHashes\":[\"QmaqWDDPvtJwdWpmitCjGCyd7FedSELFjpeh7xcPaBfVhS\"]},\"state\":{\"@context\":[\"https://www.w3.org/ns/did/v1\",\"https://w3id.org/security/multikey/v1\"],\"assertionMethod\":[\"did:webvh:QmbT54e33WPVmWpgsxZxQt3k4YFQWEXfG226h7qiQprt7Q:canonical.example#authentication\"],\"authentication\":[\"did:webvh:QmbT54e33WPVmWpgsxZxQt3k4YFQWEXfG226h7qiQprt7Q:canonical.example#authentication\"],\"id\":\"did:webvh:QmbT54e33WPVmWpgsxZxQt3k4YFQWEXfG226h7qiQprt7Q:canonical.example\",\"verificationMethod\":[{\"controller\":\"did:webvh:QmbT54e33WPVmWpgsxZxQt3k4YFQWEXfG226h7qiQprt7Q:canonical.example\",\"id\":\"did:webvh:QmbT54e33WPVmWpgsxZxQt3k4YFQWEXfG226h7qiQprt7Q:canonical.example#authentication\",\"publicKeyMultibase\":\"z6MkrnU7q2QKChEoAE6GenWbPhYdRo2W6hi21L6zZpZMgmd3\",\"type\":\"Multikey\"}]},\"proof\":[{\"type\":\"DataIntegrityProof\",\"cryptosuite\":\"eddsa-jcs-2022\",\"created\":\"2026-12-07T07:38:29Z\",\"verificationMethod\":\"did:key:z6MkszyebSLFitQ9vD6wMzQ1oAe3yibsNbQvEJJ8rm1GZcYd#z6MkszyebSLFitQ9vD6wMzQ1oAe3yibsNbQvEJJ8rm1GZcYd\",\"proofPurpose\":\"assertionMethod\",\"proofValue\":\"zVsqSme1Sc3AjXQmZ4DhwFe2UHkNEn38yyUNxoJF2dWijj2RZmw2aXh5L3tE9D5y1jm7C6dPWQQv2kpWmfV7xqFg\"}]}\n",
+    "issuer": "did:webvh:QmbT54e33WPVmWpgsxZxQt3k4YFQWEXfG226h7qiQprt7Q:canonical.example",
+    "name": "rfc9421-python-canonical-inner-list",
+    "raw_body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"GetTask\",\"params\":{\"id\":\"tsk_fixture\"}}",
+    "signature_base": "\"@method\": POST\n\"content-digest\": sha-256=:mQulp4rYA6GQr0KAi2LSzhvrrzjYod6QjfhG9Hiw3Ok=:\n\"a2a-target-did\": did:webvh:QmAliceFixtureWalletSCID1234567890:wallet.example\n\"@signature-params\": (\"@method\" \"content-digest\" \"a2a-target-did\");created=1796625554;expires=1796625674;keyid=\"did:webvh:QmbT54e33WPVmWpgsxZxQt3k4YFQWEXfG226h7qiQprt7Q:canonical.example#authentication\";flag;comment=\"space, then; punctuation\";alg=\"ed25519\";nonce=\"canonical-nonce-for-test\";tag=\"request-integrity\""
   }
 ]

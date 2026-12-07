@@ -97,7 +97,7 @@ When a call triggers `TASK_STATE_AUTH_REQUIRED` (either JIT grant or `$42.00 > $
 ```sh
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
-python3 scripts/verify-wire.py
+uv run --script scripts/verify-wire.py
 python3 examples/finbrief/run.py --binary target/release/signet-core --mock-agent
 ```
 
