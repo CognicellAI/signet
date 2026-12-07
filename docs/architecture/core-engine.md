@@ -1,6 +1,6 @@
 # Signet core engine
 
-**Implementation reference.** This page is for wallet implementers and connector authors. The wallet runs as one Rust process. Its public agent interface is signed A2A. Its local owner interface manages accounts, pairing, grants, and approvals. [System context](c4-context.md) · [Container view](c4-containers.md) · [Runtime flow](c4-dynamic-credential-use.md)
+**Implementation reference.** This page is for wallet implementers and connector authors. The wallet runs as one Rust process. Its public agent interface is signed A2A. Its local owner interface manages packs, accounts, pairing, grants, and approvals. [System context](c4-context.md) · [Container view](c4-containers.md) · [Runtime flow](c4-dynamic-credential-use.md)
 
 ## Inside the wallet
 
@@ -15,7 +15,7 @@
 
 ## Installing and executing a connector
 
-The optional authoring CLI inventories OpenAPI documents or MCP catalogs and publishes reviewed operations as a pack. An author reviews its inputs, grant bounds, output projection, and provider origin. The owner installs a pack with the CLI or the loopback owner API and separately authorizes an agent. Live installs publish an additive registry snapshot after the SQLite transaction commits. Each invocation retains its snapshot through dispatch. The wallet checks the digest of the installed definition during evaluation and again at dispatch. A changed contract requires a new version. [Connector guide](../../connectors/README.md) · [ADR-0009](../decisions/0009-declarative-capability-manifests.md)
+The optional `signet-import` CLI inventories OpenAPI documents or MCP catalogs and publishes reviewed operations as a pack. An author reviews its inputs, grant bounds, output projection, and provider origin. The owner installs a pack with the CLI or the loopback owner API and separately authorizes an agent. Live installs publish an additive registry snapshot after the SQLite transaction commits. Each invocation retains its snapshot through dispatch. The wallet checks the digest of the installed definition during evaluation and again at dispatch. A changed contract requires a new version. [Pack lifecycle](c4-dynamic-connector-pack.md) · [Atomic installation decision](../decisions/0014-connector-pack-installation.md) · [Connector guide](../../connectors/README.md) · [ADR-0009](../decisions/0009-declarative-capability-manifests.md)
 
 The provider connection and the agent connection serve different purposes. In the verified Linear flow, the hosted agent signed a direct A2A request. The wallet opened an authenticated MCP session with Linear, validated the declared result fields, and returned the issue ID. Owner approval applied to the subsequent read. [Execution evidence](../operations/acceptance.md#declarative-connectors-on-main)
 
@@ -25,4 +25,4 @@ Paired callers discover eligible operations and schemas at runtime through signe
 
 ## Proposed & experimental extensions
 
-[Connector packs](../proposals/scalable-connector-packs.md) · [Local MCP bridge](../experimental/local-mcp-bridge.md)
+[Local MCP bridge](../experimental/local-mcp-bridge.md)
