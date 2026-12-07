@@ -1,28 +1,107 @@
 ---
 title: Review a provider’s operations
 ---
-An OpenAPI document or MCP tool catalog tells you what a provider exposes. The pack records which of those operations you can support, what a wallet owner can constrain and what data an agent can receive.
+An OpenAPI document or MCP tool catalog tells you what a provider exposes. A reviewed Signet manifest turns one operation into a strict, closed contract specifying what inputs are allowed, what bounds an owner can constrain, and which fields an agent can receive.
 
-## Capture the source
+## 1. Capture a complete inventory
 
-Use `inventory openapi` with a local spec or HTTPS document URL. For an MCP server, identify the credential’s account and scope with a stable label. With the importer available on the command path, the provider URL in `provider_mcp_url` and the catalog credential in `PROVIDER_ACCESS_TOKEN`, run the following command.
+Use `inventory openapi` with a local file or static HTTPS URL, or `inventory mcp` with an authenticated MCP server (`--auth-context` names the account/scope so future diffs compare equivalent scans):
 
 ```sh
+signet-import inventory openapi ./openapi.json --out inventory.json
+
 signet-import inventory mcp "$provider_mcp_url" \
-  --auth-context team-a-read --bearer-env PROVIDER_ACCESS_TOKEN --out inventory.json
+  --auth-context team-a-read \
+  --bearer-env PROVIDER_ACCESS_TOKEN \
+  --out inventory.json
 ```
 
-The importer follows catalog pages visible to that credential. Check that the inventory is complete. An interrupted scan can leave missing operations. Keep credentials out of Git.
+If an MCP pagination cursor fails mid-scan, `signet-import` writes `"complete": false` and exits non-zero so partial scans are never mistaken for removed tools. Keep tokens in environment variables, never in Git or inventory files.
 
-## Decide what to ship
+## 2. Author the reviewed manifest
 
-| Review question | What belongs in the manifest |
+Inspect each generated draft in `inventory.json` and replace every `"TODO"` field. Here is a complete, minimal HTTP GET manifest (`connectors/github/github.issue.read.v1.json`):
+
+```json
+{
+  "version": 1,
+  "operation": "github.issue.read.v1",
+  "provider": "github",
+  "transport": "http",
+  "auth_scheme": "bearer",
+  "origin": "https://api.github.com",
+  "method": "GET",
+  "path_template": "/repos/{owner}/{repo}/issues/{issue}",
+  "redirects": false,
+  "supports_idempotency_key": false,
+  "idempotency_header": null,
+  "budget_field": null,
+  "param_bindings": {
+    "owner": { "in": "path" },
+    "repo": { "in": "path" },
+    "issue": { "in": "path" }
+  },
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["owner", "repo", "issue"],
+    "properties": {
+      "owner": { "type": "string", "minLength": 1, "maxLength": 100, "asciiClass": "slug" },
+      "repo": { "type": "string", "minLength": 1, "maxLength": 100, "asciiClass": "slug" },
+      "issue": { "type": "integer", "minimum": 1, "maximum": 100000000 }
+    }
+  },
+  "grant_target_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["owner", "repo", "issue"],
+    "properties": {
+      "owner": { "type": "string", "minLength": 1, "maxLength": 100 },
+      "repo": { "type": "string", "minLength": 1, "maxLength": 100 },
+      "issue": { "type": "integer", "minimum": 1, "maximum": 100000000 }
+    }
+  },
+  "target_matchers": [
+    { "arg": "owner", "target": "owner", "op": "exact" },
+    { "arg": "repo", "target": "repo", "op": "exact" },
+    { "arg": "issue", "target": "issue", "op": "exact" }
+  ],
+  "step_up_rules": [],
+  "target_ref_template": "github:issue:{owner}/{repo}#{issue}",
+  "output_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["state"],
+    "properties": {
+      "state": { "type": "string", "enum": ["open", "closed"] }
+    }
+  },
+  "output_projection": {
+    "state": "/state"
+  },
+  "success_status": 200
+}
+```
+
+### Checklist for every operation you ship
+
+| Review question | Manifest rule |
 | --- | --- |
-| What will actually happen? | The exact provider origin and method/path or MCP tool. Describe effects in terms an owner can approve. |
-| What can the owner limit? | Typed inputs and enforceable target fields, such as repository and issue. Identify mutations and any required approval. |
-| What will the agent receive? | Explicit output fields, their types and bounds. For a list, define a maximum item count and fields allowed on each item. |
-| Can the operation be advertised safely? | A bounded input schema suitable for discovery. Keep free-form provider output and credentials out of descriptions. |
+| **Inputs & types** | Keep `"additionalProperties": false` on all objects and use `"type": "integer"` for integer IDs/amounts (supporting A2A v1.x ProtoJSON normalization). Keep path arguments constrained with `"asciiClass": "slug"`. |
+| **Target constraints** | Put every security-relevant resource scope in `grant_target_schema` + `target_matchers` (`exact`, `prefix`, `lte`, `in_grant_array`), and leave contextual rules (time windows, incident freezes) to wallet Rego/AuthZEN policies rather than packs. |
+| **Output projection & PII** | Project only needed fields (`"/field"` JSON pointers). For list/search endpoints, use bounded array projection (`{"pointer": "/results", "max_items": 20, "items": {"id": "/id", "title": "/title"}}`) paired with `maxItems: 20` and a closed `items` object in `output_schema`. |
+| **Discovery eligibility (`discovery_safe`)** | `GetExtendedAgentCard` rejects `input_schema`s containing literal `enum`s (to avoid leaking private enum constants) and requires descriptions `<= 256` chars with no control characters. Operations with `input_schema` enums remain usable by explicit invocation (`discovery_safe: false`). |
+| **MCP tools** | Set `"transport": "mcp_http"`, `"initialize_session": true` when session negotiation is required, `"parse_text_json": true` only if the tool returns JSON inside a single text block, and `"discard_unlisted_upstream_fields": true` only when you intentionally allow extra upstream fields before strict `upstream_output_schema` validation. |
 
-Keep provider field names for values passed through. If the provider returns the issue key in `id`, test `id`. A missing required field must surface as a mismatch. For MCP tools without a published output schema, batch review and publication leave the tool unsupported. Record why an operation is excluded so the next maintainer can revisit it.
+## 3. Record your review decision
 
-Test a matching request and a denied target. Exercise wrong types, missing required fields and a provider response with an extra private field. Confirm the approved output excludes it. For a mutation, cover the case where the provider accepted the request but the reply cannot be verified.
+Bind the reviewed manifest file back to the source operation in your inventory (or `--exclude` operations you choose not to ship):
+
+```sh
+signet-import review inventory.json \
+  --source-id issues/get \
+  --manifest connectors/github/github.issue.read.v1.json \
+  --out reviewed.json
+```
+
+`review` verifies that `transport`, `method`, `origin`, `tool`, and `path_template` route shape match the imported contract before recording the manifest's `manifest_sha256` and `discovery_safe` flag. See [Manifest and pack reference](../reference/manifest-and-pack.md) for the complete schema.

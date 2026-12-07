@@ -2,16 +2,48 @@ import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 
 export default {
   manual: [
-    'index', 'start',
-    {type: 'category', label: 'Wallet owners', items: [
-      'wallet-owners/first-grant', 'wallet-owners/accounts-and-access', 'wallet-owners/run-a-wallet',
-    ]},
-    {type: 'category', label: 'App developers', items: [
-      'app-developers/first-call', 'app-developers/discovery', 'app-developers/continuation',
-    ]},
-    {type: 'category', label: 'Pack maintainers', items: [
-      'pack-maintainers/first-pack', 'pack-maintainers/review', 'pack-maintainers/releases',
-    ]},
-    'reference/index', 'troubleshooting', 'source-walkthroughs',
+    'index',
+    'start',
+    {
+      type: 'category',
+      label: 'Wallet owners',
+      items: [
+        'wallet-owners/first-grant',
+        'wallet-owners/accounts-and-access',
+        'wallet-owners/policies',
+        'wallet-owners/run-a-wallet',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'App developers',
+      items: [
+        'app-developers/first-call',
+        'app-developers/discovery',
+        'app-developers/continuation',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Pack maintainers',
+      items: [
+        'pack-maintainers/first-pack',
+        'pack-maintainers/review',
+        'pack-maintainers/releases',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Reference',
+      link: {type: 'doc', id: 'reference/index'},
+      items: [
+        'reference/cli',
+        'reference/owner-api',
+        'reference/a2a-wire',
+        'reference/manifest-and-pack',
+      ],
+    },
+    'troubleshooting',
+    'source-walkthroughs',
   ],
 } satisfies SidebarsConfig;
