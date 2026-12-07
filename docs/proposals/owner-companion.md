@@ -16,24 +16,31 @@ This is now the **single largest ecosystem gap** in `docs/stakeholders.md`: a fi
 
 ## 2. Decision: Three Owner-Facing Artifacts, One Trust Boundary
 
-Ship a **`signet-owner` Python package** (typed Owner Control API client + SSE consumer) with two thin reference frontends built on it. All three are **consumers of `:8091` only**—zero new wallet authority, zero engine changes required (every endpoint already exists, including live `POST /api/v1/packs`).
+Ship a **`signet-owner` Python package** (typed Owner Control API client + SSE consumer) with two thin reference frontends built on it. All three are **consumers of `:8091` only**—zero new wallet authority and zero changes to `:8091`'s CSRF/Host guard semantics (every endpoint already exists, including live `POST /api/v1/packs`).
 
 | Artifact | Audience | Form |
 |---|---|---|
-| **`signet-owner`** (PyPI) | Developers building custom owner clients, approval bots, and mobile companions | Typed async client: `OwnerClient` (bearer + Host/CSRF-safe), `connect()`, `install_pack()`, `put_listings()`, `approve()`, `revoke()`, plus `async for event in client.events()` (SSE with reconnect + `Last-Event-ID`). |
-| **Signet Owner Web UI** (reference app, served from the wallet host) | Wallet owners and operators | Single-binary-served static SPA (`signet-core serve --owner-ui ./dist`, or `python -m signet_owner.web --token ...`): Connect confirm, account OAuth, pack install, discovery listings, Rego/AuthZEN settings, grant/task approval inbox. |
+| **`signet-owner`** (PyPI) | Developers building custom owner clients, approval bots, and mobile companions | Typed async client: `OwnerClient` (server-side bearer + `Host` handling), `connect()`, `install_pack()`, `put_listings()`, `approve()`, `revoke()`, plus `async for event in client.events()` (SSE with reconnect + reconcile via `GET /tasks` / `GET /events/recent`). |
+| **Signet Owner Web UI** (reference app, loopback Backend-for-Frontend) | Wallet owners and operators | `python -m signet_owner.web` serves the UI on its own loopback port and proxies `/api/v1/*` server-side to `127.0.0.1:8091` (the browser never sees `owner.token` and never sends `Origin` to `:8091`): Connect confirm, account OAuth, pack install, discovery listings, Rego/AuthZEN settings, grant/task approval inbox. |
 | **`signet-approve` CLI / TUI** | Terminal-first operators and headless servers | One-command binary: `signet-approve watch` streams `/api/v1/events` and renders approve/narrow/deny prompts inline; `signet-approve grant list/revoke`, `pack add`, `policy put`. |
 
+### Why a Backend-for-Frontend (BFF) instead of a browser SPA
+`:8091`'s CSRF posture (`src/owner.rs` `browser_headers_safe`) **rejects every request carrying an `Origin` header** and any `Sec-Fetch-Site` other than `none`—and browsers always attach `Origin` to same-origin `fetch` mutations. That is intentional: it makes `:8091` unreachable from any browser page. Therefore the Owner Web UI must be a **loopback BFF** (the same architecture proven by `examples/finbrief/web.py`):
+- The browser talks only to the BFF's own loopback port, authenticated by a short-lived session cookie + CSRF token issued by the BFF.
+- The BFF holds `owner.token` server-side (read from the wallet directory or entered once per BFF process) and performs all `:8091` calls via `OwnerClient`—so `owner.token` never reaches any browser.
+- `:8091` sees only server-side requests with no `Origin` header, exactly as today. **Zero changes to `signet-core`.**
+
 ### Scope guardrails (what this proposal deliberately does *not* do)
-- **No new trust surface:** the UI/CLI binds to loopback like `:8091` itself; remote access remains the operator's reverse-proxy decision (out of scope, documented only).
+- **No new trust surface:** the UI/CLI bind to loopback like `:8091` itself; remote access remains the operator's reverse-proxy decision (out of scope, documented only).
 - **No wallet-key custody in the UI:** the companion never sees `wallet.age` or passphrases; it holds only the ephemeral `owner.token`.
+- **No engine changes:** no `--owner-ui` flag on `signet-core` (the headless, no-HTML guarantee in `src/owner.rs` is preserved); the BFF ships in the `signet-owner` package.
 - **No FinBrief changes:** `examples/finbrief/` remains as-is; the companion is a separate, reusable app.
 
 ## 3. Owner Web UI: Screens & Flows
 
 Each screen maps 1:1 to existing `:8091` endpoints (see `docs/manual/reference/owner-api.md`):
 
-1. **Wallet dashboard** — `GET /wallet`, `GET /api/v1/events` (live SSE feed of task/policy/connect events), `GET /api/v1/events/recent` timeline.
+1. **Wallet dashboard** — `GET /wallet`, live event feed via `GET /api/v1/events` (SSE `WalletEvent` stream: `auth_required`, `task_updated`, …) with **reconcile-on-reconnect** against `GET /api/v1/tasks` and `GET /api/v1/events/recent` (the SSE stream carries no event IDs, so missed-connection recovery is poll-based), plus a bounded `GET /api/v1/events/recent` timeline.
 2. **Connect an agent** — paste/scan the app's Connect payload → `POST /connect/inspect` (show verified `app_origin`, `agent_did`, `account_label`, pre-rotation & portable posture) → explicit Confirm (`POST /connect/confirm`) → hand back `connect_proof`.
 3. **Accounts & OAuth** — `GET /accounts`, `POST /oauth/start` (open `authorization_url`), `DELETE /accounts/{handle}` with linked-grant warning.
 4. **Connector packs** — `GET /packs`, drop-in bundle install (`POST /packs`, `expected_publisher` / `allow_unsigned`), per-pack receipt + operation list, `MAX_MANIFESTS`/`MAX_OPERATIONS` headroom.
@@ -41,13 +48,13 @@ Each screen maps 1:1 to existing `:8091` endpoints (see `docs/manual/reference/o
 6. **Grants** — `GET /grants` with usage/budget/expiry bars, one-click `POST /grants/{id}/revoke`.
 7. **Approvals inbox (primary screen)** — live `TASK_STATE_AUTH_REQUIRED` cards showing `op`, `target_ref`, requester DID/`app_origin`, requested `limit_calls`/`budget_max`/`expires_in`; **Approve / Narrow (edit limits inline) / Deny** via `POST /tasks/{id}/approve` / `deny`.
 8. **Policies** — `GET/POST/DELETE /api/v1/policies` with a Rego editor (syntax check feedback from install errors), `wallet_labels` / `agent_labels` editors, and AuthZEN `pdp_mode`/`pdp_url` configuration.
-9. **Backup & migration helpers** — guided `export`/`restore --handoff`/`migrate-service`/`migrate-domain` runbooks (shelling to the stopped-wallet CLI with explicit confirmations).
+9. **Backup & migration runbook** — copy-pasteable `signet-core export` / `restore --handoff` / `migrate-service` / `migrate-domain` command sequences (these require a stopped wallet and the wallet passphrase, so the UI guides the owner through them in a terminal rather than executing them itself).
 
 ### UX invariants (security-critical)
-- **Approval cards must render** the parsed `target_ref`/`summarize_args` output, requester identity, and exact requested bounds—never raw JSON blobs.
+- **Approval cards must render** the parsed `target_ref`/`summarize_args` output, requester identity, and exact requested bounds—never raw JSON blobs. Join `GET /api/v1/tasks` with `GET /api/v1/agents` (by `iss`) to display `app_origin` / `account_label`, since task rows do not carry them.
 - **Destructive actions require typed confirmation** (revoke grant, disconnect agent, delete account/policy).
-- **Session handling:** the owner enters `owner.token` once per browser session (kept in `sessionStorage`, never persisted); every request re-attaches it; `Cache-Control: no-store` everywhere.
-- **No cross-origin writes:** the UI is served from the wallet host (same-origin to `:8091`) or explicitly configured with the wallet origin; CSRF posture matches `:8091`'s existing `Host`/`Sec-Fetch-Site` guards.
+- **Session handling:** the BFF issues the browser a short-lived session cookie + CSRF token; `owner.token` stays server-side; `Cache-Control: no-store` on every UI response.
+- **No browser-to-`:8091` traffic:** all `:8091` calls originate from the BFF process (no `Origin` header), preserving `:8091`'s existing CSRF guards unchanged.
 
 ## 4. `signet-approve` CLI/TUI Sketch
 
