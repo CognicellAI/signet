@@ -559,16 +559,20 @@ impl SqlitePolicyStore {
                 .execute(&mut *migration)
                 .await?;
         }
-        for (column, kind) in [("caller_kid", "TEXT"), ("effective_ttl_secs", "INTEGER")] {
+        for (column, statement) in [
+            ("caller_kid", "ALTER TABLE tasks ADD COLUMN caller_kid TEXT"),
+            (
+                "effective_ttl_secs",
+                "ALTER TABLE tasks ADD COLUMN effective_ttl_secs INTEGER",
+            ),
+        ] {
             let exists: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM pragma_table_info('tasks') WHERE name=?1")
                     .bind(column)
                     .fetch_one(&mut *migration)
                     .await?;
             if exists == 0 {
-                sqlx::query(&format!("ALTER TABLE tasks ADD COLUMN {column} {kind}"))
-                    .execute(&mut *migration)
-                    .await?;
+                sqlx::query(statement).execute(&mut *migration).await?;
             }
         }
         migration.commit().await?;
@@ -1652,26 +1656,17 @@ impl PolicyStore for SqlitePolicyStore {
     }
 
     async fn list_tasks(&self, filter: TaskFilter) -> Result<Vec<TaskRecord>> {
-        let mut sql = String::from("SELECT * FROM tasks WHERE wallet_scid=?1");
-        if filter.state.is_some() {
-            sql.push_str(" AND state=?2");
-        }
-        if filter.iss.is_some() {
-            sql.push_str(if filter.state.is_some() {
-                " AND iss=?3"
-            } else {
-                " AND iss=?2"
-            });
-        }
-        sql.push_str(" ORDER BY created_at DESC");
-        let mut q = sqlx::query(&sql).bind(&self.wallet_scid);
+        let mut query =
+            sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT * FROM tasks WHERE wallet_scid=");
+        query.push_bind(&self.wallet_scid);
         if let Some(st) = &filter.state {
-            q = q.bind(st);
+            query.push(" AND state=").push_bind(st);
         }
         if let Some(iss) = &filter.iss {
-            q = q.bind(iss);
+            query.push(" AND iss=").push_bind(iss);
         }
-        let rows = q.fetch_all(&self.pool).await?;
+        query.push(" ORDER BY created_at DESC");
+        let rows = query.build().fetch_all(&self.pool).await?;
         rows.iter().map(Self::row_to_task).collect()
     }
 
