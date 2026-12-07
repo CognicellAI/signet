@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust fmt, clippy & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-features --all-targets -- -D warnings
+      - run: cargo test --locked --all-features
+
+  python-and-wire:
+    name: Wire fixtures, Python SDK & Adapters
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v5
+      - name: Build signet-core and sdk_fixture
+        run: cargo build --locked --bin signet-core --example sdk_fixture
+      - name: Verify wire fixtures
+        run: uv run --script scripts/verify-wire.py
+      - name: Run Python unit tests (scripts & FinBrief)
+        run: python3 -m unittest tests/test_peer_acceptance.py examples/finbrief/tests/test_governed.py
+      - name: Test Python SDK and runtime adapters
+        env:
+          PYTHONPATH: ${{ github.workspace }}/sdk/python/examples
+          SIGNET_CORE: ${{ github.workspace }}/target/debug/signet-core
+        run: |
+          uv pip install --system pytest pytest-asyncio -e ./sdk/python -e './sdk/owner[web]' -e ./adapters/google_adk -e ./adapters/langchain
+          python3 -m pytest sdk/python/tests sdk/owner/tests adapters/google_adk/tests adapters/langchain/tests
+
+  audit:
+    name: Cargo security audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  secrets:
+    name: Secrets scan (betterleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install betterleaks v1.10.1 (pinned + checksum)
+        run: |
+          curl -fsSL -o /tmp/betterleaks.tar.gz \
+            https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/betterleaks_1.10.1_linux_x64.tar.gz
+          echo "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  /tmp/betterleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf /tmp/betterleaks.tar.gz -C "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Scan full git history
+        run: betterleaks git . --config .betterleaks.toml --redact --no-banner
+
+  docker-check:
+    name: Docker build check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: signet:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

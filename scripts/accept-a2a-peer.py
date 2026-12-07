@@ -1,4 +1,4 @@
-"""Verify an operator-prepared KennelAMS agent's signed S3 call over its public A2A interface."""
+"""Verify an operator-prepared A2A peer agent's signed S3 call over its public A2A interface."""
 
 import argparse
 import hashlib
@@ -130,7 +130,7 @@ def check(args):
         output = " ".join(response_texts(result)).casefold()
         if "x-amz-signature=" in output or "wallet declined the request" not in output:
             raise RuntimeError("agent did not return the expected wallet denial")
-        print("Agent reported a wallet denial and returned no signed URL. Check AGS and wallet receipts.")
+        print("Agent reported a wallet denial and returned no signed URL. Check gateway signer and wallet receipts.")
         return
     for text in response_texts(result):
         for candidate in re.findall(r'https?://[^\s"<>]+', text):

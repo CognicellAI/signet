@@ -5,7 +5,7 @@
 ```mermaid
 C4Container
   title Signet wallet containers
-  System_Ext(agent, "Agent runtime", "signet-client, ADK/Cognition adapters, or hosted DID client")
+  System_Ext(agent, "Agent runtime", "signet-client, ADK/LangChain adapters, or hosted DID client")
   System_Ext(ui, "Owner interface", "Installs packs, pairs agents and approves operations")
   System_Boundary(signet, "Owner-controlled wallet") {
     Container(core, "Signet core", "Rust process", "Evaluates Rego and enforces grants and approvals")

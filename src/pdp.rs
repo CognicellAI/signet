@@ -5,8 +5,7 @@ use crate::{
     http_auth::https_url,
     identity,
     providers::{
-        COMMENT, CapabilityAdapter, EgressClient, PRESIGN_GET, STRIPE_REFUND,
-        bounded_json,
+        COMMENT, CapabilityAdapter, EgressClient, PRESIGN_GET, STRIPE_REFUND, bounded_json,
     },
     telemetry::{
         Attr, AuditFields, ConnectionEventDraft, SpanRecord, TelemetrySink, TraceContext,

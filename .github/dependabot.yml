@@ -1,0 +1,30 @@
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "pip"
+    directory: "/sdk/python"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "pip"
+    directory: "/adapters/google_adk"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "pip"
+    directory: "/adapters/langchain"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "pip"
+    directory: "/sdk/owner"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "npm"
+    directory: "/website"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

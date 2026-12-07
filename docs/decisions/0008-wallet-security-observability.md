@@ -4,7 +4,7 @@
 
 ## Context
 
-Owners need to reconstruct which agent asked for an operation, which grant the wallet evaluated, what it allowed or denied, and which effect the wallet observed. Wallets can run with intermittent connectivity and move between hosts. [Observability proposal](../proposals/opentelemetry-observability.md) · [Standards research](../research/security-observability-standards.md)
+Owners need to reconstruct which agent asked for an operation, which grant the wallet evaluated, what it allowed or denied, and which effect the wallet observed. Wallets can run with intermittent connectivity and move between hosts. [Observability proposal](../proposals/opentelemetry-observability.md) · Standards research
 
 ## Decision
 

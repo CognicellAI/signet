@@ -8,7 +8,7 @@ Refines [ADR-0007](0007-a2a-wallet-agent-architecture.md) and pairs with [ADR-00
 
 In `ADR-0007`, authorization rules beyond exact/numeric grant matching are coupled to compiled adapter code (`CapabilityAdapter::evaluate_grant`). Owners and enterprise deployers need expressive policy overlays (business-hour windows, amount-based dynamic step-up, org-wide `forbid` guardrails, or central policy services) without turning `signet-core` into a heavy daemon or forfeiting deterministic owner authority.
 
-Full standards research and slicing design live in [Pluggable PEP/PDP Policy Engine Proposal](../proposals/pluggable-pep-pdp-policy-engine.md), [PEP/PDP Standards Review](../research/pep-pdp-policy-standards.md), and [Core Engine Architecture](../architecture/core-engine.md).
+Full standards research and slicing design live in [Pluggable PEP/PDP Policy Engine Proposal](../proposals/pluggable-pep-pdp-policy-engine.md), PEP/PDP Standards Review, and [Core Engine Architecture](../architecture/core-engine.md).
 
 ## Decision
 

@@ -48,9 +48,9 @@ agent = LlmAgent(name="assistant", model=model, tools=[toolset])
 - When `access_hint == "approval_required"`, `WalletOperation` automatically attaches a bounded `jit_grant` (`requested_limit: jit_limit`).
 - When Signet returns `TASK_STATE_AUTH_REQUIRED`, `LongRunningFunctionTool` pauses the ADK runner cleanly until you supply `FunctionResponse(response=result_for_tool(completed_outcome))`.
 
-### Cognition (`signet-peer-discovery`)
+### LangChain (`signet-peer-discovery`)
 
-`adapters/cognition/signet_peer` provides `WalletActions` (`AgentMiddleware`), caching the verified catalog up to `expires_at` (capped at 2 fetches per run), projecting `peer_*` tools via `request.override(tools=...)`, and routing calls through Cognition's generic `a2a_peer_send` tool.
+`adapters/langchain/signet_peer` provides `WalletActions` (`AgentMiddleware`), caching the verified catalog up to `expires_at` (capped at 2 fetches per run), projecting `peer_*` tools via `request.override(tools=...)`, and routing calls through a generic `a2a_peer_send` tool.
 
 ### Official A2A Python SDK (`a2a-sdk >= 1.0`)
 

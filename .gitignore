@@ -1,8 +1,9 @@
 /target/
 .DS_Store
-/signet-explainer/.hyperframes/
-/signet-explainer/.thumbnails/
-/signet-explainer/.waveform-cache/
 __pycache__/
 *.egg-info/
+*.pyc
+.pytest_cache/
 .venv/
+.uv-cache/
+/docs/research/

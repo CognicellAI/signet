@@ -1,6 +1,9 @@
 # Signet
 
-[Signet](https://cognicellai.github.io/signet/) · [Run the manual locally](website/README.md) · [Core Engine](docs/architecture/core-engine.md) · [v3 A2A Proposal](docs/v3-a2a-wallet-agent-proposal.md) · [A2A 1.0 Wire Contract](docs/contracts/a2a-v1.md) · [Executive Summary](docs/executive-summary.md) · [Stakeholders](docs/stakeholders.md) · [ADRs](docs/decisions/README.md) · [Delegated Use Contract](delegated-use.md)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-APACHE)
+[![Status: Pre-1.0 (0.2.0)](https://img.shields.io/badge/status-pre--1.0%20(0.2.0)-orange.svg)](CHANGELOG.md)
+
+[Signet](https://cognicellai.github.io/signet/) · [Run the manual locally](website/README.md) · [Core Engine](docs/architecture/core-engine.md) · [v3 A2A Proposal](docs/v3-a2a-wallet-agent-proposal.md) · [A2A 1.0 Wire Contract](docs/contracts/a2a-v1.md) · [Executive Summary](docs/executive-summary.md) · [Stakeholders](docs/stakeholders.md) · [ADRs](docs/decisions/README.md) · [Delegated Use Contract](delegated-use.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 **An owner-controlled A2A 1.0 Wallet Agent: a portable, hardware-ready `did:webvh` credential vault fused with a bounded API execution proxy.**
 
@@ -35,8 +38,25 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
 - **Layer 3 (`a2a.rs`, `owner.rs`):**
   - **Public Agent Surface (`:8090`):** `/.well-known/did.json`, `/.well-known/did.jsonl`, DID-signed `/.well-known/agent-card.json` (`minimal` or `full` skill visibility), and strict A2A 1.0 JSON-RPC `/a2a` (`GetExtendedAgentCard`, `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) with `Authorization: Bearer <request-proof+jwt>`.
   - **Headless Owner Control API (`127.0.0.1:8091`):** Loopback Bearer + `Host`/CSRF-guarded `/api/v1/*` (packs, accounts, OAuth 2.1 PKCE, pairing, `/agents/{did}/operation-listings`, grants, approvals), SSE `/api/v1/events`, recent connection story `/api/v1/events/recent`, OpenMetrics `/api/v1/metrics`, and browser-mediated Connect inspection & confirmation (`/api/v1/connect/inspect`, `/api/v1/connect/confirm`).
-- **Caller SDK & Runtime Adapters (`sdk/python/`, `adapters/`):** Standalone [`signet-client`](sdk/python/README.md) Python package (`CardVerifier` backed by `signet-core`, in-process `LocalKeySigner`, `HttpProofSigner`, and `A2aTransport` gateway seam) plus adapters for [Google ADK](adapters/google_adk/signet_adk/__init__.py) and [Cognition](adapters/cognition/signet_peer/__init__.py).
+- **Caller SDK & Runtime Adapters (`sdk/python/`, `adapters/`):** Standalone [`signet-client`](sdk/python/README.md) Python package (`CardVerifier` backed by `signet-core`, in-process `LocalKeySigner`, `HttpProofSigner`, and `A2aTransport` gateway seam) plus adapters for [Google ADK](adapters/google_adk/signet_adk/__init__.py) and [LangChain](adapters/langchain/signet_peer/__init__.py).
 
 [Wallet authorization policies](docs/operations/wallet-policy.md) run embedded Rego by default and can also consult a remote AuthZEN PDP over HTTPS. Owner-defined policies can tighten or deny execution under existing owner grants. [ADR-0010](docs/decisions/0010-pluggable-pep-pdp-boundary.md)
 
 [Connector packs](docs/operations/connector-packs.md) support authenticated batch import, publisher-signed installation on stopped or running wallets, and bounded list output projection.
+
+## Docker & Container Usage
+
+A minimal distroless-style runtime container (`debian:bookworm-slim`, non-root user `65532:65532`) is defined in [`Dockerfile`](Dockerfile) and published to GitHub Container Registry on `main` and release tags:
+
+```bash
+docker build -t signet-core .
+# Or pull published images once released:
+# docker pull ghcr.io/cognicellai/signet:latest
+docker run --rm signet-core --help
+```
+
+## Security & License
+
+- **Security:** See [`SECURITY.md`](SECURITY.md) for private vulnerability reporting and Signet's threat model.
+- **License:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option, by CognicellAI.
+- **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).

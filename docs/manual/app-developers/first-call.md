@@ -69,7 +69,7 @@ Hand `signed_connect` to the owner's Wallet UI (`POST /api/v1/connect/inspect` â
 | --- | --- | --- |
 | Standalone Python app | `LocalKeySigner` + `DirectA2aTransport` | Single-tenant or trusted host process signing RFC 9421 + RFC 9530 headers in memory (under 1 ms, zero external signer; `profile="bearer"` opts back into `request-proof+jwt`). |
 | Existing `signet-core` agent dir | `SignetCliSigner` + `DirectA2aTransport` | Reusing a passphrase-sealed `wallet.age` agent identity via CLI (`sign-request --rfc9421`). |
-| Remote signing API (e.g. AGS, KMS) | `HttpProofSigner` + `DirectA2aTransport(profile="bearer")` | Keys stay in an external HTTPS signing service; `HttpProofSigner` receives `(agent_did, wallet_did, content_sha256)`. |
+| Remote signing API (e.g. delegated signer, KMS) | `HttpProofSigner` + `DirectA2aTransport(profile="bearer")` | Keys stay in an external HTTPS signing service; `HttpProofSigner` receives `(agent_did, wallet_did, content_sha256)`. |
 | Outbound signing gateway | Custom `A2aTransport` | Your runtime sends workload-authenticated JSON-RPC to an egress gateway that hashes the final serialized body and attaches RFC 9421 `Signature`/`Content-Digest` headers (or the bearer proof) on the wire. |
 
 Keep `owner.token` and `:8091` strictly on the wallet owner's machineâ€”external apps only ever talk to `:8090` (`/.well-known/*` and `/a2a`).

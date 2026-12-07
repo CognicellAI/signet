@@ -1,6 +1,6 @@
 # Signet · Executive Summary
 
-**Executive overview & pitch · 4 December 2026 (v3 · A2A 1.0 Wallet Agent) · Provider-agnostic summary of what Signet is, why it exists, and where it is going.** [Visual overview diagram](executive-overview.html) · [v3 Proposal](v3-a2a-wallet-agent-proposal.md) · [README](../README.md) · [Use cases](use-cases.md) · [PRFAQ](prfaq-signet/prfaq-signet.md)
+**Executive overview & pitch · 4 December 2026 (v3 · A2A 1.0 Wallet Agent) · Provider-agnostic summary of what Signet is, why it exists, and where it is going.** [Visual overview diagram](executive-overview.html) · [v3 Proposal](v3-a2a-wallet-agent-proposal.md) · [README](../README.md) · [Use cases](use-cases.md)
 
 ---
 
@@ -28,14 +28,14 @@ Signet combines both—flipping custody and enforcement from the agent builder t
 - **Vendor-owned agent auth platforms** (Auth0 Token Vault, Arcade, Composio, Descope) place your credentials inside the *agent vendor’s* cloud.
 - **Enterprise identity federation** (Okta Cross App Access) stops at a single company’s corporate identity provider and cannot govern cross-organizational delegation.
 
-**What Signet does:** Signet puts the credential vault and policy deadbolt back in the **account owner’s** hands. Built as an open-source single-binary Rust Wallet Agent (best-effort minimal footprint, SQLite + `age` local custody, Apache-2.0, zero LLMs), Signet exposes a strict **A2A `v1.0.0` JSON-RPC** surface (`/.well-known/agent-card.json` + `/a2a`) authenticated by one generic, content-bound `did:webvh` proof (`Authorization: Bearer <request-proof+jwt>`).
+**What Signet does:** Signet puts the credential vault and policy deadbolt back in the **account owner’s** hands. Built as an open-source single-binary Rust Wallet Agent (best-effort minimal footprint, SQLite + `age` local custody, MIT OR Apache-2.0, zero LLMs), Signet exposes a strict **A2A `v1.0.0` JSON-RPC** surface (`/.well-known/agent-card.json` + `/a2a`) authenticated by generic, content-bound `did:webvh` proofs (`RFC 9421` + `RFC 9530` `Content-Digest` or `Authorization: Bearer <request-proof+jwt>`).
 
 Signet enforces exact target, per-call, cumulative spend (`budget_max`), quota, idempotency (`request_id`), and time limits—pausing at **`TASK_STATE_AUTH_REQUIRED`** (with live `SubscribeToTask` SSE) whenever owner approval is needed—and executes through one universal **`CapabilityAdapter`** seam:
 
 - **`WalletExecuted` adapters** (payments, SaaS, email, cloud, EHR): Signet constructs the single approved upstream HTTP request from scratch, injects the owner’s credential only at dispatch via an SSRF-hardened `EgressClient`, strips PII/headers, and returns only allowlisted output fields.
 - **`TargetEnforced` adapters** (object storage presigning, future verifiable presentations & payment mandates): Signet runs pure local cryptography to mint a short-lived, single-target artifact enforced directly by the downstream provider or verifier so bulk data bypasses the wallet, redacting expired links without silent re-minting.
 
-**Zero host lock-in:** External platforms interact solely via open standards (**A2A 1.0**, **`did:webvh`**, and generic **`request-integrity`** proofs)—requiring **zero changes to KennelAMS** and **zero Signet-specific code in AGS**.
+**Zero host lock-in:** External platforms interact solely via open standards (**A2A 1.0**, **`did:webvh`**, **RFC 9421**, and generic **`request-integrity`** proofs)—requiring **zero Signet-specific code in agent runtimes, outbound gateways, or delegated signers**.
 
 ---
 
@@ -84,7 +84,7 @@ Connector maintainers can package reviewed provider operations for reuse. The ow
 
 Long term, Signet aims to be **the universal, user-owned authorization layer between your real-world authority and any autonomous software or machine acting on your behalf**—the equivalent of **SSH keys + a hardware wallet + OAuth, rebuilt for untrusted autonomous actors**:
 
-1. **Near term (Open-Source Core & B2B Cross-Org Wedge):** The lightweight, self-hostable deadbolt for letting external partner, agency, or SaaS agents (such as FinBrief or KennelAMS-hosted agents) perform recurring file reads and bounded financial/SaaS operations over A2A 1.0 without surrendering standing secrets.
+1. **Near term (Open-Source Core & B2B Cross-Org Wedge):** The lightweight, self-hostable deadbolt for letting external partner, agency, or SaaS agents (such as FinBrief or hosted A2A platforms) perform recurring file reads and bounded financial/SaaS operations over A2A 1.0 without surrendering standing secrets.
 2. **Medium term (Open Standard & Regulated Sectors):** A host-neutral protocol for verifiable, auditable agent authority across finance, healthcare (HIPAA minimum-necessary), government/defense (air-gapped single-binary inter-agency sharing), and B2B AI vendors ("Reverse OAuth" so startups never custody customer tokens).
 3. **Long term (Hardware & Bring-Your-Own-Wallet):** A personal or organizational hardware Signet—on a phone’s Secure Enclave, a Raspberry Pi, or a dedicated hardware device—providing a single physical tap that governs every AI agent, payment rail, verifiable presentation, and edge machine asking to act in your name, with zero cloud vendor lock-in.
 

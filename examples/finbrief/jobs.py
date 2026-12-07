@@ -139,7 +139,7 @@ class Jobs:
         if job["status"] not in ("Requesting", "Awaiting approval", "Reading close"):
             return
         wallet = self.config["accounts"][account]
-        if job["task_id"] and "kennel" not in self.config:
+        if job["task_id"] and "peer_agent" not in self.config:
             task = wallet_call(self.config, account, "GetTask", {"id": job["task_id"]})
         else:
             data = {
@@ -158,7 +158,7 @@ class Jobs:
                     "requested_ttl_secs": TERM,
                     "step_up": False,
                 }
-            if "kennel" in self.config:
+            if "peer_agent" in self.config:
                 task = governed_wallet_task(self, account, job, data)
             else:
                 result = wallet_call(

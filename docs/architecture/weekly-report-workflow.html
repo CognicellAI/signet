@@ -94,7 +94,7 @@
         <div class="diagram-container">
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 336" role="img" aria-labelledby="weekly-report-run-title weekly-report-run-desc">
             <title id="weekly-report-run-title">Bob’s app starts a review each Monday</title>
-            <desc id="weekly-report-run-desc">Bob’s app starts the job, AGS signs for his agent, KennelAMS or the app sends the signed A2A 1.0 request, Signet checks Alice’s grant and issues a short-lived link, and the agent reads the report directly from storage and returns a summary.</desc>
+            <desc id="weekly-report-run-desc">Bob’s app starts the job, a delegated signer signs for his agent, the gateway or app sends the signed A2A 1.0 request, Signet checks Alice’s grant and issues a short-lived link, and the agent reads the report directly from storage and returns a summary.</desc>
             <path d="M14 36 V89 M14 120 V185 M14 216 V265" fill="none" stroke="#bfc0c0"/>
             <g fill="#f5f5f5" stroke="#4f5d75">
               <circle cx="14" cy="22" r="12"/><circle cx="14" cy="104" r="12"/>
@@ -102,10 +102,10 @@
             </g>
             <g class="number"><text x="14" y="26">3</text><text x="14" y="108">4</text><text x="14" y="204">5</text><text x="14" y="284">6</text></g>
             <text x="38" y="27" class="step">Bob’s app starts the review</text>
-            <text x="38" y="50" class="body">It asks Bob’s agent, hosted in KennelAMS,</text>
+            <text x="38" y="50" class="body">It asks Bob’s hosted A2A agent</text>
             <text x="38" y="70" class="body">to review Alice’s latest report.</text>
             <text x="38" y="109" class="step">The agent asks Signet for a link</text>
-            <text x="38" y="132" class="body">AGS signs to prove which agent is calling.</text>
+            <text x="38" y="132" class="body">A signer proves which agent is calling.</text>
             <text x="38" y="152" class="body">A signed A2A 1.0 request (Bearer JWS)</text>
             <text x="38" y="172" class="body">is sent to Alice’s wallet at /a2a.</text>
             <text x="38" y="205" class="step">Signet checks Alice’s permission</text>

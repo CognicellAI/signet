@@ -1,4 +1,4 @@
-"""Contract test against the real AGS HTTP signer and a fresh live Signet wallet."""
+"""Contract test against a delegated HTTP signer and a fresh live Signet wallet."""
 import argparse
 import base64
 import hashlib
@@ -29,7 +29,7 @@ def main():
     args = parser.parse_args()
     args.overview_port, args.port, args.wallet_port, args.week_seconds = port(), port(), port(), 604800
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix="finbrief-ags-test-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="finbrief-signer-test-") as tmp:
         root = Path(tmp)
         demo = Demo(args, root)
         try:
@@ -42,10 +42,10 @@ def main():
             raw = encode({"wallet_did": wallet, "app_origin": demo.app, "account_label": "alice@acme.com",
                           "account_id_hash": hashlib.sha256(b"acct-alice").hexdigest(), "challenge": nonce(),
                           "callback_url": demo.app + "/connect/callback"})
-            # sign() calls the configured AGS management HTTP endpoint with a workload credential.
+            # sign() calls the configured delegated HTTP signing endpoint with a workload credential.
             proof = sign(app, wallet, raw)
             header, claims = [json.loads(base64.urlsafe_b64decode(part + "===")) for part in proof.split(".")[:2]]
-            assert header["typ"] == "ags-request-proof+jwt" and claims["purpose"] == "peer-onboarding"
+            assert header["typ"] in ("request-proof+jwt", "ags-request-proof+jwt") and claims["purpose"] == "peer-onboarding"
             packet = {"proof_jws": proof, "payload_json": raw.decode()}
             inspect = lambda p: api(url + "connect/inspect", p, token)
             confirm = lambda p: api(url + "connect/confirm", p, token)
@@ -58,7 +58,7 @@ def main():
             rejected(lambda: confirm(packet))
             rejected(lambda: confirm({**packet, "proof_jws": sign(app, wallet, raw)}))
             assert api(url + "grants", token=token)["grants"] == []
-            print("PASS: real AGS HTTP Connect, exact bytes, wallet callback, replay, zero grants.")
+            print("PASS: delegated HTTP Connect, exact bytes, wallet callback, replay, zero grants.")
         finally:
             demo.close()
 
