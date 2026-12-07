@@ -6,7 +6,7 @@
 
 `ADR-0007` established the `CapabilityAdapter` seam (`WalletExecuted` vs. `TargetEnforced`) and `PolicyStore` in SQLite. Before declarative manifests, adding a third-party `WalletExecuted` provider required writing compiled Rust (`src/providers/stripe.rs`, `src/providers/github.rs`) and adding provider-specific variants to `vault::Credential`.
 
-Full research and architecture details live in [Declarative Third-Party Capability Proxying](../proposals/declarative-third-party-capability-proxying.md), [OpenAPI vs. MCP Research](../research/openapi-vs-mcp-capability-generation.md), and [Core Engine Architecture](../architecture/core-engine.md).
+Full research and architecture details live in [Declarative Third-Party Capability Proxying](../proposals/declarative-third-party-capability-proxying.md), OpenAPI vs. MCP Research, and [Core Engine Architecture](../architecture/core-engine.md).
 
 ## Decision
 
