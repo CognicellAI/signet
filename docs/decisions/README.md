@@ -3,9 +3,9 @@
 | ADR | Decision | Status |
 |---|---|---|
 | [0001](0001-record-implementation-decisions.md) | Record Signet implementation decisions in ADRs | Accepted |
-| [0002](0002-first-gateway-mcp-integration.md) | Use a DID-enabled outbound gateway for the first signed MCP integration (historical v2 note) | Proposed (superseded by ADR-0007 / ADR-0011) |
+| [0002](0002-first-gateway-mcp-integration.md) | Use a DID-enabled outbound gateway for the first signed MCP integration (historical v2 note) | Superseded by [0007](0007-a2a-wallet-agent-architecture.md) / [0011](0011-a2a-wallet-ingress-and-provider-transports.md) |
 | [0003](0003-mvp-wallet-stack.md) | Package the MVP wallet as one Rust service with SQLite and local custody | Superseded in part by [0005](0005-api-driven-headless-architecture.md) |
-| [0004](0004-offline-wallet-transfer.md) | Transfer a stopped software wallet in an encrypted bundle | Proposed |
+| [0004](0004-offline-wallet-transfer.md) | Transfer a stopped software wallet in an encrypted bundle | Accepted · implemented (`tests/wallet.rs` portability cases) |
 | [0005](0005-api-driven-headless-architecture.md) | Make Signet headless and API-driven with separated core, custody, and adapter seams | Accepted (refined by [0007](0007-a2a-wallet-agent-architecture.md)) |
 | [0006](0006-access-requests-and-task-continuation.md) | Request wallet access during an agent task and continue it after approval | Superseded by [0007](0007-a2a-wallet-agent-architecture.md) |
 | [0007](0007-a2a-wallet-agent-architecture.md) | A2A 1.0 Deterministic Wallet Agent Architecture | Accepted |

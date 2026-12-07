@@ -1,6 +1,6 @@
 # ADR-0004 · Transfer a stopped software wallet in an encrypted bundle
 
-**Proposed · 2 December 2026**
+**Accepted · 2 December 2026** *(Implemented: encrypted backup, planned handoff, service-host move, and portable domain rename are verified by `tests/wallet.rs::portability_service_move_and_portable_domain_rename` and the pack backup-restore tests.)*
 
 A backup can predate a revocation or a consumed authorization. Reopening it as an active second wallet would give an agent a way to use stale grants. The MVP distinguishes disaster recovery from a planned move at the CLI and in the encrypted format.
 

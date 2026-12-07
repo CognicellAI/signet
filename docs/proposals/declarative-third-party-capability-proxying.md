@@ -4,7 +4,7 @@
 
 The design and slicing plan below record the original proposal.
 
-> **Related:** [`AGENTS.md`](../../AGENTS.md) · [Core Engine Architecture](../architecture/core-engine.md) · [ADR-0009 (Accepted)](../decisions/0009-declarative-capability-manifests.md) · [ADR-0010 (Proposed)](../decisions/0010-pluggable-pep-pdp-boundary.md) · OpenAPI vs. MCP Research · [OpenTelemetry Observability Proposal](opentelemetry-observability.md) · [Signet v3 Proposal](../v3-a2a-wallet-agent-proposal.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [`github-egress-v1.json`](../contracts/github-egress-v1.json) · [`stripe-egress-v1.json`](../contracts/stripe-egress-v1.json)
+> **Related:** [`AGENTS.md`](../../AGENTS.md) · [Core Engine Architecture](../architecture/core-engine.md) · [ADR-0009 (Accepted)](../decisions/0009-declarative-capability-manifests.md) · [ADR-0010 (Accepted)](../decisions/0010-pluggable-pep-pdp-boundary.md) · OpenAPI vs. MCP Research · [OpenTelemetry Observability Proposal](opentelemetry-observability.md) · [Signet v3 Proposal](../v3-a2a-wallet-agent-proposal.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [`github-egress-v1.json`](../contracts/github-egress-v1.json) · [`stripe-egress-v1.json`](../contracts/stripe-egress-v1.json)
 
 ---
 

@@ -1,6 +1,6 @@
 # Proposal: Standalone Owner Companion (`signet-owner` SDK, Owner Web UI, and Approve CLI)
 
-> **Status:** Proposed · 6 December 2026  
+> **Status:** Accepted · Implemented on `main` via PR #15 (merged 7 December 2026) — `sdk/owner/` ships the `OwnerClient`, loopback web companion, and `signet-approve` CLI with client, web, CLI, and live-wallet tests (`sdk/owner/tests`); operator guide in the manual ([Wallet owners → Owner Companion](../manual/wallet-owners/owner-companion.md))  
 > **Related:** [Stakeholders](../stakeholders.md) · [Wallet owners guide](../manual/wallet-owners/first-grant.md) · [Owner Control API reference](../manual/reference/owner-api.md) · [Wallet policies](../manual/wallet-owners/policies.md) · [Connector packs guide](../operations/connector-packs.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [ADR-0010](../decisions/0010-pluggable-pep-pdp-boundary.md) · [ADR-0014](../decisions/0014-connector-pack-installation.md)
 
 ---

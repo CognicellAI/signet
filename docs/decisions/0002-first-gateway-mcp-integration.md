@@ -1,6 +1,6 @@
 # ADR-0002 · Use a DID-enabled outbound gateway for the first signed MCP integration
 
-**Proposed (superseded by [ADR-0007](0007-a2a-wallet-agent-architecture.md) and [ADR-0011](0011-a2a-wallet-ingress-and-provider-transports.md)) · 2 December 2026**
+**Superseded by [ADR-0007](0007-a2a-wallet-agent-architecture.md) and [ADR-0011](0011-a2a-wallet-ingress-and-provider-transports.md) · 2 December 2026**
 
 ## Decision
 

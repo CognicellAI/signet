@@ -1,6 +1,6 @@
 # Proposal: Policy Starter Library & Dry-Run Simulator (`signet-core policy test`)
 
-> **Status:** Proposed · 6 December 2026  
+> **Status:** Accepted · Implemented on `main` via PR #15 (merged 7 December 2026) — starter library in [`policies/library/`](../../policies/library/) (9 reviewed policies + grant fixtures), dry-run simulator (`signet-core policy test` / `policy sample` over `pdp::simulate`), and grant-target sample validation (`tests/support/policies.rs`); operator docs in [Wallet policies](../operations/wallet-policy.md)
 > **Related:** [Wallet policies guide](../manual/wallet-owners/policies.md) · [ADR-0010](../decisions/0010-pluggable-pep-pdp-boundary.md) · [Owner companion proposal](owner-companion.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md)
 
 ---
