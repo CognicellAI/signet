@@ -6,7 +6,7 @@ const ACCEPT: &str = "application/json, text/event-stream";
 const SESSION: &str = "mcp-session-id";
 const VERSION: &str = "mcp-protocol-version";
 
-async fn rpc_result(response: Response, id: &str) -> Result<Value> {
+pub async fn rpc_result(response: Response, id: &str) -> Result<Value> {
     let status = response.status();
     if !status.is_success() {
         return Err(ProviderStatus(status.as_u16()).into());
@@ -93,10 +93,11 @@ impl DeclarativeAdapter {
             .protocol_version
             .as_deref()
             .context("missing MCP version")?;
-        let session = self
-            .open_session(c, e, h, &endpoint, version)
-            .await
-            .context(BeforeDispatch("pre_dispatch_failure"))?;
+        let session = open_session(e, &endpoint, version, |builder| {
+            self.authenticated_request(builder, c, e, h)
+        })
+        .await
+        .context(BeforeDispatch("pre_dispatch_failure"))?;
         if let Some(value) = &session {
             call.headers_mut().insert(SESSION, value.clone());
         }
@@ -118,48 +119,41 @@ impl DeclarativeAdapter {
         }
         result
     }
-
-    async fn open_session(
-        &self,
-        c: &dyn CustodyBackend,
-        e: &EgressClient,
-        h: &str,
-        endpoint: &Url,
-        version: &str,
-    ) -> Result<Option<HeaderValue>> {
-        let post = || e.client().post(endpoint.clone()).header("Accept", ACCEPT);
-        let id = identity::nonce();
-        let init = post().json(&json!({"jsonrpc":"2.0","id":id,"method":"initialize",
+}
+pub async fn open_session<F: std::future::Future<Output = Result<Request>> + Send>(
+    e: &EgressClient,
+    endpoint: &Url,
+    version: &str,
+    authenticate: impl Fn(reqwest::RequestBuilder) -> F + Send + Sync,
+) -> Result<Option<HeaderValue>> {
+    let post = || e.client().post(endpoint.clone()).header("Accept", ACCEPT);
+    let id = identity::nonce();
+    let init = post().json(&json!({"jsonrpc":"2.0","id":id,"method":"initialize",
             "params":{"protocolVersion":version,"capabilities":{},"clientInfo":{
                 "name":"signet-core","version":env!("CARGO_PKG_VERSION")}}}));
-        let response = e
-            .send(self.authenticated_request(init, c, e, h).await?)
-            .await?;
-        let mut session = response.headers().get(SESSION).cloned();
-        let reply = rpc_result(response, &id).await?;
+    let response = e.send(authenticate(init).await?).await?;
+    let mut session = response.headers().get(SESSION).cloned();
+    let reply = rpc_result(response, &id).await?;
+    ensure!(
+        reply["result"]["protocolVersion"] == version
+            && reply["result"]["capabilities"]["tools"].is_object(),
+        "MCP tool negotiation failed"
+    );
+    let mut note = post()
+        .header(VERSION, version)
+        .json(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    if let Some(value) = &mut session {
         ensure!(
-            reply["result"]["protocolVersion"] == version
-                && reply["result"]["capabilities"]["tools"].is_object(),
-            "MCP tool negotiation failed"
+            !value.as_bytes().is_empty() && value.as_bytes().iter().all(u8::is_ascii_graphic),
+            "invalid MCP session header"
         );
-        let mut note = post()
-            .header(VERSION, version)
-            .json(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
-        if let Some(value) = &mut session {
-            ensure!(
-                !value.as_bytes().is_empty() && value.as_bytes().iter().all(u8::is_ascii_graphic),
-                "invalid MCP session header"
-            );
-            value.set_sensitive(true);
-            note = note.header(SESSION, value.clone());
-        }
-        let ack = e
-            .send(self.authenticated_request(note, c, e, h).await?)
-            .await?;
-        ensure!(
-            ack.status() == reqwest::StatusCode::ACCEPTED,
-            "MCP initialization failed"
-        );
-        Ok(session)
+        value.set_sensitive(true);
+        note = note.header(SESSION, value.clone());
     }
+    let ack = e.send(authenticate(note).await?).await?;
+    ensure!(
+        ack.status() == reqwest::StatusCode::ACCEPTED,
+        "MCP initialization failed"
+    );
+    Ok(session)
 }

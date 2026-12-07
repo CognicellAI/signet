@@ -1,5 +1,6 @@
 //! Reviewed connector manifests. SQLite carries the portable copy and the grant pin.
 use crate::{
+    packs::InstallConflict,
     policy::{PolicyDenied, SqlitePolicyStore},
     providers::{CapabilityAdapter, CapabilityRegistry, declarative::DeclarativeAdapter},
     transfer::private_write,
@@ -66,39 +67,164 @@ impl SqlitePolicyStore {
     }
 
     pub async fn install_manifest(&self, raw: &[u8]) -> Result<String> {
-        let a = DeclarativeAdapter::parse(raw)?;
-        let op = a.operation();
-        let digest = a.manifest_digest().expect("declarative manifest digest");
-        ensure!(op != "s3.presign.get.v1", "reserved native operation");
+        let adapter = DeclarativeAdapter::parse(raw)?;
+        let digest = adapter.manifest_digest().unwrap().to_string();
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if self.check_install(&mut tx, &adapter).await? {
+            self.check_capacity(&mut tx, 1).await?;
+            self.insert_manifest(&mut tx, &adapter, raw).await?;
+        }
+        tx.commit().await?;
+        Ok(digest)
+    }
+
+    async fn check_capacity(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        added: i64,
+    ) -> Result<()> {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM manifests")
+            .fetch_one(&mut **tx)
+            .await?;
+        ensure!(
+            added == 0 || count + added <= crate::packs::MAX_MANIFESTS,
+            "wallet manifest limit reached"
+        );
+        Ok(())
+    }
+
+    async fn check_install(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        a: &DeclarativeAdapter,
+    ) -> Result<bool> {
+        let op = a.operation();
+        let digest = a.manifest_digest().unwrap();
+        ensure!(op != "s3.presign.get.v1", "reserved native operation");
         let existing: Option<String> =
             sqlx::query_scalar("SELECT manifest_sha256 FROM manifests WHERE operation=?")
                 .bind(op)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await?;
-        if let Some(existing) = existing {
+        if let Some(old) = existing {
             ensure!(
-                existing == digest,
-                "operation already pinned; choose a new operation version"
+                old == digest,
+                InstallConflict(format!(
+                    "{op} already pinned; choose a new operation version"
+                ))
             );
             self.read_manifest(op, digest)?;
-        } else {
-            let active:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM grants WHERE op=?1 AND revoked=0 AND expires_at>unixepoch() UNION ALL SELECT 1 FROM tasks WHERE op=?1 AND state IN ('TASK_STATE_AUTH_REQUIRED','TASK_STATE_WORKING'))").bind(op).fetch_one(&mut *tx).await?;
-            ensure!(active == 0, "operation has active grants or pending tasks");
-            self.write_manifest(digest, raw)?;
-            self.read_manifest(op, digest)?;
-            sqlx::query(
-                "INSERT INTO manifests(operation,version,manifest_sha256,document) VALUES(?,?,?,?)",
-            )
-            .bind(op)
-            .bind(a.version())
-            .bind(digest)
-            .bind(raw)
-            .execute(&mut *tx)
-            .await?;
+            return Ok(false);
         }
+        let active:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM grants WHERE op=?1 AND revoked=0 AND expires_at>unixepoch() UNION ALL SELECT 1 FROM tasks WHERE op=?1 AND state IN ('TASK_STATE_AUTH_REQUIRED','TASK_STATE_WORKING'))").bind(op).fetch_one(&mut **tx).await?;
+        ensure!(
+            active == 0,
+            InstallConflict(format!("{op} has active grants or pending tasks"))
+        );
+        Ok(true)
+    }
+
+    async fn insert_manifest(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        a: &DeclarativeAdapter,
+        raw: &[u8],
+    ) -> Result<()> {
+        let digest = a.manifest_digest().unwrap();
+        self.write_manifest(digest, raw)?;
+        self.read_manifest(a.operation(), digest)?;
+        sqlx::query(
+            "INSERT INTO manifests(operation,version,manifest_sha256,document) VALUES(?,?,?,?)",
+        )
+        .bind(a.operation())
+        .bind(a.version())
+        .bind(digest)
+        .bind(raw)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn list_packs(&self) -> Result<Vec<serde_json::Value>> {
+        let mut result = Vec::new();
+        for row in sqlx::query("SELECT * FROM connector_packs ORDER BY pack_id")
+            .fetch_all(&self.pool)
+            .await?
+        {
+            result.push(serde_json::json!({"pack_id":row.get::<String,_>("pack_id"),"version":row.get::<i64,_>("version"),
+                "publisher_did":row.get::<Option<String>,_>("publisher_did"),"pack_sha256":row.get::<String,_>("pack_sha256"),
+                "operations":serde_json::from_str::<Vec<String>>(row.get("operations"))?}));
+        }
+        Ok(result)
+    }
+
+    /// A live install starts with the active snapshot. Build its successor before committing.
+    pub async fn install_pack(
+        &self,
+        pack: crate::packs::VerifiedPack,
+        live: Option<CapabilityRegistry>,
+    ) -> Result<(crate::packs::Receipt, CapabilityRegistry)> {
+        let live_install = live.is_some();
+        let mut registry = match live {
+            Some(r) => r,
+            None => self.capability_registry().await?,
+        };
+        let r = pack.receipt;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some(old) = sqlx::query(
+            "SELECT version,publisher_did,pack_sha256 FROM connector_packs WHERE pack_id=?",
+        )
+        .bind(&r.pack_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            let version = old.get::<u32, _>("version");
+            ensure!(
+                r.publisher_did == old.get::<Option<String>, _>("publisher_did")
+                    && (r.version > version
+                        || r.version == version
+                            && r.pack_sha256 == old.get::<String, _>("pack_sha256")),
+                InstallConflict(format!(
+                    "{} has a conflicting publisher or version",
+                    r.pack_id
+                ))
+            );
+        } else {
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM connector_packs")
+                .fetch_one(&mut *tx)
+                .await?;
+            ensure!(
+                count < crate::packs::MAX_MANIFESTS,
+                "wallet pack limit reached"
+            );
+        }
+        let mut additions = Vec::new();
+        let mut operations = Vec::new();
+        for raw in pack.manifests {
+            let adapter = DeclarativeAdapter::parse(&raw)?;
+            operations.push(adapter.operation().to_owned());
+            if self.check_install(&mut tx, &adapter).await? {
+                ensure!(
+                    !live_install || registry.get(adapter.operation()).is_err(),
+                    InstallConflict(format!(
+                        "live install cannot replace {}",
+                        adapter.operation()
+                    ))
+                );
+                additions.push((adapter, raw));
+            }
+        }
+        self.check_capacity(&mut tx, additions.len() as i64).await?;
+        for (adapter, raw) in additions {
+            self.insert_manifest(&mut tx, &adapter, &raw).await?;
+            registry.register_manifest(adapter);
+        }
+        sqlx::query("INSERT INTO connector_packs(pack_id,version,publisher_did,pack_sha256,operations) VALUES(?,?,?,?,?)
+            ON CONFLICT(pack_id) DO UPDATE SET version=excluded.version,pack_sha256=excluded.pack_sha256,operations=excluded.operations")
+            .bind(&r.pack_id).bind(r.version).bind(&r.publisher_did).bind(&r.pack_sha256)
+            .bind(serde_json::to_string(&operations)?).execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(digest.to_owned())
+        Ok((r, registry))
     }
 
     pub async fn capability_registry(&self) -> Result<CapabilityRegistry> {

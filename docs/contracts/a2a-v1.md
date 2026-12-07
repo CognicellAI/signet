@@ -102,6 +102,8 @@ revocation, limits and step-up requirements. Discovery does not consume quota.
 
 The owner reads and replaces the explicit listings with `GET` and `PUT /api/v1/agents/{did}/operation-listings`. A replacement emits `agent.operation_listings_updated`. Active eligible grants can also make operations visible. [Discovery contract and examples](../proposals/authenticated-a2a-operation-discovery.md)
 
+Installing a connector pack is an owner action. Installation creates zero listings and zero grants. Subsequent discovery uses the same caller-specific filtering and invocation checks each operation against its own grant. [Pack installation decision](../decisions/0014-connector-pack-installation.md)
+
 ## 5. Browser-Mediated Connect (`Owner Control API :8091`)
 
 1. On the authenticated Connect click, the app creates a fresh session challenge and serializes `{ wallet_did, app_origin, account_label, account_id_hash, challenge, callback_url }` once as UTF-8 JSON. Both owner endpoints accept the envelope `{ "proof_jws": "...", "payload_json": "<exact JSON string>" }`. Sign the bytes of that string with the generic proof from §3 (including its 120-second lifetime cap). The signature binds those bytes, including whitespace, before payload parsing. The wallet checks both the signed audience and payload wallet DID. The callback must share the signed app origin.

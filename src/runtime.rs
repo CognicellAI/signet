@@ -194,7 +194,9 @@ impl Default for RuntimeConfig {
 pub struct WalletService {
     pub store: Arc<dyn PolicyStore>,
     pub custody: Arc<dyn CustodyBackend>,
-    pub registry: CapabilityRegistry,
+    registry: std::sync::RwLock<CapabilityRegistry>,
+    pack_store: Arc<SqlitePolicyStore>,
+    pack_install: Mutex<()>,
     pub egress: EgressClient,
     pub public_history: std::sync::RwLock<String>,
     pub history_dir: Option<PathBuf>,
@@ -207,6 +209,49 @@ pub struct WalletService {
 }
 
 impl WalletService {
+    pub fn registry(&self) -> CapabilityRegistry {
+        self.registry.read().expect("registry lock").clone()
+    }
+
+    pub async fn list_packs(&self) -> Result<Vec<Value>> {
+        let _guard = self.pack_install.lock().await;
+        self.pack_store.list_packs().await
+    }
+
+    pub async fn install_pack(
+        self: Arc<Self>,
+        pack: crate::packs::VerifiedPack,
+        trace: TraceContext,
+    ) -> Result<crate::packs::Receipt> {
+        // Finish the SQLite commit, snapshot publication and receipt even if the HTTP caller disconnects.
+        tokio::spawn(async move {
+            let _guard = self.pack_install.lock().await;
+            let (receipt, next) = self
+                .pack_store
+                .install_pack(pack, Some(self.registry()))
+                .await?;
+            *self.registry.write().expect("registry lock") = next;
+            self.telemetry.emit_event(
+                &trace,
+                ConnectionEventDraft {
+                    category: "connector",
+                    event_type: "pack.installed",
+                    surface: Some("owner"),
+                    outcome: "ok",
+                    audit: AuditFields {
+                        pack_id: Some(receipt.pack_id.clone()),
+                        publisher_did: receipt.publisher_did.clone(),
+                        pack_sha256: Some(receipt.pack_sha256.clone()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            Ok(receipt)
+        })
+        .await?
+    }
+
     pub async fn sweep_expired(&self, now: i64) -> Result<()> {
         let start = now_unix_ns();
         let expired = self.store.sweep_expired_tasks(now).await?;
@@ -281,13 +326,14 @@ impl WalletService {
     }
 
     pub async fn wallet_info(&self) -> Result<WalletInfo> {
+        let registry = self.registry();
         let s = self.store.settings().await?;
         Ok(WalletInfo {
             wallet_did: s.wallet_did,
             wallet_scid: s.wallet_scid,
             public_base_url: s.public_base_url,
             agent_card_visibility: s.agent_card_visibility,
-            operations: self.registry.specs(),
+            operations: registry.specs(),
             authorization: s.authorization,
         })
     }
@@ -303,12 +349,13 @@ impl WalletService {
     }
 
     pub async fn list_accounts(&self) -> Vec<AccountSummary> {
+        let registry = self.registry();
         self.custody
             .accounts()
             .await
             .into_iter()
             .map(|(handle, provider)| AccountSummary {
-                operations: self.registry.operations_for_provider(&provider),
+                operations: registry.operations_for_provider(&provider),
                 handle,
                 provider,
             })
@@ -349,8 +396,9 @@ impl WalletService {
         credential: Credential,
         trace: &TraceContext,
     ) -> Result<AccountSummary> {
+        let registry = self.registry();
         let provider = credential.provider_kind().to_owned();
-        let operations = self.registry.operations_for_provider(&provider);
+        let operations = registry.operations_for_provider(&provider);
         let pdp_bearer = matches!(&credential, Credential::HttpAuth { provider, auth, .. }
             if provider == "authzen" && auth.kind() == "bearer");
         ensure!(
@@ -503,14 +551,15 @@ impl WalletService {
         grant: &NewGrant,
         trace: &TraceContext,
     ) -> Result<GrantSummary> {
+        let registry = self.registry();
         let child = trace.child();
         let start_ns = now_unix_ns();
         let connected = self.custody.accounts().await;
         let cred_provider = connected
             .get(&grant.credential_handle)
             .ok_or_else(|| anyhow!("unknown credential handle"))?;
-        validate_provider_operation(&self.registry, cred_provider, &grant.op)?;
-        let summary = self.store.create_grant(grant, &self.registry).await?;
+        validate_provider_operation(&registry, cred_provider, &grant.op)?;
+        let summary = self.store.create_grant(grant, &registry).await?;
         let end_ns = now_unix_ns();
         self.telemetry
             .metrics
@@ -627,6 +676,7 @@ impl WalletService {
 
     /// Build and DID-sign the wallet's A2A 1.0 Agent Card (`/.well-known/agent-card.json`).
     pub async fn build_signed_agent_card(&self) -> Result<Value> {
+        let registry = self.registry();
         let settings = self.store.settings().await?;
         let mut skills = vec![json!({
             "id": "signet.grant.request.v1",
@@ -635,7 +685,7 @@ impl WalletService {
             "tags": ["signet", "grant"]
         })];
         if settings.agent_card_visibility == CardVisibility::Full {
-            for spec in self.registry.specs() {
+            for spec in registry.specs() {
                 skills.push(json!({
                     "id": spec.operation,
                     "name": spec.operation,
@@ -657,12 +707,13 @@ impl WalletService {
         hdr: &Header,
         claims: &RequestProofClaims,
     ) -> Result<(Value, usize)> {
+        let registry = self.registry();
         let settings = self.store.settings().await?;
         let rows = self.store.discovery_rows(&claims.iss, &hdr.kid).await?;
         let mut skills = Vec::new();
         let mut operations = Vec::new();
         for (op, pin, usable) in rows {
-            let Ok(a) = self.registry.get(&op) else {
+            let Ok(a) = registry.get(&op) else {
                 continue;
             };
             if pin.as_deref() != a.manifest_digest() || !crate::discovery::disclosable(a.as_ref()) {
@@ -1262,7 +1313,8 @@ impl WalletService {
     }
 
     fn grant_audit(&self, grant: &GrantSummary) -> AuditFields {
-        let adapter = self.registry.get(&grant.op).ok();
+        let registry = self.registry();
+        let adapter = registry.get(&grant.op).ok();
         AuditFields {
             manifest_sha256: grant.manifest_sha256.clone(),
             grant_version: Some(grant.version),
@@ -1290,12 +1342,13 @@ impl WalletService {
     }
 
     fn task_audit(&self, task: &TaskRecord, grant: Option<&GrantSummary>) -> AuditFields {
+        let registry = self.registry();
         let mut audit = grant.map(|g| self.grant_audit(g)).unwrap_or_default();
         if task.action == "invoke" {
             audit.target_ref = task
                 .op
                 .as_deref()
-                .and_then(|op| self.registry.get(op).ok())
+                .and_then(|op| registry.get(op).ok())
                 .and_then(|adapter| adapter.audit_execution_target(task.payload.get("args")?));
         }
         audit.canonical_request_digest = Some(task.canonical_request_digest.clone());
@@ -1304,6 +1357,7 @@ impl WalletService {
 
     async fn execute_working_task(
         &self,
+        registry: &CapabilityRegistry,
         task: TaskRecord,
         trace: &TraceContext,
     ) -> Result<TaskRecord> {
@@ -1336,7 +1390,7 @@ impl WalletService {
             .payload
             .get("args")
             .ok_or_else(|| anyhow!("task missing args"))?;
-        let adapter = self.registry.get(op)?;
+        let adapter = registry.get(op)?;
         let provider = adapter.provider_kind();
         let remaining_seconds = grant.expires_at.saturating_sub(identity::now()).max(0) as u64;
         let remaining_seconds = task
@@ -1419,7 +1473,7 @@ impl WalletService {
                             artifact: dispatch.payload,
                             artifact_expires_at: dispatch.artifact_expires_at,
                         },
-                        &self.registry,
+                        registry,
                     )
                     .await?;
                 self.telemetry
@@ -1477,7 +1531,7 @@ impl WalletService {
                             error: reason.into(),
                             release_quota: before.is_some(),
                         },
-                        &self.registry,
+                        registry,
                     )
                     .await?;
                 self.telemetry
@@ -1557,7 +1611,8 @@ impl WalletService {
         fallback_request_id: Option<&str>,
         trace: &TraceContext,
     ) -> Result<TaskRecord> {
-        crate::a2a::normalize_task_integers(&mut payload_val, &self.registry)?;
+        let registry = self.registry();
+        crate::a2a::normalize_task_integers(&mut payload_val, &registry)?;
         let payload: SendMessagePayload = serde_json::from_value(payload_val.clone())?;
         ensure!(
             payload.wallet_did == self.store.wallet_did(),
@@ -1576,7 +1631,7 @@ impl WalletService {
         let op_label = payload
             .op
             .as_deref()
-            .and_then(|op| self.registry.get(op).ok())
+            .and_then(|op| registry.get(op).ok())
             .map(|a| a.operation())
             .unwrap_or("_OTHER")
             .to_owned();
@@ -1595,11 +1650,9 @@ impl WalletService {
         let child = trace.child();
         let start_ns = now_unix_ns();
         let evaluator = self.policy_evaluation(&child);
-        let created = retry_authorization(|| {
-            self.store
-                .create_or_get_task(&input, &self.registry, &evaluator)
-        })
-        .await;
+        let created =
+            retry_authorization(|| self.store.create_or_get_task(&input, &registry, &evaluator))
+                .await;
         let end_ns = now_unix_ns();
         let policy_ms = (end_ns.saturating_sub(start_ns)) / 1_000_000;
 
@@ -1687,7 +1740,7 @@ impl WalletService {
                 );
                 let summary = pending.op.as_deref().and_then(|op| {
                     let args = pending.payload.get("args")?;
-                    self.registry.get(op).ok()?.summarize_args(args).ok()
+                    registry.get(op).ok()?.summarize_args(args).ok()
                 });
                 self.emit_task_event("auth_required", &pending, summary)
                     .await;
@@ -1712,7 +1765,8 @@ impl WalletService {
                         Attr::str("signet.task_id", &working.id),
                     ],
                 });
-                self.execute_working_task(working, &child).await?
+                self.execute_working_task(&registry, working, &child)
+                    .await?
             }
             Err(err) => {
                 let reason = classify_policy_error(&err);
@@ -1861,6 +1915,7 @@ impl WalletService {
         task_id: &str,
         trace: &TraceContext,
     ) -> Result<Value> {
+        let registry = self.registry();
         let canceled = self
             .store
             .transition_task(
@@ -1868,7 +1923,7 @@ impl WalletService {
                     task_id: task_id.to_owned(),
                     iss: claims.iss.clone(),
                 },
-                &self.registry,
+                &registry,
             )
             .await?;
         let op_label = canceled.op.as_deref().unwrap_or("unknown");
@@ -1926,6 +1981,7 @@ impl WalletService {
         approval: TaskApproval,
         trace: &TraceContext,
     ) -> Result<TaskRecord> {
+        let registry = self.registry();
         let child = trace.child();
         let start_ns = now_unix_ns();
         let before = self
@@ -1950,7 +2006,7 @@ impl WalletService {
             let provider = accounts
                 .get(handle)
                 .ok_or_else(|| anyhow!("unknown credential handle"))?;
-            validate_provider_operation(&self.registry, provider, op)?;
+            validate_provider_operation(&registry, provider, op)?;
         }
         self.ensure_fresh_projection(&before.iss, None, trace)
             .await?;
@@ -1960,7 +2016,7 @@ impl WalletService {
         let evaluator = self.policy_evaluation(&policy_trace);
         let approved = retry_authorization(|| {
             self.store
-                .approve_task(task_id, &approval, &self.registry, &evaluator)
+                .approve_task(task_id, &approval, &registry, &evaluator)
         })
         .await;
         self.telemetry.record_span(SpanRecord {
@@ -2040,7 +2096,7 @@ impl WalletService {
         );
 
         if approved.state == STATE_WORKING {
-            return self.execute_working_task(approved, &child).await;
+            return self.execute_working_task(&registry, approved, &child).await;
         }
         self.emit_task_event("task_updated", &approved, None).await;
         Ok(approved)
@@ -2064,7 +2120,7 @@ impl WalletService {
                 TaskTransition::Deny {
                     task_id: task_id.to_owned(),
                 },
-                &self.registry,
+                &self.registry(),
             )
             .await?;
         let end_ns = now_unix_ns();
@@ -2228,10 +2284,13 @@ pub async fn open_with_config(
 
     let (notifier, events) = BroadcastWebhookNotifier::new(config.approval_webhook)?;
     let registry = sqlite.capability_registry().await?;
+    let sqlite = Arc::new(sqlite);
     Ok(Arc::new(WalletService {
-        store: Arc::new(sqlite),
+        store: sqlite.clone(),
+        pack_store: sqlite,
+        pack_install: Mutex::new(()),
         custody,
-        registry,
+        registry: std::sync::RwLock::new(registry),
         egress: config.egress,
         public_history: std::sync::RwLock::new(public_history),
         history_dir: config.history_dir,

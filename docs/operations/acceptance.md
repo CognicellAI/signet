@@ -1,5 +1,26 @@
 # Signet Acceptance Evidence
 
+## Connector packs · 6 December 2026
+
+The local CLI run imported the GitHub OpenAPI fixture, reviewed the issue-read manifest, compared a second inventory, and signed the pack with a disposable publisher wallet. A second wallet verified the publisher against a local DID history mirror. Installing the same pack twice returned the same receipt. The checked-in unsigned Linear pack installed through explicit local acceptance. [Reproducible CLI commands](connector-packs.md)
+
+The MCP test used an authenticated two-page Streamable HTTP fixture. Changing the catalog yielded one addition, one contract change and one removal. A failed second page produced an incomplete inventory and the importer refused the diff. Changed review inputs blocked publication. [Importer tests](../../src/bin/import/tests.rs)
+
+During a signed A2A read against a loopback provider, the running owner API installed a new pack version. The read finished against its original grant. The new operation appeared in the caller’s catalog only after the owner listed it. A loopback OTLP collector received the installation event with the same trace ID, pack ID, publisher and digest as the owner receipt and event. After a rejected install and restart, the wallet retained the original grant digest and the new conflicting operation was absent. Backup restore retained the pack receipt and revoked the restored grants. [Wallet tests](../../tests/support/packs.rs)
+
+### Live model checks
+
+Tested implementation `c9fe352` on 6 December 2026. Both apps supplied a question and a wallet binding. Each runtime obtained the operation and its argument schema from the caller’s authenticated wallet catalog.
+
+| Client | Pack and owner setup | Observed result |
+| --- | --- | --- |
+| Google ADK 2.16.0 | A fresh wallet installed a publisher-signed resource-status pack. The new operation was absent before installation, and installation created zero grants. The owner listed the operation and authorized one read of resource 7. | GLM 5.3 Flash selected the discovered tool with `{"id":7}`. The local provider returned `{"status":"available","reads":1}`, and the model answered that resource 7 was available. The grant consumed one call against the pack member digest. OpenRouter response IDs were `gen-1796605525-dhGqFmWiLyynsPIG0vQ6` and `gen-1796605529-1cp0EFaWQkGRkntH0vUw`. |
+| FinBrief question client and Bob’s KennelAMS staging agent | Alice explicitly accepted the unsigned [Linear reference pack](../../connectors/linear/pack.json). Both member manifests were already present. Reinstall returned the same pack digest and preserved grants and listings. The owner supplied a one-use grant for HER-7. | Cognition logged two successful chat completions on Bob’s OpenRouter GLM 5.3 Flash route and an `a2a_peer_send` in the FinBrief session. Bob discovered the read, supplied `{"id":"HER-7"}`, and FinBrief received the title “Signet OAuth verification” and the URL from Linear. The grant used one call against the pack’s read digest and was then revoked. |
+
+The staging agent task was `c644a653-76ec-50bb-a5ca-9edaf1fe5d20`. The wallet discovery trace was `b416a2bba49ad66f353eb947e92ae8f5`, and the completed Linear read trace was `ecdbd9026b1683ed548aa8c45efe3759`. The create operation was installed alongside the read and was not exercised in this run.
+
+An initial ADK run with interactive approval stopped at the probe’s single-function-call assertion when the model emitted multiple calls. The passing ADK result above covers the standing one-read grant path. This run supplies no new acceptance evidence for interactive approval.
+
 ## Policy decision engine
 
 [ADR-0010](../decisions/0010-pluggable-pep-pdp-boundary.md) covers embedded Rego and an optional remote AuthZEN endpoint. The signed A2A wallet tests used local real wallets and an HTTP AuthZEN fixture to control response timing and count requests.

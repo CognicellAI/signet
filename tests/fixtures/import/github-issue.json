@@ -13,6 +13,20 @@
     "/repos/{owner}/{repo}/issues/{issue_number}": {
       "get": {
         "operationId": "issues/get",
+        "responses": {
+          "200": {
+            "description": "Issue state in this fixture",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {"state": {"type": "string", "enum": ["open", "closed"]}},
+                  "required": ["state"]
+                }
+              }
+            }
+          }
+        },
         "parameters": [
           {
             "$ref": "#/components/parameters/owner"

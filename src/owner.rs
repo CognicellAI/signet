@@ -284,6 +284,52 @@ async fn apply_settings(
         .await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallPack {
+    bundle: crate::packs::Bundle,
+    expected_publisher: Option<String>,
+    #[serde(default)]
+    allow_unsigned: bool,
+}
+
+async fn list_packs(State(st): State<OwnerState>) -> Response {
+    match st.service.list_packs().await {
+        Ok(packs) => Json(json!({"packs":packs})).into_response(),
+        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "packs unavailable"),
+    }
+}
+
+async fn install_pack(
+    State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+    Json(document): Json<crate::providers::declarative::document::Document>,
+) -> Response {
+    let result = async {
+        let request: InstallPack = serde_json::from_value(document.0)?;
+        let pack = request
+            .bundle
+            .verify(
+                request.expected_publisher.as_deref(),
+                request.allow_unsigned,
+                st.service.history_dir.as_deref(),
+            )
+            .await?;
+        st.service.install_pack(pack, trace).await
+    }
+    .await;
+    match result {
+        Ok(receipt) => Json(receipt).into_response(),
+        Err(e) if e.is::<crate::packs::InstallConflict>() => {
+            api_error(StatusCode::CONFLICT, &e.to_string())
+        }
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "pack verification or installation failed",
+        ),
+    }
+}
+
 async fn list_policies(State(st): State<OwnerState>) -> Response {
     match st.service.store.list_policies().await {
         Ok(policies) => Json(json!({"policies":policies})).into_response(),
@@ -507,7 +553,7 @@ async fn set_listings(
     match st
         .service
         .store
-        .set_operation_listings(&did, &req.operations, &st.service.registry)
+        .set_operation_listings(&did, &req.operations, &st.service.registry())
         .await
     {
         Ok(()) => {
@@ -681,6 +727,12 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
     };
     let api: Router<OwnerState> = Router::new()
         .route("/wallet", get(get_wallet))
+        .route(
+            "/packs",
+            get(list_packs)
+                .post(install_pack)
+                .layer(DefaultBodyLimit::max(crate::packs::MAX_BUNDLE_BYTES)),
+        )
         .route("/settings", put(put_settings))
         .route("/policies", get(list_policies).post(put_policy))
         .route("/policies/{id}", delete(delete_policy))

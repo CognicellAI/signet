@@ -345,6 +345,13 @@ pub struct AuditFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub pack_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pack_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher_did: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub decision_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub obligations_applied: Option<String>,

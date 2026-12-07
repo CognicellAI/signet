@@ -709,7 +709,7 @@ async fn plain_grant_denials_return_while_a_sqlite_writer_is_open() -> Result<()
     let IdempotentTaskResult::ExecuteNow(record) = wallet
         .service
         .store
-        .create_or_get_task(&original, &wallet.service.registry, &evaluator)
+        .create_or_get_task(&original, &wallet.service.registry(), &evaluator)
         .await?
     else {
         anyhow::bail!("initial request did not create a task");
@@ -732,7 +732,7 @@ async fn plain_grant_denials_return_while_a_sqlite_writer_is_open() -> Result<()
             let error = wallet
                 .service
                 .store
-                .create_or_get_task(&input, &wallet.service.registry, &evaluator)
+                .create_or_get_task(&input, &wallet.service.registry(), &evaluator)
                 .await
                 .unwrap_err();
             assert_eq!(error.downcast_ref::<PolicyDenied>().unwrap().0, reason);
@@ -740,7 +740,7 @@ async fn plain_grant_denials_return_while_a_sqlite_writer_is_open() -> Result<()
         let retried = wallet
             .service
             .store
-            .create_or_get_task(&original, &wallet.service.registry, &evaluator)
+            .create_or_get_task(&original, &wallet.service.registry(), &evaluator)
             .await?;
         assert!(matches!(retried, IdempotentTaskResult::Existing(task) if task.id == record.id));
         Ok::<_, anyhow::Error>(())

@@ -33,6 +33,18 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum PackCommand {
+    Add {
+        directory: PathBuf,
+        #[arg(long)]
+        publisher: Option<String>,
+        #[arg(long)]
+        allow_unsigned: bool,
+        #[arg(long)]
+        history_dir: Option<PathBuf>,
+    },
+}
+#[derive(Subcommand)]
 enum ManifestCommand {
     Add { input: PathBuf },
 }
@@ -44,6 +56,10 @@ enum AccountCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    Pack {
+        #[command(subcommand)]
+        command: PackCommand,
+    },
     /// Manage credentials while the wallet is stopped.
     Account {
         #[command(subcommand)]
@@ -465,6 +481,35 @@ async fn main() -> Result<()> {
                 .map_err(|_| anyhow::anyhow!("invalid credential document"))?;
             let summary = service.connect_account(handle, credential).await?;
             println!("{}", serde_json::to_string(&summary)?);
+        }
+        Command::Pack {
+            command:
+                PackCommand::Add {
+                    directory,
+                    publisher,
+                    allow_unsigned,
+                    history_dir,
+                },
+        } => {
+            let pack = signet_core::packs::Bundle::from_dir(&directory)?
+                .verify(publisher.as_deref(), allow_unsigned, history_dir.as_deref())
+                .await?;
+            let _lock = transfer::lock(&c.dir)?;
+            transfer::active(&c.dir)?;
+            let id = Vault::open(&c.dir.join("wallet.age"), &pass)?
+                .identity
+                .context("missing wallet identity")?;
+            let store = SqlitePolicyStore::open(
+                &c.dir.join("policy.sqlite"),
+                id.did.clone(),
+                id.scid()?,
+                None,
+            )
+            .await?;
+            println!(
+                "{}",
+                serde_json::to_string(&store.install_pack(pack, None).await?.0)?
+            );
         }
         Command::Manifest {
             command: ManifestCommand::Add { input },
