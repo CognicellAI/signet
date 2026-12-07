@@ -31,8 +31,9 @@ Since the original experimental note, three accepted decisions shape how connect
    - `normalize_task_integers` normalizes ProtoJSON whole-number floats (`1.0` → `1`) only for fields declared as `"type": "integer"`. `signet-import` and pack authors must preserve `"type": "integer"` (never degrading integers to `"number"`) on integer IDs and bounds.
 4. **Publisher Provenance via Existing `did:webvh` + JCS (`src/identity.rs`):**
    - Sign pack index files (`pack.json`) with Signet’s existing **JCS + `did:webvh` JWS** signature mechanism (`identity::verify_agent_card` pattern), reusing `didwebvh-rs` and adding zero new cryptographic formats or external dependencies.
-5. **Startup-Immutable `CapabilityRegistry` (`src/providers/mod.rs`):**
-   - Keep Milestone 1–2 pack installation offline against a stopped wallet (`signet-core pack add` / `manifest add`), leaving `CapabilityRegistry` immutable while serving.
+5. **Offline Install First, Safe Additive Hot-Reload for Live UIs (`src/providers/mod.rs`, `src/owner.rs`):**
+   - Keep Milestone 1–2 pack installation offline against a stopped wallet (`signet-core pack add` / `manifest add`).
+   - In Milestone 4, add live `:8091` pack installation (`GET/POST /api/v1/packs`) via `RwLock<CapabilityRegistry>` snapshots so upcoming Owner UIs can install reviewed packs without restarting `signet-core`.
 
 ---
 
@@ -66,10 +67,22 @@ Today `output_projection` (`src/providers/declarative/document.rs`) maps top-lev
 
 ---
 
-## 5. Phased Milestones & Acceptance Gates
+## 5. Live `:8091` Pack Installation & Hot-Reload Security Guardrails (Milestone 4)
+
+Because `CapabilityRegistry` (`src/providers/mod.rs`) is already an immutable `Arc<BTreeMap<String, Arc<dyn CapabilityAdapter>>>` snapshot, supporting live Owner UI pack installation requires only wrapping it in `RwLock<CapabilityRegistry>` inside `WalletService`—subject to four security invariants:
+
+1. **Strictly additive hot-reload & single-snapshot consistency:** Preserve `install_manifest`’s fail-closed rules (`existing == digest` only; block modifying/removing any operation with active grants or pending `AUTH_REQUIRED`/`WORKING` tasks) and serialize `:8091` installs with an install mutex. Commit `policy.sqlite` + `0600` manifest files before swapping the `RwLock<CapabilityRegistry>` snapshot, and pass **one** `CapabilityRegistry` snapshot per request across `normalize_task_integers`, `create_or_get_task`, and `execute_working_task` (`verify_pin` inside `BEGIN IMMEDIATE` remains the authoritative SQLite check).
+2. **No remote URL fetching on `:8091` & route-scoped body limits:** Keep network downloads in the CLI/Owner UI—`POST /api/v1/packs` accepts a bounded inline pack bundle (`<= 1 MiB`, `<= 32` operations per pack) on that route only, keeping the global `64 KiB` body limit on all other `:8091` and `:8090` routes.
+3. **Hard cap on total installed manifests:** Enforce a bounded wallet-wide installed manifest ceiling (e.g., `MAX_INSTALLED_MANIFESTS = 128`, alongside `128 KiB` per manifest) so `agent_card_visibility: "full"` and memory usage remain bounded.
+4. **Publisher `did:webvh` verification & OTel provenance (`ADR-0008`):** Verify `pack.json`’s `did:webvh` signature via `HostPolicy::PublicOnly` / `--history-dir` (failing closed unless `allow_unsigned: true` is explicitly passed), emit a bounded `pack.installed` telemetry event (`pack_id`, `publisher_did`, `pack_sha256`), and create **zero grants and zero `operation_listings`**.
+
+---
+
+## 6. Phased Milestones & Acceptance Gates
 
 | Milestone | Scope | Verification Criteria |
 |---|---|---|
 | **Milestone 1 — Authenticated Paginated Batch Import & Diffing (`signet-import`)** | Multi-page authenticated MCP `tools/list` + OpenAPI inventory export; incomplete-pagination guard; unsupported-tool draft reporting; inventory diff (`added` / `changed` / `removed`); preserve `"type": "integer"` (`ADR-0013`) and report `discovery-safe` status (`ADR-0012`). | Fixture test spanning 2 paginated authenticated MCP pages: keeps 1 unsupported tool as a draft with reason, publishes 1 reviewed read operation, detects 1 added + 1 changed + 1 removed tool on re-import while existing installed digest & grant stay pinned, and marks an interrupted page 2 as incomplete rather than reporting removals. |
 | **Milestone 2 — Signed Pack Manifest (`pack.json`) & Batch Install (`signet-core`)** | Define `pack.json` schema (`pack_id`, `version`, `publisher_did`, `operations: [{op, manifest_sha256, file, discovery_safe}]`, JCS `signatures[0]`); add `signet-core pack add` (verified offline against `did:webvh` history or `--allow-unsigned` for local packs). | Integration test installing a multi-op pack into `policy.sqlite`: verifies valid signature, rejects tampered manifest/signature, creates zero grants and zero `operation_listings`, and preserves existing grants when installing a bumped operation version. |
 | **Milestone 3 — Bounded Array Output Projection (`src/providers/declarative/`)** | Add bounded per-element array projection (`items` + `max_items`) with strict `output_schema` validation. | Fixture test projecting a multi-item list response while stripping unallowlisted PII fields per item and failing closed on missing required fields or oversized arrays. |
+| **Milestone 4 — Live `:8091` Pack Install & `CapabilityRegistry` Hot-Reload (`src/owner.rs`, `src/runtime.rs`)** | Wrap `WalletService.registry` in `RwLock<CapabilityRegistry>` snapshots, add `GET /api/v1/packs` and `POST /api/v1/packs` (`<= 1 MiB`, `MAX_INSTALLED_MANIFESTS`), enforce additive/single-snapshot consistency, and emit `pack.installed` OTel events. | Integration test installing a signed pack on a running wallet via `:8091` while concurrent `/a2a` calls execute: new operation becomes immediately available for discovery/grants without restart, existing grants/tasks remain undisturbed, tampered/oversized/conflicting packs fail closed, and `pack.installed` telemetry emits cleanly. |
