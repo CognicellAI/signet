@@ -3646,7 +3646,7 @@ dependencies = [
  "hmac 0.12.1",
  "p256 0.13.2",
  "percent-encoding",
- "rand 0.8.8",
+ "rand 0.10.4",
  "regorus",
  "reqwest",
  "rpassword",
