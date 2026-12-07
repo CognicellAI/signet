@@ -1,26 +1,21 @@
 ---
-title: Approve a read and revoke it
+title: Give an agent limited access
 ---
-You own a disposable wallet that can read the status of a test resource. You’ll authorize an agent to read resource 7 twice, let it use one call, then revoke the remaining call. Leaving one call unused lets you distinguish revocation from an exhausted allowance.
+Suppose a support team wants an assistant to read one issue from its tracker. The team owns the wallet and the provider account. The assistant can work in a different service. The team can authorize the read while keeping its provider credential in the wallet.
 
-## Prepare the local example
+## Before the request
 
-Run these commands from a Signet checkout. You need Rust with Cargo and Python 3.11 or later. The example starts its own wallet and provider on loopback and removes the disposable wallet when it exits. It needs no provider account or model key.
+Use the owner controls provided for your wallet. In an organization, an operator may install the connector and arrange access to those controls. Confirm which tracker account the wallet will use and which agent is asking to connect. Pairing identifies the agent. You still decide what it may do.
 
-```sh
-cargo build --locked --bin signet-core --example sdk_fixture
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install ./sdk/python
-python sdk/python/examples/owner_grant.py
-```
+## Make the decision
 
-## Make the decisions
+1. **Choose what the agent can discover.** List the issue-read operation for the paired agent if it needs to find it. A listing lets the agent learn what inputs a read requires.
+2. **Review the requested scope.** Check the agent identity, provider account, operation and issue ID. Reading an issue and posting a comment have different effects.
+3. **Set the limits.** For a single lookup, approve one read of that issue with a short expiry. If the requested scope is too broad, narrow it where supported or deny the request. For recurring work, choose a standing grant with the intended targets, duration and allowance.
+4. **Check the outcome.** Find the request in the wallet’s task history. A completed read means the wallet returned the allowed fields. The requesting app is responsible for delivering the answer to its user.
 
-1. Confirm pairing when prompted. The example verifies the agent and lists the resource-status operation for it. Pairing itself creates zero grants.
-2. Read the proposed scope on the terminal. The agent may read **resource 7**, up to **two times** within **five minutes**. Press Enter to approve the pending request. The wallet completes that first read. Check the displayed result for `status: available` and `reads: 1`.
-3. Press Enter to revoke the grant. The example sends a fresh signed request for resource 7 under the same grant. Expect HTTP 403. It also checks that the grant is revoked and only one call was used.
+## Withdraw access
 
-This exercise puts the owner prompts and the simulated caller in one terminal. In your own setup, keep the owner control token on the wallet machine. The external app authenticates with its agent signer.
+Revoke the grant when the work ends. To check revocation, use a fresh request against a grant that still had a use remaining. Retrieving the result of an earlier task can still succeed. Check for other grants that independently authorize the same action.
 
-Next, [set up a persistent wallet](run-a-wallet.md) or [manage accounts, agents and grants](accounts-and-access.md).
+See [accounts and access](accounts-and-access.md) for the difference between revoking a grant, disconnecting an agent and removing an account. To rehearse those decisions with sample data, try the [optional grant exercise](../source-walkthroughs.md#approve-and-revoke-a-test-grant).

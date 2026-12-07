@@ -1,11 +1,11 @@
 ---
 title: Discover operations for this agent
 ---
-A user can type “What’s the title of HER-7?” The app knows which wallet the user selected. The runtime can learn the operation name and required inputs from the wallet during that task.
+A user can ask for the title of an issue by its ID. The app knows which wallet the user selected. The runtime can learn the operation name and required inputs from the wallet during that task.
 
 ## Bind, verify and discover
 
-Create a `SignetClient` for the selected wallet DID, its endpoint and the calling agent DID. The direct transport takes an HTTP client and the agent’s signer. A governed runtime can supply its own transport. With a configured client and a publicly resolvable wallet:
+The runtime uses the selected wallet DID and endpoint, along with the calling agent’s signing capability. It verifies the public card, then sends an authenticated extended-card request. In a Python integration, a configured `SignetClient` performs these steps as follows.
 
 ```python
 history = await client.verify_peer()
