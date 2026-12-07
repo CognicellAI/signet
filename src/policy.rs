@@ -267,6 +267,11 @@ pub struct TaskRecord {
 }
 
 impl TaskRecord {
+    pub(crate) fn summarize_args(&self, registry: &CapabilityRegistry) -> Option<Value> {
+        let adapter = registry.get(self.op.as_deref()?).ok()?;
+        adapter.summarize_args(self.payload.get("args")?).ok()
+    }
+
     pub fn is_terminal(&self) -> bool {
         matches!(
             self.state.as_str(),
@@ -349,7 +354,7 @@ pub struct TaskFilter {
     pub iss: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskApproval {
     #[serde(default)]
@@ -367,6 +372,17 @@ pub struct TaskApproval {
     #[serde(default)]
     pub approval_ttl: Option<i64>,
 }
+
+#[derive(Debug)]
+pub(crate) struct StandingGrantOverrides;
+
+impl std::fmt::Display for StandingGrantOverrides {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("existing-grant approval requires an empty approval object")
+    }
+}
+
+impl std::error::Error for StandingGrantOverrides {}
 
 #[derive(Debug, Clone)]
 pub enum TaskTransition {
@@ -401,6 +417,7 @@ pub trait PolicyStore: Send + Sync {
         visibility: Option<CardVisibility>,
     ) -> Result<WalletSettings>;
     async fn list_policies(&self) -> Result<Vec<StoredPolicy>>;
+    async fn policy_snapshot(&self) -> Result<(PolicySettings, Vec<StoredPolicy>)>;
     async fn set_policy(&self, id: &str, source: &str, enabled: bool) -> Result<StoredPolicy>;
     async fn delete_policy(&self, id: &str) -> Result<bool>;
     async fn update_settings_with_policy(
@@ -854,6 +871,13 @@ impl PolicyStore for SqlitePolicyStore {
 
     async fn list_policies(&self) -> Result<Vec<StoredPolicy>> {
         self.read_policies(&mut *self.pool.acquire().await?).await
+    }
+
+    async fn policy_snapshot(&self) -> Result<(PolicySettings, Vec<StoredPolicy>)> {
+        let mut tx = self.pool.begin().await?;
+        let state = policy_state(&mut tx, &self.wallet_scid).await?;
+        tx.commit().await?;
+        Ok((state.settings, state.policies))
     }
 
     async fn set_policy(&self, id: &str, source: &str, enabled: bool) -> Result<StoredPolicy> {
@@ -1671,6 +1695,9 @@ impl PolicyStore for SqlitePolicyStore {
             before.state == STATE_AUTH_REQUIRED,
             "task is not awaiting approval"
         );
+        if before.grant_id.is_some() && approval != &TaskApproval::default() {
+            return Err(StandingGrantOverrides.into());
+        }
         let op = before.op.as_deref().context("task missing operation")?;
         let adapter = registry.get(op)?;
         let args = before.payload.get("args").context("task missing args")?;

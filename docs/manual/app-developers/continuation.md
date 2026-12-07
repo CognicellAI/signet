@@ -54,3 +54,5 @@ if outcome.state == "TASK_STATE_AUTH_REQUIRED":
 ```
 
 In chat/agent apps, keep your app's `context_id` / `task_id` linked to Signet's `outcome.task_id` so resuming after approval delivers the result back to the exact user and conversation that requested it.
+
+The [Stripe Test Mode field guide](../field-guides/stripe-refunds.md) walks through approval, an idempotent retry, and reconciliation of an ambiguous provider response.

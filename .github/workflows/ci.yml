@@ -46,9 +46,10 @@ jobs:
       - name: Test Python SDK and runtime adapters
         env:
           PYTHONPATH: ${{ github.workspace }}/sdk/python/examples
+          SIGNET_CORE: ${{ github.workspace }}/target/debug/signet-core
         run: |
-          uv pip install --system pytest pytest-asyncio -e ./sdk/python -e ./adapters/google_adk -e ./adapters/langchain
-          python3 -m pytest sdk/python/tests adapters/google_adk/tests adapters/langchain/tests
+          uv pip install --system pytest pytest-asyncio -e ./sdk/python -e './sdk/owner[web]' -e ./adapters/google_adk -e ./adapters/langchain
+          python3 -m pytest sdk/python/tests sdk/owner/tests adapters/google_adk/tests adapters/langchain/tests
 
   audit:
     name: Cargo security audit

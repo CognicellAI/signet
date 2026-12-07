@@ -5,6 +5,8 @@ A wallet owner decides who may use a credential. A wallet operator runs the serv
 
 ![Signet wallet containers and local stores: Signet core separates SQLite policy state from the age-encrypted vault and owner-only manifest files.](../../architecture/c4-containers.png)
 
+Use the [Owner Companion](owner-companion.md) for browser and terminal controls on the wallet host. The API examples below also work directly with a running wallet.
+
 ## Storage layout and encryption
 
 Every Signet wallet directory (`--dir DIRECTORY`) requires owner-only permissions (`0700` on Unix) and stores five artifacts:
@@ -60,3 +62,5 @@ Stop the wallet before exporting or migrating. Restore into a **new empty direct
 | New DID domain | `migrate-domain --new-address https://new-home.example --service-url https://new-home.example/a2a` (optional `--rotate-key`) | Updates `wallet_did` while preserving immutable `wallet_scid` and existing grants. Old-DID `aud` proofs are rejected; rotate upstream provider secrets if exiting an untrusted host. |
 
 For a disposable setup on loopback, see the [loopback wallet example](../source-walkthroughs.md#start-a-wallet-on-loopback).
+
+For a cross-machine acceptance checklist and tunnel setup, follow the [public HTTPS field guide](../field-guides/expose-wallet.md).

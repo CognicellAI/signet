@@ -28,7 +28,7 @@ Ship a **`signet-owner` Python package** (typed Owner Control API client + SSE c
 `:8091`'s CSRF posture (`src/owner.rs` `browser_headers_safe`) **rejects every request carrying an `Origin` header** and any `Sec-Fetch-Site` other than `none`—and browsers always attach `Origin` to same-origin `fetch` mutations. That is intentional: it makes `:8091` unreachable from any browser page. Therefore the Owner Web UI must be a **loopback BFF** (the same architecture proven by `examples/finbrief/web.py`):
 - The browser talks only to the BFF's own loopback port, authenticated by a short-lived session cookie + CSRF token issued by the BFF.
 - The BFF holds `owner.token` server-side (read from the wallet directory or entered once per BFF process) and performs all `:8091` calls via `OwnerClient`—so `owner.token` never reaches any browser.
-- `:8091` sees only server-side requests with no `Origin` header, exactly as today. **Zero changes to `signet-core`.**
+- The BFF calls `:8091` from the wallet host. The Owner API provides the adapter’s approval summary and discovery eligibility to the BFF, and validates the owner’s approval against the kind of grant.
 
 ### Scope guardrails (what this proposal deliberately does *not* do)
 - **No new trust surface:** the UI/CLI bind to loopback like `:8091` itself; remote access remains the operator's reverse-proxy decision (out of scope, documented only).
@@ -44,9 +44,9 @@ Each screen maps 1:1 to existing `:8091` endpoints (see `docs/manual/reference/o
 2. **Connect an agent** — paste/scan the app's Connect payload → `POST /connect/inspect` (show verified `app_origin`, `agent_did`, `account_label`, pre-rotation & portable posture) → explicit Confirm (`POST /connect/confirm`) → hand back `connect_proof`.
 3. **Accounts & OAuth** — `GET /accounts`, `POST /oauth/start` (open `authorization_url`), `DELETE /accounts/{handle}` with linked-grant warning.
 4. **Connector packs** — `GET /packs`, drop-in bundle install (`POST /packs`, `expected_publisher` / `allow_unsigned`), per-pack receipt + operation list, `MAX_MANIFESTS`/`MAX_OPERATIONS` headroom.
-5. **Agents & discovery listings** — `GET /agents`, `GET/PUT /agents/{did}/operation-listings` with a `discovery_safe`-aware operation picker (`GET /wallet` `OperationSpec` omits a `discovery_safe` flag today, so the BFF checks `input_schema` locally for `enum` / description bounds and surfaces `PUT` rejections cleanly).
+5. **Agents & discovery listings** — `GET /agents`, `GET/PUT /agents/{did}/operation-listings` with an operation picker that reads each operation’s `discovery_eligible` flag from `GET /wallet`.
 6. **Grants** — `GET /grants` with usage/budget/expiry bars, one-click `POST /grants/{id}/revoke`.
-7. **Approvals inbox (primary screen)** — live `TASK_STATE_AUTH_REQUIRED` cards showing `op`, `target_ref`, requester DID/`app_origin`, requested `limit_calls`/`budget_max`/`expires_in`; **Approve / Narrow (edit limits inline) / Deny** via `POST /tasks/{id}/approve` / `deny`.
+7. **Approvals inbox (primary screen)** — live `TASK_STATE_AUTH_REQUIRED` cards show the action summary, target, requester DID and origin, and applicable limits. The owner can approve, narrow, or deny a new grant. For step-up on an existing grant the owner can approve or deny the invocation under its current limits.
 8. **Policies** — `GET/POST/DELETE /api/v1/policies` with a Rego editor (syntax check feedback from install errors), `wallet_labels` / `agent_labels` editors, and AuthZEN `pdp_mode`/`pdp_url` configuration.
 9. **Backup & migration runbook** — copy-pasteable `signet-core export` / `restore --handoff` / `migrate-service` / `migrate-domain` command sequences (these require a stopped wallet and the wallet passphrase, so the UI guides the owner through them in a terminal rather than executing them itself).
 
@@ -78,7 +78,7 @@ Subcommands: `watch`, `tasks ls|approve|deny`, `grants ls|revoke`, `packs ls|add
 | **Gate 1 — `signet-owner` package** | Typed `OwnerClient` + SSE stream + models for every `:8091` route; typed errors mirroring `InstallConflict` / `PolicyDenied` reasons. | Round-trip tests against a live `signet-core serve` fixture covering every route in `docs/manual/reference/owner-api.md`; SSE reconnect + task/event reconciliation across a wallet restart. |
 | **Gate 2 — Owner Web UI** | Screens 1–9 above as a loopback BFF, dark/light CognicellAI styling matching the manual site. | Playwright walkthrough reproducing the manual's *"Give an agent limited access"* journey end-to-end (pair → list → approve → revoke → 403) with zero terminal commands. |
 | **Gate 3 — `signet-approve` CLI** | `watch` + task/grant/pack/policy/listing/account subcommands. | Scripted TTY test: approve one JIT task, narrow a second, deny a third; revoke a grant and observe the next call fail `403`. |
-| **Gate 4 — Docs & packaging** | `docs/manual/wallet-owners/` updated to lead with the companion (keeping `curl` as the fallback); PyPI publish for `signet-owner`. | Fresh-machine test: `pip install signet-owner` + wallet running → full owner journey with no source checkout. |
+| **Gate 4 — Docs & packaging** | Owner manual, published `signet-owner` distribution with optional browser dependencies. | On a fresh machine with a running wallet, install `signet-owner[web]` from PyPI and complete the browser journey. The base `signet-owner` install covers the SDK and CLI. PyPI publication and this public-index check are pending. |
 
 ## 6. Success Metric (from `docs/stakeholders.md`)
 

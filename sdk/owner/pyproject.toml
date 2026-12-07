@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "signet-owner"
+version = "0.1.0"
+description = "Loopback owner client, web companion, and approval CLI for Signet"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+requires-python = ">=3.11"
+dependencies = ["httpx>=0.27,<1"]
+
+[project.optional-dependencies]
+web = ["starlette>=0.40,<1", "uvicorn>=0.32,<1"]
+
+[project.scripts]
+signet-approve = "signet_owner.cli:main"
+
+[project.urls]
+Homepage = "https://cognicellai.github.io/signet/"
+Repository = "https://github.com/CognicellAI/signet"
+
+[tool.setuptools.package-data]
+signet_owner = ["py.typed", "*.css", "*.js"]
