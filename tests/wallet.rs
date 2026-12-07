@@ -5,8 +5,7 @@ use axum::{
     extract::State,
     http::StatusCode,
     routing::{get, post},
-};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+};use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde_json::{Value, json};
 use signet_core::{
     a2a,
@@ -83,6 +82,13 @@ async fn sign_request_proof(
         exp: t + 60,
     };
     agent.sign(typ, &serde_json::to_value(claims)?).await
+}
+
+fn signet_proof(token: &str) -> runtime::RequestProofHeaders {
+    runtime::RequestProofHeaders {
+        authorization: vec![format!("SignetProof {token}")],
+        ..Default::default()
+    }
 }
 
 async fn signed_connect(
@@ -215,13 +221,13 @@ async fn eddsa_es256_ags_proof_verification_and_rotation() -> Result<()> {
     let body = br#"{"jsonrpc":"2.0","id":"1","method":"GetTask","params":{"id":"tsk_missing"}}"#;
     let ed_proof = sign_request_proof(&ed_agent, &wallet_id.did, body, REQUEST_PROOF_TYP).await?;
     let (_, claims) = svc
-        .verify_a2a_request(Some(&format!("SignetProof {ed_proof}")), body)
+        .verify_a2a_request(&signet_proof(&ed_proof), body)
         .await?;
     assert_eq!(claims.iss, ed_agent.did);
 
     // Replay with exact same jti fails.
     assert!(
-        svc.verify_a2a_request(Some(&format!("SignetProof {ed_proof}")), body)
+        svc.verify_a2a_request(&signet_proof(&ed_proof), body)
             .await
             .is_err()
     );
@@ -230,14 +236,14 @@ async fn eddsa_es256_ags_proof_verification_and_rotation() -> Result<()> {
     let p256_proof = sign_request_proof(&p256_agent, &wallet_id.did, body, AGS_REQUEST_PROOF_TYP).await?;
     assert!(
         svc.verify_a2a_request(
-            Some(&format!("SignetProof {p256_proof}")),
+            &signet_proof(&p256_proof),
             br#"{"jsonrpc":"2.0","id":"1","method":"GetTask","params":{"id":"tsk_other"}}"#
         )
         .await
         .is_err()
     );
     // Valid body succeeds for ES256 + ags-request-proof+jwt.
-    svc.verify_a2a_request(Some(&format!("SignetProof {p256_proof}")), body)
+    svc.verify_a2a_request(&signet_proof(&p256_proof), body)
         .await?;
 
     // Rotate ed_agent's authentication key cleanly and verify forward history update + rollback rejection.
@@ -258,14 +264,141 @@ async fn eddsa_es256_ags_proof_verification_and_rotation() -> Result<()> {
     );
     // Proof signed with the NEW rotated key succeeds immediately.
     let rot_proof = sign_request_proof(&rotated_agent, &wallet_id.did, body, REQUEST_PROOF_TYP).await?;
-    svc.verify_a2a_request(Some(&format!("SignetProof {rot_proof}")), body)
+    svc.verify_a2a_request(&signet_proof(&rot_proof), body)
         .await?;
     // Proof signed with the OLD revoked key fails!
     let stale_proof = sign_request_proof(&ed_agent, &wallet_id.did, body, REQUEST_PROOF_TYP).await?;
     assert!(
-        svc.verify_a2a_request(Some(&format!("SignetProof {stale_proof}")), body)
+        svc.verify_a2a_request(&signet_proof(&stale_proof), body)
             .await
             .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rfc9421_http_message_signature_profile() -> Result<()> {
+    let dir = tempdir()?;
+    let mirror = dir.path().join("mirror");
+    std::fs::create_dir_all(&mirror)?;
+    let wdir = dir.path().join("wallet");
+    let wallet_id = init_wallet_dir(&wdir, "https://wallet.example", false).await?;
+
+    let ed_agent = LocalIdentity::create("https://ed-agent.example", false).await?;
+    let p256_agent = LocalIdentity::create("https://p256-agent.example", true).await?;
+    write_mirror(&mirror, &ed_agent.did, &ed_agent.history)?;
+    write_mirror(&mirror, &p256_agent.did, &p256_agent.history)?;
+    let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
+    browser_connect(&svc, &ed_agent, "https://app.example", "alice@acme.com").await?;
+    browser_connect(&svc, &p256_agent, "https://app.example", "alice@acme.com").await?;
+
+    let body = br#"{"jsonrpc":"2.0","id":"1","method":"GetTask","params":{"id":"tsk_missing"}}"#;
+
+    // Ed25519 round-trip: headers verify and bind the exact raw body.
+    let ed_headers = runtime::RequestProofHeaders::http_message(
+        &ed_agent.sign_http_message(&wallet_id.did, body).await?,
+    );
+    let (hdr, claims) = svc.verify_a2a_request(&ed_headers, body).await?;
+    assert_eq!(hdr.typ, "rfc9421");
+    assert_eq!(hdr.alg, "ed25519");
+    assert_eq!(claims.iss, ed_agent.did);
+    assert_eq!(claims.content_sha256, identity::sha256_hex(body));
+
+    // P-256 round-trip.
+    let p256_headers = runtime::RequestProofHeaders::http_message(
+        &p256_agent.sign_http_message(&wallet_id.did, body).await?,
+    );
+    let (hdr, _) = svc.verify_a2a_request(&p256_headers, body).await?;
+    assert_eq!(hdr.alg, "ecdsa-p256-sha256");
+
+    // Replaying the exact same nonce fails.
+    assert!(
+        svc.verify_a2a_request(&ed_headers, body)
+            .await
+            .is_err()
+    );
+
+    // Tampered body fails the signed Content-Digest.
+    let tampered = runtime::RequestProofHeaders::http_message(
+        &p256_agent.sign_http_message(&wallet_id.did, body).await?,
+    );
+    assert!(
+        svc.verify_a2a_request(
+            &tampered,
+            br#"{"jsonrpc":"2.0","id":"1","method":"GetTask","params":{"id":"tsk_other"}}"#
+        )
+        .await
+        .is_err()
+    );
+
+    // A proof addressed to a different wallet fails the audience check.
+    let other_headers = runtime::RequestProofHeaders::http_message(
+        &ed_agent
+            .sign_http_message("did:webvh:QmOther:other.example", body)
+            .await?,
+    );
+    assert!(
+        svc.verify_a2a_request(&other_headers, body)
+            .await
+            .is_err()
+    );
+
+    // Presenting both Authorization and RFC 9421 headers fails closed.
+    let mut dual = runtime::RequestProofHeaders::http_message(
+        &ed_agent.sign_http_message(&wallet_id.did, body).await?,
+    );
+    dual.authorization = vec!["Bearer abcd.efgh.ijkl".into()];
+    assert!(svc.verify_a2a_request(&dual, body).await.is_err());
+
+    // Duplicate signature headers fail closed.
+    let mut duplicated = runtime::RequestProofHeaders::http_message(
+        &ed_agent.sign_http_message(&wallet_id.did, body).await?,
+    );
+    duplicated.signature.push(duplicated.signature[0].clone());
+    assert!(
+        svc.verify_a2a_request(&duplicated, body)
+            .await
+            .is_err()
+    );
+
+    // A covered component outside the strict profile (proxy-rewritten @authority) fails.
+    let rogue_input = format!(
+        "sig1=(\"content-digest\" \"@authority\");alg=\"ed25519\";created={};expires={};keyid=\"{}\";nonce=\"{}\";tag=\"request-integrity\"",
+        identity::now(),
+        identity::now() + 60,
+        ed_agent.kid(),
+        identity::nonce()
+    );
+    let rogue = runtime::RequestProofHeaders {
+        signature_input: vec![rogue_input],
+        signature: vec![format!("sig1=:{}:", "A".repeat(86) + "==")],
+        content_digest: vec![format!(
+            "sha-256=:{}:",
+            base64::engine::general_purpose::STANDARD.encode(identity::sha256_bytes(body))
+        )],
+        a2a_target_did: vec![wallet_id.did.clone()],
+        authorization: Vec::new(),
+    };
+    assert!(
+        svc.verify_a2a_request(&rogue, body)
+            .await
+            .is_err()
+    );
+
+    // The signed agent card advertises both transport profiles.
+    let card = svc.build_signed_agent_card().await?;
+    let params = &card["capabilities"]["extensions"][0]["params"];
+    let profiles: Vec<&str> = params["proof_profiles"]
+        .as_array()
+        .expect("proof_profiles")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(profiles.contains(&"rfc9421"));
+    assert!(profiles.contains(&"request-proof+jwt"));
+    assert_eq!(
+        params["rfc9421"]["required_components"][0],
+        "content-digest"
     );
     Ok(())
 }

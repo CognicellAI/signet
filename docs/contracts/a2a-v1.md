@@ -23,7 +23,7 @@ Body limit on `POST /a2a`: **64 KiB**. Unauthenticated or unconnected callers on
 ## 2. DID-Signed A2A 1.0 Agent Card
 
 - **`supportedInterfaces[0]`:** `{ "url": "<public_base_url>/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }`
-- **`capabilities.extensions`:** Includes `{ "uri": "urn:signet:protocol:v1", "required": true, "params": { "wallet_did", "wallet_scid", "proof_header": "Authorization", "proof_scheme": "Bearer", "proof_profiles": ["request-proof+jwt", "ags-request-proof+jwt"], "supported_algs": ["EdDSA", "ES256"] } }`.
+- **`capabilities.extensions`:** Includes `{ "uri": "urn:signet:protocol:v1", "required": true, "params": { "wallet_did", "wallet_scid", "proof_header": "Authorization", "proof_scheme": "Bearer", "proof_profiles": ["rfc9421", "request-proof+jwt", "ags-request-proof+jwt"], "supported_algs": ["EdDSA", "ES256"], "rfc9421": { "headers": ["content-digest", "a2a-target-did", "signature-input", "signature"], "required_components": ["content-digest", "a2a-target-did"], "supported_algs": ["ed25519", "ecdsa-p256-sha256"], "tag": "request-integrity" } } }`.
 - **`securitySchemes` & `securityRequirements`:** `{ "bearer": { "httpAuthSecurityScheme": { "scheme": "Bearer", "bearerFormat": "request-proof+jwt" } } }` and `[{ "schemes": { "bearer": { "list": [] } } }]`.
 - **`skills` visibility (`agent_card_visibility`):**
   - `minimal` (default): `signet.grant.request.v1` only.
@@ -32,7 +32,22 @@ Body limit on `POST /a2a`: **64 KiB**. Unauthenticated or unconnected callers on
 
 ---
 
-## 3. Header Authentication (`Authorization: Bearer <jws>`)
+## 3. Request Proof (RFC 9421 + RFC 9530 primary; `Authorization: Bearer <jws>` compatible)
+
+Every `POST /a2a` call carries exactly **one** request proof, computed over the exact raw HTTP request body bytes and bound to the wallet DID. Presenting both profiles at once fails closed (`401`).
+
+### 3.1 Profile `rfc9421` (primary; IETF RFC 9421 + RFC 9530)
+
+Headers: `Content-Digest`, `A2A-Target-DID`, `Signature-Input`, `Signature` — no `Authorization` header, so gateways that reserve or strip `Authorization` never collide with the proof.
+
+- **`Signature-Input: <label>=(...);...` / `Signature: <label>=:<b64>:`** — exactly one matching label; signature is 64 raw bytes.
+- **Covered components:** `content-digest` and `a2a-target-did` required; `@method` optional. All other components (including derived, proxy-rewritten ones) and per-component parameters are rejected.
+- **`Content-Digest` (RFC 9530):** exactly one `sha-256` member as an RFC 8941 byte sequence over the exact raw body.
+- **`A2A-Target-DID`:** single value equal to the wallet's active `did:webvh` (audience binding on all six A2A methods).
+- **Signature metadata:** `alg` in `{"ed25519", "ecdsa-p256-sha256"}`, `keyid` = `<iss>#<fragment>`, `tag` = `"request-integrity"`, `nonce` single-use (`16..=128` URL-safe chars), `created`/`expires` with `1 <= expires - created <= 120` and `±30s` skew.
+- The signature base follows RFC 9421 §2.5 over the covered component values plus `@signature-params` **verbatim** (covered list + parameters, exactly as in the header).
+
+### 3.2 Profile `request-proof+jwt` (bearer; unchanged)
 
 Clients send `Authorization: Bearer <compact_jws>` on every `POST /a2a` call. The wallet also accepts the legacy `SignetProof` prefix for compatibility.
 
@@ -44,6 +59,8 @@ Clients send `Authorization: Bearer <compact_jws>` on every `POST /a2a` call. Th
   - `content_sha256`: Lowercase 64-char hex SHA-256 of the exact raw HTTP request body bytes
   - `jti`: Unique per-transmission nonce (`16..=128` URL-safe chars)
   - `iat`, `exp`: `exp - iat <= 120s`, `iat <= now + 30s`, `exp > now - 30s`
+
+Both profiles resolve keys through the same pinned `did:webvh` verifier, share the single-use nonce store (`proof_typ: "rfc9421"` in audit fields distinguishes transports), and produce identical downstream authorization semantics.
 
 ---
 

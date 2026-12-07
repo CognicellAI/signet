@@ -27,13 +27,18 @@ All Signet wallets and external agents identify themselves using **`did:webvh`**
    - Unconnected callers on public `/a2a` are rejected immediately with `403` and never create approval queue spam.
 3. **Grants (`PolicyStore`):** Grants are bound to `(wallet_scid, agent_did, credential_handle, op, target_json)`, enforcing call limits (`limit_calls`), optional cumulative spend caps (`budget_max`), expiry (`expires_at`), optional `pinned_kid`, and `step_up` (`auto` vs. interactive approval).
 
-## 3. Single wire proof contract (`Authorization: Bearer <jws>`)
+## 3. Single wire proof contract (exact-body request integrity)
 
-Every A2A 1.0 JSON-RPC request (`SendMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) carries a compact JWS in `Authorization: Bearer <jws>`:
+Every A2A 1.0 JSON-RPC request (`SendMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) carries exactly **one** request proof, computed over the exact raw HTTP request body bytes and bound to the active wallet DID. Implementations accept two transport profiles and fail closed if both appear on one request:
+
+**Profile `rfc9421` (primary; IETF RFC 9421 + RFC 9530):** `Signature-Input` / `Signature` with exactly one label, covered components `content-digest` + `a2a-target-did` (optional `@method`, nothing proxy-rewritten), `Content-Digest: sha-256=:<std-base64>:` over the exact raw body, `A2A-Target-DID` equal to the wallet DID, `alg` in `{"ed25519", "ecdsa-p256-sha256"}`, `keyid`, `tag: "request-integrity"`, single-use `nonce`, and `created`/`expires` (`expires - created <= 120s`, `±30s` skew). The RFC 9421 §2.5 signature base reproduces the header values plus `@signature-params` verbatim.
+
+**Profile `request-proof+jwt` (bearer):** compact JWS in `Authorization: Bearer <jws>`:
 
 - **Protected header:** `alg` in `{"EdDSA", "ES256"}`, `typ` in `{"request-proof+jwt", "ags-request-proof+jwt"}`, `kid`.
 - **Claims (zero Signet-specific fields):** `iss` (agent DID), `aud` (active wallet DID), `purpose: "request-integrity"`, `content_sha256` (lowercase hex SHA-256 of the exact raw HTTP JSON-RPC request body bytes), `jti` (unique nonce), `iat`, `exp` (`exp - iat <= 120s`, `±30s` skew).
-- **Atomic wire replay protection:** `(iss, jti)` is inserted atomically into `nonces` until `exp + 30s`; duplicate `jti` fails closed.
+
+**Shared replay protection:** the nonce (`jti` or RFC 9421 `nonce`) is inserted atomically into `nonces` per `(iss, nonce)` until `exp + 30s`; duplicates fail closed in both profiles.
 
 ## 4. Unified `Task` engine, business idempotency & `CapabilityAdapter`
 
@@ -55,6 +60,7 @@ Every A2A 1.0 JSON-RPC request (`SendMessage`, `GetTask`, `CancelTask`, `Subscri
 |---|---|
 | Strict A2A 1.0 & `a2a` CLI interop | Independent A2A 1.0 client verifies DID-signed Agent Card, `SendMessage`, `GetTask`, `CancelTask`, and `SubscribeToTask`. |
 | `EdDSA` + `ES256` & AGS proof parity | Both `request-proof+jwt` (`EdDSA`/`ES256`) and `ags-request-proof+jwt` (`EdDSA`, path-based `did:webvh`, `#authentication`) verify identically; body mutation fails `content_sha256`. |
+| RFC 9421 + RFC 9530 profile | `Signature-Input`/`Signature` over `content-digest` + `a2a-target-did` verifies for `ed25519` and `ecdsa-p256-sha256`; tampered body, wrong `A2A-Target-DID`, replayed `nonce`, unsupported covered components, and dual `Authorization`+`Signature` all fail closed. |
 | Browser Connect CSRF & spam defense | Simultaneous Connect attempts bind strictly to verified `app_origin` + `account_label`; unconnected `/a2a` calls fail `403` with zero pending tasks. |
 | Policy deadlines and denials | A shortened approval deadline applies from task creation and cancels an overdue request without reserving quota. A standing-grant denial and an existing-task retry can return while another transaction holds the task store's writer lock. |
 | Business idempotency & cumulative budget | Retrying a lost response with fresh `jti` and same `request_id` recovers the original task with zero Stripe double-refund; mutated `request_id` fails `409`; cumulative `budget_max` blocks over-budget split calls. |

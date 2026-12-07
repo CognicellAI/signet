@@ -22,10 +22,22 @@ pub const REQUEST_PROOF_TYPS: [&str; 2] = [REQUEST_PROOF_TYP, AGS_REQUEST_PROOF_
 pub const CONNECT_PROOF_TYP: &str = "signet-connect-proof+jwt";
 pub const REQUEST_INTEGRITY_PURPOSE: &str = "request-integrity";
 pub const PEER_ONBOARDING_PURPOSE: &str = "peer-onboarding";
+/// Synthetic `Header::typ` recorded for the RFC 9421 transport proof profile.
+pub const RFC9421_PROFILE: &str = "rfc9421";
+/// Signature algorithms accepted in the strict RFC 9421 `/a2a` profile.
+pub const RFC9421_SUPPORTED_ALGS: [&str; 2] = ["ed25519", "ecdsa-p256-sha256"];
+/// Component identifiers accepted in the strict RFC 9421 `/a2a` profile
+/// (proxy-safe: never `@authority` or `@target-uri`).
+pub const RFC9421_REQUIRED_COMPONENTS: [&str; 2] = ["content-digest", "a2a-target-did"];
 
 pub fn sha256_hex(input: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(input))
+}
+
+pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(input).into()
 }
 
 pub fn now() -> i64 {
@@ -495,6 +507,535 @@ pub fn verify_agent_card(card: &Value, hist: &History) -> Result<()> {
     verify_sig_bytes(&hdr.alg, multibase, signing_input.as_bytes(), &sig)
 }
 
+// ---------- RFC 9421 HTTP Message Signatures + RFC 9530 Content-Digest ----------
+//
+// Strict `/a2a` profile: exactly one signature label, covered components limited
+// to `content-digest`, `a2a-target-did` and optional `@method` (never proxy-rewritten
+// derived components), `tag` fixed to the request-integrity purpose, and the raw
+// body bound through the signed `Content-Digest` byte sequence.
+
+const B64STD: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+const RFC9421_LABEL: &str = "sig1";
+const RFC9421_ALLOWED_COMPONENTS: [&str; 3] = ["content-digest", "a2a-target-did", "@method"];
+
+/// Structured-field parse failure carrying the deterministic audit reason code.
+#[derive(Debug)]
+pub struct HttpSignatureError {
+    pub reason: &'static str,
+    pub message: String,
+}
+
+impl std::fmt::Display for HttpSignatureError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.message, self.reason)
+    }
+}
+
+impl std::error::Error for HttpSignatureError {}
+
+fn sig_err<T>(reason: &'static str, message: impl Into<String>) -> Result<T, HttpSignatureError> {
+    Err(HttpSignatureError {
+        reason,
+        message: message.into(),
+    })
+}
+
+/// The four RFC 9421 header values for one `POST /a2a` transmission, exactly as transmitted.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HttpMessageProof {
+    #[serde(rename = "content-digest")]
+    pub content_digest: String,
+    #[serde(rename = "a2a-target-did")]
+    pub a2a_target_did: String,
+    #[serde(rename = "signature-input")]
+    pub signature_input: String,
+    #[serde(rename = "signature")]
+    pub signature: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedMessageSignature {
+    pub alg: String,
+    pub kid: String,
+    pub created: i64,
+    pub expires: i64,
+    pub nonce: String,
+    pub tag: String,
+    pub covered: Vec<String>,
+    pub signature: Vec<u8>,
+    /// Verbatim signature-parameters substring; the signature base must reproduce
+    /// these exact bytes per RFC 9421 §2.5.
+    pub params_raw: String,
+}
+
+fn split_top_level<'a>(
+    value: &'a str,
+    sep: char,
+) -> std::result::Result<Vec<&'a str>, HttpSignatureError> {
+    let mut members = Vec::new();
+    let mut start = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (i, ch) in value.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = true,
+            c if c == sep => {
+                members.push(&value[start..i]);
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    members.push(&value[start..]);
+    Ok(members)
+}
+
+fn is_token_char(b: u8) -> bool {
+    matches!(
+        b,
+        b'!' | b'#'
+            | b'$'
+            | b'%'
+            | b'&'
+            | b'\''
+            | b'*'
+            | b'+'
+            | b'-'
+            | b'.'
+            | b'^'
+            | b'_'
+            | b'`'
+            | b'|'
+            | b'~'
+    ) || b.is_ascii_alphanumeric()
+}
+
+/// Parse an RFC 8941 quoted string starting at `input[0] == '"'`.
+fn parse_quoted(input: &str) -> std::result::Result<(String, &str), HttpSignatureError> {
+    let rest = input
+        .strip_prefix('"')
+        .ok_or_else(|| HttpSignatureError {
+            reason: "malformed_signature_input",
+            message: "expected quoted string".into(),
+        })?;
+    let mut out = String::new();
+    let mut escaped = false;
+    for (i, ch) in rest.char_indices() {
+        if escaped {
+            if !matches!(ch, '"' | '\\') {
+                return sig_err(
+                    "malformed_signature_input",
+                    "invalid escape in quoted string",
+                );
+            }
+            out.push(ch);
+            escaped = false;
+        } else {
+            match ch {
+                '\\' => escaped = true,
+                '"' => return Ok((out, &rest[i + 1..])),
+                c if (c as u32) >= 0x20 && c != '\x7F' => out.push(c),
+                _ => {
+                    return sig_err(
+                        "malformed_signature_input",
+                        "control character in quoted string",
+                    )
+                }
+            }
+        }
+    }
+    sig_err("malformed_signature_input", "unterminated quoted string")
+}
+
+#[derive(Debug, Clone)]
+enum SfValue {
+    Str(String),
+    Integer(i64),
+}
+
+fn parse_params(
+    raw: &str,
+) -> std::result::Result<Vec<(String, SfValue)>, HttpSignatureError> {
+    let mut out = Vec::new();
+    for member in split_top_level(raw, ';')? {
+        let member = member.trim();
+        if member.is_empty() {
+            return sig_err("malformed_signature_input", "empty signature parameter");
+        }
+        let (key, rest) = match member.split_once('=') {
+            Some((k, r)) => (k.trim().to_ascii_lowercase(), Some(r.trim())),
+            None => (member.to_ascii_lowercase(), None),
+        };
+        ensure_token_key(&key)?;
+        let value = match rest {
+            None => SfValue::Str(String::new()),
+            Some(v) => {
+                if let Some(s) = v.strip_prefix('"') {
+                    let _ = s;
+                    let (decoded, remainder) = parse_quoted(v)?;
+                    if !remainder.trim().is_empty() {
+                        return sig_err(
+                            "malformed_signature_input",
+                            "trailing characters after string parameter",
+                        );
+                    }
+                    SfValue::Str(decoded)
+                } else if v == "?true" || v == "?false" {
+                    SfValue::Str(v.to_owned())
+                } else if v.starts_with('-')
+                    || v.starts_with(|c: char| c.is_ascii_digit())
+                {
+                    let parsed: i64 = v
+                        .parse()
+                        .map_err(|_| HttpSignatureError {
+                            reason: "malformed_signature_input",
+                            message: "invalid integer parameter".into(),
+                        })?;
+                    SfValue::Integer(parsed)
+                } else {
+                    if !v.bytes().all(is_token_char) {
+                        return sig_err(
+                            "malformed_signature_input",
+                            "invalid parameter value",
+                        );
+                    }
+                    SfValue::Str(v.to_owned())
+                }
+            }
+        };
+        out.push((key, value));
+    }
+    Ok(out)
+}
+
+fn ensure_token_key(key: &str) -> std::result::Result<(), HttpSignatureError> {
+    if key.is_empty() || !key.bytes().all(is_token_char) {
+        return sig_err("malformed_signature_input", "invalid parameter key");
+    }
+    Ok(())
+}
+
+fn parse_covered_list(
+    input: &str,
+) -> std::result::Result<(Vec<String>, &str), HttpSignatureError> {
+    let mut rest = input.strip_prefix('(').ok_or_else(|| HttpSignatureError {
+        reason: "malformed_signature_input",
+        message: "expected covered component list".into(),
+    })?;
+    let mut covered = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if rest.starts_with(')') && covered.is_empty() {
+            return sig_err(
+                "unsupported_covered_components",
+                "covered component list is empty",
+            );
+        }
+        let (id, remainder) = parse_quoted(rest)?;
+        covered.push(id);
+        rest = remainder.trim_start();
+        if rest.starts_with(';') {
+            return sig_err(
+                "unsupported_covered_components",
+                "covered component parameters are not accepted",
+            );
+        }
+        if let Some(r) = rest.strip_prefix(')') {
+            return Ok((covered, r));
+        }
+    }
+}
+
+/// Strict parser for the `Signature-Input` / `Signature` header pair.
+pub fn parse_http_message_signature(
+    signature_input: &str,
+    signature_header: &str,
+) -> std::result::Result<ParsedMessageSignature, HttpSignatureError> {
+    for (name, value) in [("signature-input", signature_input), ("signature", signature_header)] {
+        if value.len() > 4096 {
+            return sig_err("malformed_signature_input", format!("{name} header too large"));
+        }
+        if !value.is_ascii() {
+            return sig_err("malformed_signature_input", format!("{name} header not ASCII"));
+        }
+    }
+    let si_members = split_top_level(signature_input.trim(), ',')?;
+    if si_members.len() != 1 {
+        return sig_err(
+            "malformed_signature_input",
+            "exactly one signature label is required",
+        );
+    }
+    let member = si_members[0].trim();
+    let (si_label, si_rest) = member.split_once('=').ok_or_else(|| HttpSignatureError {
+        reason: "malformed_signature_input",
+        message: "expected label=value".into(),
+    })?;
+    let si_label = si_label.trim();
+    if si_label.is_empty() || !si_label.bytes().all(is_token_char) {
+        return sig_err("malformed_signature_input", "invalid signature label");
+    }
+    let (covered_raw, after_list) = parse_covered_list(si_rest.trim())?;
+    // Per RFC 9421 §2.5 the `@signature-params` value is the entire post-label
+    // string (covered list + parameters), verbatim from the Signature-Input header.
+    let params_raw = si_rest.trim();
+    let mut covered = Vec::with_capacity(covered_raw.len());
+    let mut seen: Vec<String> = Vec::new();
+    for id in covered_raw {
+        let lower = id.to_ascii_lowercase();
+        if !RFC9421_ALLOWED_COMPONENTS.contains(&lower.as_str()) {
+            return sig_err(
+                "unsupported_covered_components",
+                format!("covered component {id:?} is not accepted"),
+            );
+        }
+        if seen.contains(&lower) {
+            return sig_err(
+                "unsupported_covered_components",
+                "duplicate covered component",
+            );
+        }
+        seen.push(lower.clone());
+        covered.push(lower);
+    }
+    for required in RFC9421_REQUIRED_COMPONENTS {
+        if !seen.iter().any(|s| s == required) {
+            return sig_err(
+                "unsupported_covered_components",
+                format!("missing required covered component {required:?}"),
+            );
+        }
+    }
+    if params_raw.trim().is_empty() {
+        return sig_err("malformed_signature_input", "missing signature parameters");
+    }
+    // Parse the parameters that follow the covered list (structural leading `;`).
+    let params_for_parse = after_list
+        .strip_prefix(';')
+        .ok_or_else(|| HttpSignatureError {
+            reason: "malformed_signature_input",
+            message: "missing signature parameters".into(),
+        })?;
+    let params = parse_params(params_for_parse)?;
+    let lookup = |key: &str| {
+        params
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    };
+    let SfValue::Integer(created) =
+        lookup("created").ok_or_else(|| HttpSignatureError {
+            reason: "malformed_signature_input",
+            message: "missing created parameter".into(),
+        })?
+    else {
+        return sig_err("malformed_signature_input", "created must be an integer");
+    };
+    let SfValue::Integer(expires) =
+        lookup("expires").ok_or_else(|| HttpSignatureError {
+            reason: "malformed_signature_input",
+            message: "missing expires parameter".into(),
+        })?
+    else {
+        return sig_err("malformed_signature_input", "expires must be an integer");
+    };
+    let SfValue::Str(alg) = lookup("alg").ok_or_else(|| HttpSignatureError {
+        reason: "malformed_signature_input",
+        message: "missing alg parameter".into(),
+    })?
+    else {
+        return sig_err("malformed_signature_input", "alg must be a string");
+    };
+    if !RFC9421_SUPPORTED_ALGS.contains(&alg.as_str()) {
+        return sig_err("unsupported_signature_alg", format!("unsupported alg {alg:?}"));
+    }
+    let SfValue::Str(kid) = lookup("keyid").ok_or_else(|| HttpSignatureError {
+        reason: "malformed_signature_input",
+        message: "missing keyid parameter".into(),
+    })?
+    else {
+        return sig_err("malformed_signature_input", "keyid must be a string");
+    };
+    if !kid.starts_with("did:webvh:") || !kid.contains('#') {
+        return sig_err("malformed_signature_input", "keyid must be a did:webvh key reference");
+    }
+    let SfValue::Str(nonce) = lookup("nonce").ok_or_else(|| HttpSignatureError {
+        reason: "malformed_signature_input",
+        message: "missing nonce parameter".into(),
+    })?
+    else {
+        return sig_err("malformed_signature_input", "nonce must be a string");
+    };
+    if !valid_token_id(&nonce) {
+        return sig_err("invalid_nonce", "nonce must be 16..=128 URL-safe characters");
+    }
+    let SfValue::Str(tag) = lookup("tag").ok_or_else(|| HttpSignatureError {
+        reason: "malformed_signature_input",
+        message: "missing tag parameter".into(),
+    })?
+    else {
+        return sig_err("malformed_signature_input", "tag must be a string");
+    };
+    if tag != REQUEST_INTEGRITY_PURPOSE {
+        return sig_err(
+            "purpose_rejected",
+            format!("tag must be {REQUEST_INTEGRITY_PURPOSE:?}"),
+        );
+    }
+    // Signature header: same single label, byte-sequence value.
+    let sig_members = split_top_level(signature_header.trim(), ',')?;
+    if sig_members.len() != 1 {
+        return sig_err("malformed_signature", "exactly one signature label is required");
+    }
+    let sig_member = sig_members[0].trim();
+    let (sig_label, sig_rest) = sig_member.split_once('=').ok_or_else(|| HttpSignatureError {
+        reason: "malformed_signature",
+        message: "expected label=value".into(),
+    })?;
+    if sig_label.trim() != si_label {
+        return sig_err("malformed_signature", "signature label mismatch");
+    }
+    let encoded = sig_rest
+        .trim()
+        .strip_prefix(':')
+        .and_then(|r| r.strip_suffix(':'))
+        .ok_or_else(|| HttpSignatureError {
+            reason: "malformed_signature",
+            message: "signature must be an RFC 8941 byte sequence".into(),
+        })?;
+    let signature = B64STD
+        .decode(encoded)
+        .map_err(|_| HttpSignatureError {
+            reason: "malformed_signature",
+            message: "signature is not valid base64".into(),
+        })?;
+    if signature.len() != 64 {
+        return sig_err("malformed_signature", "signature must be 64 bytes");
+    }
+    Ok(ParsedMessageSignature {
+        alg,
+        kid,
+        created,
+        expires,
+        nonce,
+        tag,
+        covered,
+        signature,
+        params_raw: params_raw.to_owned(),
+    })
+}
+
+/// Strict RFC 9530 parser: exactly one `sha-256` member as an RFC 8941 byte sequence.
+pub fn parse_content_digest_value(
+    value: &str,
+) -> std::result::Result<[u8; 32], HttpSignatureError> {
+    if value.len() > 512 || !value.is_ascii() {
+        return sig_err("malformed_content_digest", "Content-Digest header invalid");
+    }
+    let members = split_top_level(value.trim(), ',')?;
+    if members.len() != 1 {
+        return sig_err(
+            "malformed_content_digest",
+            "exactly one sha-256 digest is required",
+        );
+    }
+    let member = members[0].trim();
+    let (algo, rest) = member.split_once('=').ok_or_else(|| HttpSignatureError {
+        reason: "malformed_content_digest",
+        message: "malformed digest member".into(),
+    })?;
+    if !algo.trim().eq_ignore_ascii_case("sha-256") {
+        return sig_err("malformed_content_digest", "only sha-256 is accepted");
+    }
+    let encoded = rest.trim().strip_prefix(':').and_then(|r| r.strip_suffix(':'));
+    let Some(encoded) = encoded else {
+        return sig_err(
+            "malformed_content_digest",
+            "digest must be an RFC 8941 byte sequence",
+        );
+    };
+    let bytes = B64STD.decode(encoded).map_err(|_| HttpSignatureError {
+        reason: "malformed_content_digest",
+        message: "digest is not valid base64".into(),
+    })?;
+    bytes.try_into().map_err(|_| {
+        HttpSignatureError {
+            reason: "malformed_content_digest",
+            message: "sha-256 digest must be 32 bytes".into(),
+        }
+    })
+}
+
+/// RFC 9421 §2.5 signature base over the strict component set.
+pub fn message_signature_base(
+    covered: &[String],
+    params_raw: &str,
+    content_digest: &str,
+    a2a_target_did: &str,
+    method: &str,
+) -> Result<String> {
+    let mut base = String::new();
+    for id in covered {
+        let value = match id.as_str() {
+            "content-digest" => content_digest,
+            "a2a-target-did" => a2a_target_did,
+            "@method" => method,
+            other => bail!("unsupported covered component {other:?}"),
+        };
+        base.push('"');
+        base.push_str(id);
+        base.push_str("\": ");
+        base.push_str(value);
+        base.push('\n');
+    }
+    base.push_str("\"@signature-params\": ");
+    base.push_str(params_raw);
+    Ok(base)
+}
+
+/// Verify an RFC 9421 message signature against the enrolled agent keys.
+pub fn verify_http_message_signature(
+    parsed: &ParsedMessageSignature,
+    content_digest_value: &str,
+    a2a_target_did: &str,
+    method: &str,
+    did: &str,
+    deactivated: bool,
+    auth_keys: &BTreeMap<String, String>,
+) -> Result<()> {
+    ensure!(!deactivated, "inactive DID");
+    ensure!(
+        parsed.kid.starts_with(&format!("{did}#")),
+        "key outside enrolled DID"
+    );
+    let multibase = auth_keys
+        .get(&parsed.kid)
+        .ok_or_else(|| anyhow!("unauthorized or unknown key"))?;
+    let base = message_signature_base(
+        &parsed.covered,
+        &parsed.params_raw,
+        content_digest_value,
+        a2a_target_did,
+        method,
+    )?;
+    let jws_alg = match parsed.alg.as_str() {
+        "ed25519" => "EdDSA",
+        "ecdsa-p256-sha256" => "ES256",
+        other => bail!("unsupported signature algorithm {other}"),
+    };
+    verify_sig_bytes(jws_alg, multibase, base.as_bytes(), &parsed.signature)
+}
+
 fn history_http_client() -> Result<&'static reqwest::Client> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     if let Some(c) = CLIENT.get() {
@@ -657,6 +1198,40 @@ impl LocalIdentity {
         self.sign(typ, &serde_json::to_value(claims)?).await
     }
 
+    /// Sign the strict RFC 9421 + RFC 9530 `/a2a` profile over the exact POST body bytes.
+    /// The wallet DID is bound through the signed `a2a-target-did` component, and the
+    /// body through the signed `Content-Digest` byte sequence.
+    pub async fn sign_http_message(&self, wallet: &str, raw_body: &[u8]) -> Result<HttpMessageProof> {
+        use didwebvh_rs::prelude::Signer;
+        let alg = match self.alg()? {
+            "EdDSA" => "ed25519",
+            "ES256" => "ecdsa-p256-sha256",
+            other => bail!("unsupported key algorithm {other}"),
+        };
+        let created = now();
+        let params_raw = format!(
+            "(\"content-digest\" \"a2a-target-did\");alg=\"{alg}\";created={created};expires={};keyid=\"{}\";nonce=\"{}\";tag=\"{REQUEST_INTEGRITY_PURPOSE}\"",
+            created + 120,
+            self.kid(),
+            nonce()
+        );
+        let content_digest = format!("sha-256=:{}:", B64STD.encode(sha256_bytes(raw_body)));
+        let base = message_signature_base(
+            &["content-digest".to_owned(), "a2a-target-did".to_owned()],
+            &params_raw,
+            &content_digest,
+            wallet,
+            "POST",
+        )?;
+        let signature = self.authentication.sign(base.as_bytes()).await?;
+        Ok(HttpMessageProof {
+            content_digest,
+            a2a_target_did: wallet.to_owned(),
+            signature_input: format!("{RFC9421_LABEL}={params_raw}"),
+            signature: format!("{RFC9421_LABEL}=:{}:", B64STD.encode(signature)),
+        })
+    }
+
     pub async fn sign(&self, typ: &str, payload: &Value) -> Result<String> {
         use didwebvh_rs::prelude::Signer;
         let h = Header {
@@ -810,5 +1385,232 @@ impl LocalIdentity {
             self.authentication = fresh_auth;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod rfc9421_tests {
+    use super::*;
+
+    fn valid_params(kid: &str) -> String {
+        let t = now();
+        format!(
+            "(\"content-digest\" \"a2a-target-did\");alg=\"ed25519\";created={t};expires={};keyid=\"{kid}\";nonce=\"{}\";tag=\"request-integrity\"",
+            t + 60,
+            nonce()
+        )
+    }
+
+    fn parse_pair(input: &str, signature: &str) -> std::result::Result<ParsedMessageSignature, HttpSignatureError> {
+        parse_http_message_signature(input, signature)
+    }
+
+    #[test]
+    fn signature_base_matches_rfc9421_layout() {
+        let base = message_signature_base(
+            &["content-digest".into(), "a2a-target-did".into()],
+            "(\"content-digest\" \"a2a-target-did\");created=1",
+            "sha-256=:abc:",
+            "did:webvh:Qm:wallet.example",
+            "POST",
+        )
+        .unwrap();
+        assert_eq!(
+            base,
+            "\"content-digest\": sha-256=:abc:\n\
+             \"a2a-target-did\": did:webvh:Qm:wallet.example\n\
+             \"@signature-params\": (\"content-digest\" \"a2a-target-did\");created=1"
+        );
+        // Optional @method component is supported in the base.
+        let with_method = message_signature_base(
+            &["@method".into(), "content-digest".into()],
+            "(\"@method\" \"content-digest\");created=1",
+            "sha-256=:abc:",
+            "w",
+            "POST",
+        )
+        .unwrap();
+        assert!(with_method.starts_with("\"@method\": POST\n"));
+    }
+
+    #[tokio::test]
+    async fn roundtrip_sign_and_parse_ed25519_and_p256() {
+        for p256 in [false, true] {
+            let id = LocalIdentity::create("https://roundtrip.example", p256)
+                .await
+                .unwrap();
+            let body = b"roundtrip body";
+            let proof = id.sign_http_message("did:webvh:Qm:wallet.example", body).await.unwrap();
+            let parsed = parse_http_message_signature(&proof.signature_input, &proof.signature).unwrap();
+            assert_eq!(parsed.alg, if p256 { "ecdsa-p256-sha256" } else { "ed25519" });
+            assert_eq!(parsed.kid, format!("{}#authentication", id.did));
+            assert_eq!(parsed.tag, REQUEST_INTEGRITY_PURPOSE);
+            let digest = parse_content_digest_value(&proof.content_digest).unwrap();
+            assert_eq!(digest, sha256_bytes(body));
+            let hist = validate_history(&id.did, &id.history).unwrap();
+            verify_http_message_signature(
+                &parsed,
+                &proof.content_digest,
+                &proof.a2a_target_did,
+                "POST",
+                &id.did,
+                false,
+                &hist.auth_keys,
+            )
+            .unwrap();
+            // Tampered base fails verification.
+            assert!(
+                verify_http_message_signature(
+                    &parsed,
+                    "sha-256=:tampered:",
+                    &proof.a2a_target_did,
+                    "POST",
+                    &id.did,
+                    false,
+                    &hist.auth_keys,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_signature_headers() {
+        let kid = "did:webvh:Qm:agent.example#authentication";
+        let good = valid_params(kid);
+        let good_sig = format!("sig1=:{}:", "A".repeat(86) + "==");
+
+        // Two labels are rejected.
+        let two_labels = format!("{good}, sig2={good}");
+        assert_eq!(
+            parse_pair(&two_labels, &good_sig).unwrap_err().reason,
+            "malformed_signature_input"
+        );
+
+        // Label mismatch between the two headers.
+        assert_eq!(
+            parse_pair(&format!("sig1={good}"), &format!("other={good_sig}"))
+                .unwrap_err()
+                .reason,
+            "malformed_signature"
+        );
+
+        // Missing required covered component.
+        let t = now();
+        let missing = format!(
+            "(\"content-digest\");alg=\"ed25519\";created={t};expires={};keyid=\"{kid}\";nonce=\"{}\";tag=\"request-integrity\"",
+            t + 60,
+            nonce()
+        );
+        assert_eq!(
+            parse_pair(&format!("sig1={missing}"), &good_sig)
+                .unwrap_err()
+                .reason,
+            "unsupported_covered_components"
+        );
+
+        // Proxy-rewritten derived components are rejected.
+        let rogue = good.replace(
+            "(\"content-digest\" \"a2a-target-did\")",
+            "(\"content-digest\" \"a2a-target-did\" \"@authority\")",
+        );
+        assert_eq!(
+            parse_pair(&format!("sig1={rogue}"), &good_sig)
+                .unwrap_err()
+                .reason,
+            "unsupported_covered_components"
+        );
+
+        // Per-component parameters are rejected.
+        let with_params = good.replace("\"a2a-target-did\")", "\"a2a-target-did\";sf)");
+        assert_eq!(
+            parse_pair(&format!("sig1={with_params}"), &good_sig)
+                .unwrap_err()
+                .reason,
+            "unsupported_covered_components"
+        );
+
+        // Wrong tag.
+        assert_eq!(
+            parse_pair(
+                &format!("sig1={}", good.replace("tag=\"request-integrity\"", "tag=\"webbot-auth\"")),
+                &good_sig
+            )
+            .unwrap_err()
+            .reason,
+            "purpose_rejected"
+        );
+
+        // Short nonce.
+        assert_eq!(
+            parse_pair(
+                &format!("sig1={}", good.replace(&format!("nonce=\"{}\"", &good.split("nonce=\"").nth(1).unwrap().split('"').next().unwrap()), "nonce=\"short\"")),
+                &good_sig
+            )
+            .unwrap_err()
+            .reason,
+            "invalid_nonce"
+        );
+
+        // Unsupported algorithm.
+        assert_eq!(
+            parse_pair(
+                &format!("sig1={}", good.replace("alg=\"ed25519\"", "alg=\"rsa-v1_5-sha256\"")),
+                &good_sig
+            )
+            .unwrap_err()
+            .reason,
+            "unsupported_signature_alg"
+        );
+
+        // Missing created.
+        let t = now();
+        let no_created = format!(
+            "(\"content-digest\" \"a2a-target-did\");alg=\"ed25519\";expires={};keyid=\"{kid}\";nonce=\"{}\";tag=\"request-integrity\"",
+            t + 60,
+            nonce()
+        );
+        assert_eq!(
+            parse_pair(&format!("sig1={no_created}"), &good_sig)
+                .unwrap_err()
+                .reason,
+            "malformed_signature_input"
+        );
+
+        // Signature not a 64-byte sequence.
+        assert_eq!(
+            parse_pair(&format!("sig1={good}"), "sig1=:AAAA:")
+                .unwrap_err()
+                .reason,
+            "malformed_signature"
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_content_digest() {
+        assert_eq!(
+            parse_content_digest_value("sha-512=:AAAA:").unwrap_err().reason,
+            "malformed_content_digest"
+        );
+        assert_eq!(
+            parse_content_digest_value("sha-256=:not-base64!:").unwrap_err().reason,
+            "malformed_content_digest"
+        );
+        assert_eq!(
+            parse_content_digest_value("sha-256=:AAAA:").unwrap_err().reason,
+            "malformed_content_digest"
+        );
+        assert_eq!(
+            parse_content_digest_value("sha-256=:AAAA:,sha-256=:AAAA:")
+                .unwrap_err()
+                .reason,
+            "malformed_content_digest"
+        );
+        // Accepted canonical form round-trips through the body digest.
+        let value = format!("sha-256=:{}:", B64STD.encode(sha256_bytes(b"x")));
+        assert_eq!(
+            parse_content_digest_value(&value).unwrap(),
+            sha256_bytes(b"x")
+        );
     }
 }

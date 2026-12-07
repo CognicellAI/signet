@@ -37,7 +37,7 @@ Global flags required on wallet-directory commands:
 
 | Command | Flags & Purpose |
 | --- | --- |
-| `sign-request` | `--wallet <WALLET_DID>` (`--ags-typ` optional) — read exact HTTP POST body from stdin and print a `request-proof+jwt`. |
+| `sign-request` | `--wallet <WALLET_DID>` (`--ags-typ` or `--rfc9421` optional, mutually exclusive) — read exact HTTP POST body from stdin; default prints a `request-proof+jwt`, `--rfc9421` prints the RFC 9421 + RFC 9530 header set as `{ "content-digest", "a2a-target-did", "signature-input", "signature" }`. |
 | `sign-connect` | `--wallet <DID> --app-origin URL --account-label STR --challenge STR --callback-url URL` — emit `{ "proof_jws", "payload_json" }`. |
 | `verify-wallet` | `--wallet <DID>` — verify `{ "history", "card", "connect_proof"? }` JSON on stdin. |
 | `inspect-discovery-peer` | `--wallet <DID> --endpoint <HTTPS_URL>` — fetch and verify public DID history + signed card for an HTTPS peer. |

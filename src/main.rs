@@ -118,6 +118,9 @@ enum Command {
         wallet: String,
         #[arg(long)]
         ags_typ: bool,
+        /// Emit RFC 9421 + RFC 9530 headers (JSON object) instead of a bearer JWS.
+        #[arg(long)]
+        rfc9421: bool,
     },
     /// Standalone signer: create a generic proof and signed payload for Connect Signet.
     SignConnect {
@@ -420,7 +423,15 @@ async fn main() -> Result<()> {
             }
             service.telemetry.flush().await;
         }
-        Command::SignRequest { wallet, ags_typ } => {
+        Command::SignRequest {
+            wallet,
+            ags_typ,
+            rfc9421,
+        } => {
+            ensure!(
+                !(ags_typ && rfc9421),
+                "--ags-typ and --rfc9421 are mutually exclusive"
+            );
             let _lock = transfer::lock(&c.dir)?;
             transfer::active(&c.dir)?;
             let mut body = Vec::new();
@@ -429,13 +440,18 @@ async fn main() -> Result<()> {
             let key = Vault::open(&c.dir.join("wallet.age"), &pass)?
                 .identity
                 .context("missing signing identity")?;
-            let typ = if ags_typ {
-                AGS_REQUEST_PROOF_TYP
+            if rfc9421 {
+                let proof = key.sign_http_message(&wallet, &body).await?;
+                println!("{}", serde_json::to_string(&proof)?);
             } else {
-                REQUEST_PROOF_TYP
-            };
-            let signed = key.sign_request(wallet, &body, typ).await?;
-            println!("{signed}");
+                let typ = if ags_typ {
+                    AGS_REQUEST_PROOF_TYP
+                } else {
+                    REQUEST_PROOF_TYP
+                };
+                let signed = key.sign_request(wallet, &body, typ).await?;
+                println!("{signed}");
+            }
         }
         Command::SignConnect {
             wallet,

@@ -1,6 +1,6 @@
 # Proposal: IETF RFC 9421 HTTP Message Signatures & RFC 9530 `Content-Digest` for `/a2a`
 
-> **Status:** Proposed · 7 December 2026  
+> **Status:** Accepted · Implemented 7 December 2026 · [ADR-0015](../decisions/0015-rfc9421-http-message-signatures.md)  
 > **Related:** [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [Delegated-Use Contract](../../delegated-use.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [External Gateway Interop](external-gateway-interop.md) · [Affinidi Interop Report](../research/affinidi-gateway-interop-report.md)
 
 ---

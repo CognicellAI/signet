@@ -107,4 +107,6 @@ All tests used the same local Signet wallet fixture (`demo.resource.status.v1`),
 
 ## 7. Next Steps
 
-We have a reproducible Docker-based conformance harness (`scripts/gateway-check.py` + `sdk/python/examples/gateway_transport.py`) ready to run against any Affinidi release or branch supporting Transit Point egress request-integrity signing and A2A `v1.0.0` signed-card preservation, and we would be glad to align Signet’s RFC 9421 profile with your implementation.
+Signet has since adopted **RFC 9421 + RFC 9530** as its primary `/a2a` proof profile ([ADR-0015](../decisions/0015-rfc9421-http-message-signatures.md)): `signet-core` verifies `Signature`/`Signature-Input` over `content-digest` + `a2a-target-did` with no `Authorization` header involved, and `signet-client` signs the same headers by default. A Transit Point that attaches standards-based RFC 9421 signatures at egress — or preserves caller-signed RFC 9421 headers verbatim along with the DID-signed `GetExtendedAgentCard` response — can therefore front Signet callers today with zero Signet-specific code.
+
+Our Docker-based gateway conformance harness (the same `GetExtendedAgentCard` → approval → revocation matrix used for the tests in §4) is ready to run against any Affinidi release or branch supporting Transit Point egress request-integrity signing and A2A `v1.0.0` signed-card preservation, and we would be glad to align profiles and publish verified interoperability guidance.

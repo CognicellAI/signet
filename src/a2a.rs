@@ -10,7 +10,7 @@
 use crate::{
     identity,
     policy::{PolicyDenied, RateLimited, RequestConflict, TaskRecord},
-    runtime::WalletService,
+    runtime::{RequestProofHeaders, WalletService},
     telemetry::{Attr, AuditFields, ConnectionEventDraft, SpanRecord, TraceContext, now_unix_ns},
 };
 use axum::{
@@ -378,6 +378,27 @@ async fn post_a2a(
     response
 }
 
+/// Copy the raw proof-header field values (in arrival order) into the transport-neutral
+/// structure. Values that are not valid HTTP visible ASCII are dropped and therefore
+/// fail closed as missing headers downstream.
+fn a2a_proof_headers(headers: &HeaderMap) -> RequestProofHeaders {
+    fn collect(headers: &HeaderMap, name: &'static str) -> Vec<String> {
+        headers
+            .get_all(name)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .map(|value| value.trim().to_owned())
+            .collect()
+    }
+    RequestProofHeaders {
+        authorization: collect(headers, "authorization"),
+        signature: collect(headers, "signature"),
+        signature_input: collect(headers, "signature-input"),
+        content_digest: collect(headers, "content-digest"),
+        a2a_target_did: collect(headers, "a2a-target-did"),
+    }
+}
+
 async fn post_a2a_inner(
     service: &Arc<WalletService>,
     headers: &HeaderMap,
@@ -413,12 +434,9 @@ async fn post_a2a_inner(
         );
     }
 
-    let auth_header = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
-
+    let proof_headers = a2a_proof_headers(headers);
     let (hdr, claims) = match service
-        .verify_a2a_request_traced(auth_header, &raw_body, trace)
+        .verify_a2a_request_traced(&proof_headers, &raw_body, trace)
         .await
     {
         Ok(verified) => verified,
