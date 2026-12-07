@@ -55,3 +55,19 @@ cd website && npm ci && npm run build
 2. Keep changes focused and well-tested; never commit secrets, private keys, or machine-specific paths.
 3. Ensure all CI checks pass and update relevant docs or ADRs.
 4. By submitting a pull request, you agree that your contributions will be licensed under `MIT OR Apache-2.0`.
+
+## Secrets Scanning
+
+CI runs [betterleaks](https://github.com/betterleaks/betterleaks) over the full git history on every pull request. Run it locally before pushing:
+
+```bash
+brew install betterleaks
+betterleaks git . --config .betterleaks.toml --redact --no-banner   # full history
+betterleaks dir . --config .betterleaks.toml --redact --no-banner   # working tree
+```
+
+`.betterleaks.toml` carries a narrow allowlist for committed deterministic wire-test
+vectors (`tests/fixtures/*.json`, disposable signing keys used as public verification
+material) and Rust type references in prose. If CI flags a finding in your change,
+triage it before adding any allowlist entry — never commit real credentials.
+Security-sensitive findings should go through [`SECURITY.md`](SECURITY.md).
