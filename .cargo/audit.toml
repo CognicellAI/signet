@@ -1,4 +1,4 @@
-# rustsec/audit-check (cargo-audit) configuration.
+# cargo-audit configuration (read from .cargo/audit.toml by cargo-audit >= 0.21).
 #
 # Ignored advisories are tracked dependency-modernization work, not accepted
 # risk: each entry names the migration required to clear it.
