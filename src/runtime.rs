@@ -1293,7 +1293,7 @@ impl WalletService {
             ));
         }
         let bearer = authorization.first().map(String::as_str);
-        let has_http_signature = signature.first().is_some() || signature_input.first().is_some();
+        let has_http_signature = !signature.is_empty() || !signature_input.is_empty();
         match (bearer, has_http_signature) {
             (Some(_), true) => Err((
                 anyhow!(

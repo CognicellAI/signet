@@ -19,7 +19,7 @@ Reviewed connectors can be installed in a wallet without rebuilding Signet. The 
 cargo test --locked --all-features
 cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo build --release --locked --bin signet-core
-python3 scripts/verify-wire.py
+uv run --script scripts/verify-wire.py
 ```
 
 Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Connect, recurring approval, direct S3 retrieval, independent revocation across two customers, and OTLP collector verification (`examples/finbrief/tests/observability.py`), or run the [Python SDK 5-minute quickstart](sdk/python/README.md) for a standalone local caller, Google ADK toolset, and native `a2a-sdk` 1.0 interop.
