@@ -72,17 +72,23 @@ enum PolicyCommand {
     Sample {
         #[arg(long)]
         op: String,
+        /// JSON file with example invocation arguments for the installed operation.
+        #[arg(long)]
+        args: Option<PathBuf>,
     },
 }
 
 async fn policy_command(directory: &Path, command: &PolicyCommand) -> Result<()> {
-    let (wallet_scid, settings, installed) =
-        SqlitePolicyStore::read_policy_snapshot(&directory.join("policy.sqlite")).await?;
+    let database = directory.join("policy.sqlite");
     let output = match command {
-        PolicyCommand::Sample { op } => pdp::sample_input(&wallet_scid, &settings, op)?,
+        PolicyCommand::Sample { op, args } => {
+            let arguments = args.as_deref().map(read_policy_input).transpose()?;
+            SqlitePolicyStore::read_policy_sample(&database, op, arguments).await?
+        }
         PolicyCommand::Test { input, policy } => {
-            let input =
-                serde_json::from_slice(&read_policy_file(input, pdp::MAX_SIMULATION_INPUT_BYTES)?)?;
+            let (_, settings, installed) =
+                SqlitePolicyStore::read_policy_snapshot(&database).await?;
+            let input = read_policy_input(input)?;
             let source = policy
                 .as_ref()
                 .map(|path| {
@@ -97,6 +103,11 @@ async fn policy_command(directory: &Path, command: &PolicyCommand) -> Result<()>
     };
     println!("{}", serde_json::to_string_pretty(&output)?);
     Ok(())
+}
+
+fn read_policy_input(path: &Path) -> Result<Value> {
+    let bytes = read_policy_file(path, pdp::MAX_SIMULATION_INPUT_BYTES)?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 fn read_policy_file(path: &Path, limit: usize) -> Result<Vec<u8>> {

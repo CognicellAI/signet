@@ -28,14 +28,20 @@ if (liveStatus && liveContent) {
         liveStatus.replaceChildren("Wallet activity changed. ", refresh);
     };
 
-    source.addEventListener("refresh", async () => {
+    let refreshing = false;
+    async function refresh() {
         const current = ++generation;
         if (editing) {
             suggestRefresh();
             return;
         }
+        refreshing = true;
         try {
             const response = await fetch(window.location.href);
+            if (response.redirected && new URL(response.url).pathname === "/login") {
+                window.location.replace("/login");
+                return;
+            }
             const document = new DOMParser().parseFromString(await response.text(), "text/html");
             const snapshot = document.querySelector("#live-content");
             if (current === generation && response.ok && snapshot) {
@@ -50,13 +56,24 @@ if (liveStatus && liveContent) {
             }
         } catch {
             liveStatus.textContent = "Waiting for wallet activity.";
+        } finally {
+            if (current === generation) refreshing = false;
         }
-    });
+    }
+    source.addEventListener("refresh", refresh);
+
+    // A denied invocation adds an audit record without producing a task event.
+    const auditTimer = liveStatus.dataset.live === "audit" ? window.setInterval(() => {
+        if (!document.hidden && !refreshing) refresh();
+    }, 5000) : undefined;
 
     source.onerror = () => {
         liveStatus.textContent = "Waiting for the wallet event stream.";
     };
-    window.addEventListener("pagehide", () => source.close(), {once: true});
+    window.addEventListener("pagehide", () => {
+        window.clearInterval(auditTimer);
+        source.close();
+    }, {once: true});
 }
 
 const packFile = document.querySelector("#pack-file");

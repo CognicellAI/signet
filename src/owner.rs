@@ -7,7 +7,10 @@
 
 use crate::{
     identity::SignedConnectRequest,
-    policy::{CardVisibility, NewGrant, TaskApproval, TaskFilter},
+    policy::{
+        CardVisibility, NewGrant, STATE_AUTH_REQUIRED, StandingGrantOverrides, TaskApproval,
+        TaskFilter, TaskRecord,
+    },
     runtime::WalletService,
     telemetry::{AuditFields, ConnectionEventDraft, RecentEventsFilter, TraceContext, now_unix_ns},
     vault::Credential,
@@ -23,8 +26,8 @@ use axum::{
     },
     routing::{delete, get, post, put},
 };
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use tokio_stream::{Stream, StreamExt as _, wrappers::BroadcastStream};
@@ -380,6 +383,10 @@ async fn put_policy(
     }
 }
 
+// Allow JSON escapes (up to six bytes per input byte) and envelope overhead
+// around a 64 KiB input and 16 KiB draft. The evaluator enforces both field caps.
+const MAX_SIMULATION_BODY_BYTES: usize = 512 * 1024;
+
 async fn simulate_policy(
     State(st): State<OwnerState>,
     Json(req): Json<SimulatePolicy>,
@@ -656,9 +663,34 @@ async fn revoke_grant(
     }
 }
 
+#[derive(Serialize)]
+struct OwnerTask {
+    #[serde(flatten)]
+    task: TaskRecord,
+    approval_summary: Option<Value>,
+}
+
 async fn list_tasks(State(st): State<OwnerState>, Query(filter): Query<TaskFilter>) -> Response {
     match st.service.list_tasks(filter).await {
-        Ok(tasks) => Json(json!({ "tasks": tasks })).into_response(),
+        Ok(tasks) => {
+            let registry = st.service.registry();
+            let tasks: Vec<_> = tasks
+                .into_iter()
+                .map(|task| {
+                    let approval_summary =
+                        if task.state == STATE_AUTH_REQUIRED && task.action == "invoke" {
+                            task.summarize_args(&registry)
+                        } else {
+                            None
+                        };
+                    OwnerTask {
+                        task,
+                        approval_summary,
+                    }
+                })
+                .collect();
+            Json(json!({ "tasks": tasks })).into_response()
+        }
         Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policy store unavailable"),
     }
 }
@@ -671,6 +703,9 @@ async fn approve_task(
 ) -> Response {
     match st.service.approve_task_traced(&id, approval, &trace).await {
         Ok(task) => Json(task).into_response(),
+        Err(err) if err.is::<StandingGrantOverrides>() => {
+            api_error(StatusCode::BAD_REQUEST, &StandingGrantOverrides.to_string())
+        }
         Err(_) => api_error(
             StatusCode::BAD_REQUEST,
             "task approval expired, revoked, or credential mismatched",
@@ -755,7 +790,12 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         )
         .route("/settings", put(put_settings))
         .route("/policies", get(list_policies).post(put_policy))
-        .route("/policies/simulate", post(simulate_policy))
+        .route(
+            "/policies/simulate",
+            post(simulate_policy)
+                .layer(DefaultBodyLimit::max(MAX_SIMULATION_BODY_BYTES))
+                .delete(|state, trace| delete_policy(state, Path("simulate".into()), trace)),
+        )
         .route("/policies/{id}", delete(delete_policy))
         .route("/oauth/start", post(start_oauth))
         .route("/accounts", get(list_accounts).post(connect_account))

@@ -6,13 +6,13 @@ The Owner Control API (`127.0.0.1:8091/api/v1/*`) is strictly loopback-only. Eve
 2. Send a valid loopback `Host` header (`127.0.0.1:8091` or `localhost:8091`).
 3. Omit browser `Origin` headers and cross-site `Sec-Fetch-Site` headers (`none` only).
 
-Global request body cap is **64 KiB**, except `POST /api/v1/packs` (**1 MiB**).
+The default request body limit is **64 KiB**. Pack installation accepts **1 MiB** and policy simulation accepts a **512 KiB** JSON envelope.
 
 ## Endpoints
 
 | Method & Path | Purpose |
 | --- | --- |
-| `GET /api/v1/wallet` | Wallet DID, SCID, `public_base_url`, `agent_card_visibility`, installed `operations`, and `authorization` settings. |
+| `GET /api/v1/wallet` | Wallet DID, SCID, `public_base_url`, `agent_card_visibility`, installed `operations`, and `authorization` settings. Each operation includes `discovery_eligible`, the wallet’s decision on whether the owner may list it for an agent. |
 | `PUT /api/v1/settings` | Update `public_base_url`, `agent_card_visibility` (`minimal` \| `full`), `wallet_labels`, `agent_labels`, or PDP mode (`rego` \| `authzen`). |
 | `GET /api/v1/packs` | List installed connector packs and their receipts. |
 | `POST /api/v1/packs` | Verify and atomically install an inline pack bundle (`<= 1 MiB`, `<= 32` ops) on a running wallet without replacing native ops. |
@@ -33,8 +33,8 @@ Global request body cap is **64 KiB**, except `POST /api/v1/packs` (**1 MiB**).
 | `GET /api/v1/grants` | List grants (`id`, `manifest_sha256`, `agent_did`, `op`, `target`, `limit_calls`, `used_calls`, `budget_max`, `budget_spent`, `step_up`, `expires_at`, `revoked`). |
 | `POST /api/v1/grants` | Create a standing grant directly. |
 | `POST /api/v1/grants/{id}/revoke` | Immediately revoke a grant (blocks next invocation; bumps grant `version`). |
-| `GET /api/v1/tasks` | List tasks (`?state=...&iss=...`). |
-| `POST /api/v1/tasks/{id}/approve` | Approve (optionally narrowing) a `TASK_STATE_AUTH_REQUIRED` task; re-evaluates policy and executes JIT `invoke` tasks immediately. |
+| `GET /api/v1/tasks` | List tasks (`?state=...&iss=...`). For pending invocations, `approval_summary` contains the adapter’s summary of the requested action when available. |
+| `POST /api/v1/tasks/{id}/approve` | Approve a pending task. A new grant can be narrowed. A step-up on an existing grant accepts an empty object and re-evaluates its current limits. |
 | `POST /api/v1/tasks/{id}/deny` | Deny a `TASK_STATE_AUTH_REQUIRED` task (`TASK_STATE_REJECTED`). |
 | `GET /api/v1/events` | Live `text/event-stream` SSE feed of wallet task/approval events. |
 | `GET /api/v1/events/recent` | Bounded recent security-decision timeline (up to 500 in-memory events; supports `?category=...` filter). |
@@ -44,14 +44,14 @@ Global request body cap is **64 KiB**, except `POST /api/v1/packs` (**1 MiB**).
 
 ### Simulate local authorization (`POST /api/v1/policies/simulate`)
 
-Send a JSON object with an `input` object. Set optional `policy_source` to test one draft with the built-in rule, or omit it to evaluate the built-in rule and enabled installed modules. The [wallet policy guide](../wallet-owners/policies.md#test-before-you-install) explains how to obtain sample input.
+The simulator accepts up to 64 KiB of compact JSON for the `input` object and 16 KiB of UTF-8 Rego source. The 512 KiB HTTP body limit accommodates both fields and JSON escaping. Set optional `policy_source` to test one draft with the built-in rule, or omit it to evaluate the built-in rule and enabled installed modules. The [wallet policy guide](../wallet-owners/policies.md#test-before-you-install) explains how to obtain sample input.
 
 A successful response contains `verdict` (`allow`, `step_up`, or `deny`), `reason_code`, `obligations`, `evaluations`, and `authzen_skipped`. Each evaluation contains `policy_id`, SHA-256 `policy_revision`, `verdict`, `reason_code`, and `obligations`. Rego denial stops local evaluation. If AuthZEN is configured, its trace entry has `policy_id: "remote"`, a null verdict and revision, and reason `authzen_skipped_in_simulation`.
 
 An invalid draft returns `400` with an `error` message. A module that fails at runtime returns a `deny` verdict with `rego_evaluation_failed`. Simulation leaves wallet state and PDP telemetry unchanged.
 
 ### Approve a pending task (`POST /api/v1/tasks/{id}/approve`)
-All fields are optional (`{}` approves requested defaults; `credential_handle` is required when creating a new grant from a JIT/grant request):
+When creating a grant, supply a `credential_handle` and any narrower bounds. For a step-up on an existing grant, send `{}`. The wallet returns HTTP 400 for proposed overrides on an existing grant and leaves the task pending.
 ```json
 {
   "credential_handle": "github",
@@ -64,6 +64,8 @@ All fields are optional (`{}` approves requested defaults; `credential_handle` i
 }
 ```
 Only setting `step_up: false` enables unattended recurring reuse for multi-call grants.
+
+Read the top-level `state`, `error`, and `grant_id` on the returned task. A successful HTTP response can carry a rejected invocation when the owner’s narrower grant excludes the requested action. The assigned grant remains visible to the owner.
 
 ### Install a pack live (`POST /api/v1/packs`)
 ```json

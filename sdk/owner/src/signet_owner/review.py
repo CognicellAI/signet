@@ -23,22 +23,39 @@ def review_task(
     audit: AuditEvent | None = None, live: WalletEvent | None = None,
 ) -> list[tuple[str, str]]:
     request = task.get("jit_grant") or task["payload"].get("jit_grant") or {}
-    target = (live or {}).get("summary") or (audit or {}).get("target_ref")
-    if target is None:
-        target = task["payload"].get("args") or (grant or {}).get("target")
-    calls = request.get("requested_limit", (grant or {}).get("limit_calls"))
-    budget = request.get("requested_budget_max", (grant or {}).get("budget_max"))
-    ttl = request.get("requested_ttl_secs")
+    summary = task.get("approval_summary") or (live or {}).get("summary") or task["payload"].get("args")
+    target_ref = (audit or {}).get("target_ref")
+    if task.get("grant_id"):
+        credential = task.get("credential_handle") or (grant or {}).get("credential_handle") or "Unavailable"
+        bounds = [("Standing grant", task["grant_id"])]
+        if grant:
+            budget = grant.get("budget_max")
+            bounds.extend(fields(grant["target"], "Grant target"))
+            bounds.extend([
+                ("Calls used / limit", f'{grant["used_calls"]} / {grant["limit_calls"]}'),
+                ("Budget spent / maximum", f'{grant["budget_spent"]} / {budget if budget is not None else "Uncapped"}'),
+                ("Grant expires", grant["expires_utc"]),
+            ])
+        else:
+            bounds.append(("Grant limits", "Unavailable"))
+    else:
+        credential = "Select on approval"
+        budget = request.get("requested_budget_max")
+        bounds = [
+            ("Requested call limit", str(request.get("requested_limit", 1))),
+            ("Requested budget maximum", str(budget) if budget is not None else "Uncapped"),
+            ("Requested duration", f'{request.get("requested_ttl_secs", 900)} seconds'),
+        ]
     return [
         ("Agent DID", task["iss"]),
         ("App origin", (agent or {}).get("app_origin") or "Unavailable"),
         ("Account label", (agent or {}).get("account_label") or "Unavailable"),
-        ("Credential", task.get("credential_handle") or (grant or {}).get("credential_handle") or "Select on approval"),
+        ("Credential", credential),
         ("Operation", task.get("op") or "Unavailable"),
-        *(fields(target, "Target") or [("Target", "Unavailable")]),
-        ("Call limit", str(calls) if calls is not None else "No call limit supplied"),
-        ("Budget maximum", str(budget) if budget is not None else "No budget supplied"),
-        ("Requested duration", f"{ttl} seconds" if ttl is not None else (grant or {}).get("expires_utc") or "Unavailable"),
+        *([("Target", target_ref)] if target_ref else []),
+        *(fields(summary, "Grant request" if task["action"] == "request_grant" else "Action")
+          or [("Action details", "Unavailable")]),
+        *bounds,
         ("Decision expires", task["expires_utc"]),
         *(fields(request.get("reason"), "Request reason") if request.get("reason") else []),
     ]

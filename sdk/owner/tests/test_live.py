@@ -248,7 +248,7 @@ def test_playwright_pair_list_approve_revoke(wallet):
             task = wallet.invoke().json()["result"]["task"]
             assert task["status"]["state"] == "TASK_STATE_AUTH_REQUIRED"
             playwright.expect(page.get_by_text("https://requester.example.test")).to_be_visible()
-            playwright.expect(page.get_by_text("report.csv", exact=False)).to_be_visible()
+            playwright.expect(page.get_by_text("report.csv", exact=True)).to_be_visible()
             page.get_by_text("Narrow request").click()
             decision = page.locator("details").filter(has_text="Narrow request")
             decision.get_by_label("Provider credential").select_option("fixture")
@@ -262,7 +262,12 @@ def test_playwright_pair_list_approve_revoke(wallet):
             article.get_by_label(f"Type {grant_id} to confirm").fill(grant_id)
             article.get_by_role("button", name="Revoke grant").click()
             playwright.expect(page.get_by_text("Revoked", exact=True)).to_be_visible()
+            page.get_by_role("link", name="Wallet", exact=True).click()
+            playwright.expect(page.get_by_text("Listening for wallet activity.")).to_be_visible()
+            denial = page.get_by_role("listitem").filter(has_text="a2a.policy_denied grant_revoked")
+            playwright.expect(denial).to_have_count(0)
             assert wallet.invoke(grant_id=grant_id).status_code == 403
+            playwright.expect(denial).to_be_visible(timeout=15_000)
             assert all(not url.startswith(wallet.owner_url) for url in outbound)
             browser.close()
     finally:
@@ -285,6 +290,10 @@ def test_terminal_approve_narrow_deny_and_revoke(wallet):
         terminal.expect("Watching Signet")
         first = wallet.invoke().json()["result"]["task"]["id"]
         terminal.expect_exact(first)
+        terminal.expect("skip >")
+        terminal.sendline("a")
+        terminal.expect("Credential handle >")
+        terminal.sendline("missing-account")
         terminal.expect("skip >")
         terminal.sendline("a")
         terminal.expect("Credential handle >")

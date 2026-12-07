@@ -75,6 +75,14 @@ signet-core --dir "$wallet" policy sample --op stripe.refund.create.v1 > sample-
 cp policies/library/amount-step-up.rego candidate.rego
 ```
 
+For installed connectors, supply the same arguments you would use for a real invocation. For example, with the Linear pack installed, save `{"id":"ENG-42"}` in `args.json` and run:
+
+```sh
+signet-core --dir "$wallet" policy sample --op linear.issue.read.v3 --args args.json > linear-input.json
+```
+
+The sample uses the installed operation's provider, manifest digest, grant target, and budget amount. S3 presigning, GitHub comments, and Stripe refunds have built-in example arguments. Use `--args` when an installed manifest changes their input requirements.
+
 Edit the candidate's thresholds and the sample's `resource.budget_amount`. Run the command once below the review threshold and again above the ceiling.
 
 ```sh

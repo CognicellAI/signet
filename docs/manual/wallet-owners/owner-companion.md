@@ -6,12 +6,14 @@ The Owner Companion gives a running Signet wallet a browser dashboard and an app
 
 ## Open the browser companion
 
-From a Signet source checkout, install the Python package with its web dependencies and start the companion:
+PyPI publication is pending. With Python 3.11 or later, install the browser companion from a Signet checkout and start it on the wallet host.
 
 ```sh
 python -m pip install './sdk/owner[web]'
 python -m signet_owner.web --dir ~/.signet/wallet
 ```
+
+After publication, a fresh machine can install the browser companion with `python -m pip install 'signet-owner[web]'`.
 
 Use the directory you supplied when starting your wallet. The browser opens on `127.0.0.1:8092`. If you use `--no-open`, paste the printed single-use link into your browser. The link expires after five minutes. Restart the companion for a fresh link when the 15-minute browser session expires.
 
@@ -19,8 +21,8 @@ Use the directory you supplied when starting your wallet. The browser opens on `
 2. In **Accounts**, start the provider’s OAuth flow, authorize in the new tab, then refresh Accounts. A provider credential can also be sealed directly.
 3. In **Connect**, paste the signed envelope from the agent’s app. Inspect the verified origin, DID, and account label before confirming. Return the proof to the app that initiated pairing.
 4. In **Agents**, open the paired agent’s discovery listings and select the operations it may discover.
-5. In **Approvals**, review the requester, target, and requested limits. Select the provider account when creating a grant. Approve, enter narrower bounds, or deny.
-6. In **Grants**, revoke access by typing the grant ID as confirmation. Have the requesting app send a fresh request to verify the revocation.
+5. In **Approvals**, review the requester, operation details, target, and limits. For a new grant, choose a provider account and approve the requested bounds, narrow them, or deny. When an existing grant requires another approval, review its effective bounds and approve or deny that invocation.
+6. In **Grants**, revoke access by typing the grant ID as confirmation. Open **Wallet**, then have the requesting app send a fresh request with that grant. Recent wallet activity shows `a2a.policy_denied` with reason `grant_revoked`. Previously issued presigned URLs remain usable until their expiry.
 
 Use **Policies** for Rego modules, simulation, wallet and agent labels, and AuthZEN configuration. Use **Backup and migration** for commands you can run with the wallet stopped.
 

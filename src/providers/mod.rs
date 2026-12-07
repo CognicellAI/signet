@@ -70,6 +70,7 @@ pub struct AdapterMeta {
 pub struct OperationSpec {
     pub operation: String,
     pub provider: String,
+    pub discovery_eligible: bool,
     pub meta: AdapterMeta,
     pub description: String,
     pub input_schema: Value,
@@ -282,6 +283,7 @@ impl CapabilityRegistry {
             .map(|a| OperationSpec {
                 operation: a.operation().to_owned(),
                 provider: a.provider_kind().to_owned(),
+                discovery_eligible: crate::discovery::disclosable(a.as_ref()),
                 meta: a.meta(),
                 description: a.description().to_owned(),
                 input_schema: a.input_schema(),

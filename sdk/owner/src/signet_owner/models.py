@@ -7,6 +7,7 @@ Document = dict[str, Any]
 
 class Operation(TypedDict):
     operation: str
+    discovery_eligible: NotRequired[bool]
     provider: str
     description: str
     input_schema: Document
@@ -147,6 +148,8 @@ class Task(TypedDict):
     state: str
     action: str
     payload: Document
+    approval_summary: NotRequired[Document | None]
+    error: NotRequired[str]
     op: NotRequired[str]
     jit_grant: NotRequired[JitRequest]
     grant_id: NotRequired[str]
