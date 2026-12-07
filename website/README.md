@@ -1,0 +1,7 @@
+# Signet Manual site
+
+From this directory, use Node 22 and run `npm ci`, then `npm start`. Open the local URL printed by Docusaurus under `/signet/`. To preview the production artifact, run `npm run build` and `npm run serve`.
+
+The [stakeholder map](../docs/stakeholders.md) describes who each guide serves. Edit reader-facing Markdown in `../docs/manual/`. Navigation lives in `sidebars.ts`. Link between manual pages by relative Markdown filename so local previews and Pages resolve the same links. Import individual diagrams from `../docs/architecture/`.
+
+In repository Settings → Pages, select **GitHub Actions**. The Signet Manual workflow builds pull requests and deploys `website/build` from `main`. Run the workflow manually on `main` to redeploy. The public project URL is `https://cognicellai.github.io/signet/`. Only manual content and imported assets belong in the public artifact.

@@ -1,6 +1,6 @@
 # Signet Use Cases & Real-World Scenarios
 
-**Strategy & product landscape · 4 December 2026 (v3 · A2A 1.0 Wallet Agent) · Cross-industry and outside-the-box applications of asymmetric delegation.** [v3 Proposal](v3-a2a-wallet-agent-proposal.md) · [README](../README.md) · [PRFAQ](prfaq-signet/prfaq-signet.md) · [ADR-0007](decisions/0007-a2a-wallet-agent-architecture.md)
+**Strategy & product landscape · 4 December 2026 (v3 · A2A 1.0 Wallet Agent) · Cross-industry and outside-the-box applications of asymmetric delegation.** [v3 Proposal](v3-a2a-wallet-agent-proposal.md) · [README](../README.md) · [Stakeholders](stakeholders.md) · [PRFAQ](prfaq-signet/prfaq-signet.md) · [ADR-0007](decisions/0007-a2a-wallet-agent-architecture.md)
 
 ## The underlying problem: Asymmetric Delegation
 
