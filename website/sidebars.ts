@@ -9,6 +9,7 @@ export default {
       label: 'Wallet owners',
       items: [
         'wallet-owners/first-grant',
+        'wallet-owners/owner-companion',
         'wallet-owners/accounts-and-access',
         'wallet-owners/policies',
         'wallet-owners/run-a-wallet',
@@ -45,5 +46,15 @@ export default {
     },
     'troubleshooting',
     'source-walkthroughs',
+    {
+      type: 'category',
+      label: 'Field guides',
+      items: [
+        'field-guides/expose-wallet',
+        'field-guides/github-issues',
+        'field-guides/linear-issues',
+        'field-guides/stripe-refunds',
+      ],
+    },
   ],
 } satisfies SidebarsConfig;

@@ -686,6 +686,21 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     identity::verify_agent_card(&card_full, &wallet_hist)?;
     assert!(card_full["skills"].as_array().unwrap().len() >= 4);
 
+    let wallet: Value = client
+        .get(format!("{owner_base}/wallet"))
+        .bearer_auth(&svc.owner_token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let operations = wallet["operations"].as_array().unwrap();
+    let stripe = operations
+        .iter()
+        .find(|op| op["operation"] == STRIPE_REFUND)
+        .unwrap();
+    assert_eq!(stripe["discovery_eligible"], true);
+
     // 2. Flow A: Single-round-trip JIT Grant + First Execution (`s3.presign.get.v1`).
     let jit_rpc = json!({
         "jsonrpc": "2.0",
@@ -997,6 +1012,71 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
             .iter()
             .any(|g| g.id == approved["grant_id"] && g.step_up)
     );
+
+    // A step-up on that grant approves this invocation under its existing limits.
+    let mut follow_up = with_request_id("req-recurring-step-up", &recurring_rpc);
+    follow_up["params"]["message"]["parts"][0]["data"]["grant_id"] = approved["grant_id"].clone();
+    let (_, result) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &follow_up,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    let step_up = &result["result"]["task"];
+    assert_eq!(step_up["status"]["state"], STATE_AUTH_REQUIRED);
+    let id = step_up["id"].as_str().unwrap();
+    let approve_url = format!("{owner_base}/tasks/{id}/approve");
+    let refused = client
+        .post(&approve_url)
+        .bearer_auth(&svc.owner_token)
+        .json(&json!({"limit_calls": 1}))
+        .send()
+        .await?;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused.json::<Value>().await?["error"],
+        "existing-grant approval requires an empty approval object"
+    );
+    let pending = client
+        .get(format!("{owner_base}/tasks?state={STATE_AUTH_REQUIRED}"))
+        .bearer_auth(&svc.owner_token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    let row = pending["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap();
+    assert_eq!(
+        row["approval_summary"],
+        json!({
+            "operation": PRESIGN_GET, "bucket": "alice-vault", "key": "recurring.txt"
+        })
+    );
+    let current = svc
+        .list_grants()
+        .await?
+        .into_iter()
+        .find(|g| g.id == approved["grant_id"])
+        .unwrap();
+    assert_eq!((current.used_calls, current.limit_calls), (1, 2));
+    let completed = client
+        .post(&approve_url)
+        .bearer_auth(&svc.owner_token)
+        .json(&json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(completed["state"], STATE_COMPLETED);
 
     // 3. Flow B + Flow C: Standing recurring grant + CancelTask.
     let standing = svc

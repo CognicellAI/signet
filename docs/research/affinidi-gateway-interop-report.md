@@ -94,6 +94,19 @@ We ran Google ADK 2.16.0 with its offline test model, the stock Signet SDK signe
 
 The Transit Point passed the client-signed request. Signed discovery and gateway-owned proof issuance remain open. [Gateway issue #17](https://github.com/CognicellAI/signet/issues/17)
 
+### Mode A with an authenticated workload on 7 December 2026
+
+**Gate 2 stopped at request authentication.** We used Signet `c99c964`, Google ADK 2.16.0 and the stock Affinidi 1.0.11 Docker image pinned above. ADK ran in a separate process with only a disposable gateway workload credential, public DIDs, endpoint information and the public verifier. The local wallet fixture received the managed agent’s public DID history. This test exercised discovery before Connect enrollment or grant checks.
+
+The A2A Transit Point used per-point `source_auth.type=api_key_provider` with the `X-API-Key` header, `managed_identity.type=from_api_key`, and `identity_injection.inject_vp=true`. Anonymous access was disabled. The API key authenticated the workload to the gateway. Affinidi held the private signing material. [Affinidi 1.0.11 caller-identity configuration](https://github.com/affinidi-ai/agent-gateway/blob/bccd37db21c7c062bedf9bcfd7f69baff4ae1cbe/tests/features/surface/transit_point_caller_identity.feature)
+
+| Check | Observation |
+| --- | --- |
+| Gateway authentication and identity control | Without a workload credential, the Transit Point returned 401 before reaching the diagnostic receiver. With the credential, it forwarded a separate `SendMessage` carrying an identity VP with an `eddsa-rdfc-2022` proof and a gateway-managed `did:webvh` holder. The public DID history returned HTTP 200 and named that holder. |
+| Keyless ADK discovery | ADK verified the public wallet card and sent an unsigned `GetExtendedAgentCard` through the authenticated Transit Point. At wallet ingress the body SHA-256 matched the caller’s value. All four proof fields and `Authorization` were absent. |
+| Wallet decision and downstream checks | Signet returned HTTP 401 / JSON-RPC `-32001` and recorded `missing_authorization`. ADK received that denial. The wallet returned no extended card, so this run did not exercise return-card verification, approval, task streaming or revocation. The earlier caller-signed run independently observed the card URL rewrite. |
+
+
 ---
 
 ## 5. Source-Verified Findings from `affinidi-ai/agent-gateway`

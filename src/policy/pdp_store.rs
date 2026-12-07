@@ -4,7 +4,7 @@ use crate::{
     providers::{CapabilityAdapter, PolicyDecision as ConnectorDecision},
 };
 use chrono::{Datelike, Timelike};
-use sqlx::{SqliteConnection, sqlite::SqliteRow};
+use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteRow};
 
 pub(super) struct PolicyState {
     pub revision: i64,
@@ -102,7 +102,69 @@ pub(super) async fn policy_state(
     })
 }
 
+async fn open_policy_reader(path: &Path) -> Result<SqliteConnection> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .busy_timeout(std::time::Duration::from_secs(5));
+    Ok(SqliteConnection::connect_with(&options).await?)
+}
+
+async fn read_local_policy_state(conn: &mut SqliteConnection) -> Result<(String, PolicyState)> {
+    let wallet_scid: String =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key='wallet_scid'")
+            .fetch_one(&mut *conn)
+            .await?;
+    let state = policy_state(conn, &wallet_scid).await?;
+    Ok((wallet_scid, state))
+}
+
 impl SqlitePolicyStore {
+    /// Read authorization state without opening custody or running database migrations.
+    pub async fn read_policy_snapshot(
+        path: &Path,
+    ) -> Result<(String, PolicySettings, Vec<StoredPolicy>)> {
+        let mut conn = open_policy_reader(path).await?;
+        let mut tx = conn.begin().await?;
+        let (wallet_scid, state) = read_local_policy_state(&mut tx).await?;
+        tx.commit().await?;
+        Ok((wallet_scid, state.settings, state.policies))
+    }
+
+    /// Build sample facts from the same wallet snapshot as the installed operation.
+    pub async fn read_policy_sample(path: &Path, op: &str, args: Option<Value>) -> Result<Value> {
+        use crate::providers::declarative::DeclarativeAdapter;
+
+        let mut conn = open_policy_reader(path).await?;
+        let mut tx = conn.begin().await?;
+        let (wallet_scid, state) = read_local_policy_state(&mut tx).await?;
+        let row = sqlx::query(
+            "SELECT document, manifest_sha256, version FROM manifests WHERE operation=?",
+        )
+        .bind(op)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let mut registry = CapabilityRegistry::default_registry();
+        if let Some(row) = row {
+            let adapter = DeclarativeAdapter::parse(row.try_get("document")?)?;
+            ensure!(
+                adapter.operation() == op
+                    && adapter.version() == row.try_get::<u32, _>("version")?
+                    && adapter.manifest_digest() == Some(row.try_get("manifest_sha256")?),
+                "manifest_drift"
+            );
+            registry.register_manifest(adapter);
+        }
+        crate::pdp::sample_input(
+            &wallet_scid,
+            &state.settings,
+            registry.get(op)?.as_ref(),
+            args,
+        )
+    }
+
     pub async fn validate_policy_restore(&self) -> Result<()> {
         let mut conn = self.pool.begin().await?;
         let state = policy_state(&mut conn, &self.wallet_scid).await?;

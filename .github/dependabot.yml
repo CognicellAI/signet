@@ -16,6 +16,10 @@ updates:
     directory: "/adapters/langchain"
     schedule:
       interval: "weekly"
+  - package-ecosystem: "pip"
+    directory: "/sdk/owner"
+    schedule:
+      interval: "weekly"
   - package-ecosystem: "npm"
     directory: "/website"
     schedule:
