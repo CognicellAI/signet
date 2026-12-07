@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk/python/example
 from adk_probe import DiscoveringModel
 from gateway_transport import GatewayTransport
 from google.adk.agents import LlmAgent
+from google.adk.models import LlmResponse
 from google.adk.runners import InMemoryRunner
 from google.genai import types
 from quickstart import local_wallet, pair, parser
@@ -40,21 +41,48 @@ def require(condition, message):
 
 
 async def exercise(client, history, owner, checks):
-    (operation,) = await client.discover(history)
-    checks[CHECKS[0]] = "PASS"
-    # Signet verified the request proof and its discovery result bound the
-    # authenticated bytes to the digest reported by the transport.
-    checks[CHECKS[1]] = "PASS"
-    if isinstance(client.transport, GatewayTransport):
-        checks[CHECKS[2]] = "PASS"
-
     binding = WalletBinding(client, history)
+    operation = None
+    discovery_error = None
+
+    class ObservedToolset(SignetToolset):
+        async def get_tools(self, readonly_context=None):
+            nonlocal operation, discovery_error
+            try:
+                tools = await super().get_tools(readonly_context)
+            except (RpcError, ValueError, httpx.HTTPError) as error:
+                discovery_error = error
+                return []
+            if readonly_context is not None:
+                (tool,) = tools
+                operation = tool.entry
+                checks[CHECKS[0]] = "PASS"
+                # Verification pins the discovery response to the digest of
+                # the bytes authenticated by Signet.
+                checks[CHECKS[1]] = "PASS"
+                if isinstance(client.transport, GatewayTransport):
+                    checks[CHECKS[2]] = "PASS"
+            return tools
+
+    class ProbeModel(DiscoveringModel):
+        async def generate_content_async(self, llm_request, stream=False):
+            if discovery_error is not None:
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[types.Part(text="Wallet discovery failed")],
+                    )
+                )
+                return
+            async for response in super().generate_content_async(llm_request, stream):
+                yield response
+
     runner = InMemoryRunner(
         app_name="gateway_matrix",
         agent=LlmAgent(
             name="gateway_matrix_agent",
-            model=DiscoveringModel(model="offline"),
-            tools=[SignetToolset(lambda _user, _session: binding, jit_limit=2)],
+            model=ProbeModel(model="offline"),
+            tools=[ObservedToolset(lambda _user, _session: binding, jit_limit=2)],
         ),
     )
     await runner.session_service.create_session(
@@ -71,10 +99,11 @@ async def exercise(client, history, owner, checks):
             )
         ]
 
+    events = await send(types.Part(text="7"))
+    if discovery_error is not None:
+        raise discovery_error
     pending = next(
-        response
-        for event in await send(types.Part(text="7"))
-        for response in event.get_function_responses()
+        response for event in events for response in event.get_function_responses()
     )
     task_id = pending.response.get("task_id")
     require(
@@ -156,6 +185,7 @@ async def exercise(client, history, owner, checks):
     )
     checks[CHECKS[3]] = f"PASS ({continuation})"
 
+    require(operation is not None, "ADK did not discover the fixture operation")
     (argument,) = operation["input_schema"]["required"]
     target = {argument: 7}
     active = await client.invoke(
