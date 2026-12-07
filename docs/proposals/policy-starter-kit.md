@@ -52,6 +52,7 @@ signet-core --dir "$wallet" policy sample --op github.issue.comment.v1 > sample-
 ```sh
 curl -X POST http://127.0.0.1:8091/api/v1/policies/simulate \
   -H "Authorization: Bearer $owner_token" \
+  -H 'Content-Type: application/json' \
   -d '{"policy_source": "package signet.policy\n...", "input": { ... }}'
 # → {"verdict":"step_up","reason_code":"outside_office_hours",
 #    "obligations":{"max_approval_ttl_secs":120},"evaluations":[ ...per-module trace... ]}
