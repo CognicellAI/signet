@@ -50,7 +50,7 @@ jobs:
         run: |
           uv pip install --system pytest pytest-asyncio -e ./sdk/python -e ./adapters/google_adk -e ./adapters/langchain
           python3 -m pytest sdk/python/tests adapters/google_adk/tests adapters/langchain/tests
-      - name: Test Owner Companion (separate env: google-adk pins conflict with starlette/uvicorn extras)
+      - name: Test Owner Companion (separate dependency environment)
         env:
           SIGNET_CORE: ${{ github.workspace }}/target/debug/signet-core
         run: |
