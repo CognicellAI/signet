@@ -1,34 +1,13 @@
 ---
-title: Run, back up and move a wallet
+title: Wallet hosting, backup and recovery
 ---
-A wallet directory holds an encrypted vault, SQLite state, connector manifests and DID history. Restarting the process with the same directory reopens the wallet. In a container, mount that directory on persistent storage.
+A wallet owner decides who may use a credential. A wallet operator runs the service, protects its storage and handles recovery. One person can do both jobs. An organization can assign them to different teams.
 
-## Start a development wallet
+If someone operates the wallet for you, obtain its verified address and the way to access its owner controls from that operator. Before relying on it for recurring work, establish who can restore it and who will review grants after recovery.
 
-From the repository root, use an unused directory and choose a passphrase at the prompt. This example uses a placeholder identity address and a loopback service for local inspection.
+## Operating a wallet
 
-```sh
-cargo build --locked --bin signet-core
-wallet="$HOME/signet-manual-wallet"
-target/debug/signet-core --dir "$wallet" init \
-  --address https://wallet.example.org \
-  --service-url http://127.0.0.1:8090/a2a
-target/debug/signet-core --dir "$wallet" serve \
-  --public-url http://127.0.0.1:8090
-```
-
-The default agent listener uses port 8090. The owner API binds to loopback on port 8091. For a remote agent, choose an HTTPS identity address you control, publish its DID history, and configure the reachable A2A service URL and allowed host. Expose only the agent listener. A hosted runtime must be able to verify that the DID identifies this wallet at that destination.
-
-In a second terminal on the wallet machine:
-
-```sh
-wallet="$HOME/signet-manual-wallet"
-owner_api=http://127.0.0.1:8091/api/v1
-owner_token=$(cat "$wallet/owner.token")
-curl --fail --silent -H "Authorization: Bearer $owner_token" "$owner_api/wallet"
-```
-
-Check the `wallet_did` and public base URL. Read the current token from the directory after restarting. Treat it as an administrative credential.
+Keep the encrypted vault, policy state, installed manifests and DID history on persistent storage across service restarts. Configure a reachable agent endpoint and publish the wallet’s identity history so clients can verify it. Keep the administrative listener on loopback. Owner-facing applications need an authorized way to reach that listener within the deployment. External agents use the advertised A2A endpoint.
 
 ## Choose the right transfer
 
@@ -42,3 +21,5 @@ Stop the wallet before exporting. Keep the bundle and its passphrase private. Re
 | New identity domain | `migrate-domain --new-address URL --service-url URL` | Changes the DID address while retaining its stable identifier (SCID). Clients must verify the updated history and use the current destination. |
 
 Inspect installed packs and grants after recovery, then make a fresh bounded test call. Consult `signet-core export --help` and `restore --help` for your build before a real move.
+
+For a disposable setup, see the [loopback wallet example](../source-walkthroughs.md#start-a-wallet-on-loopback).
