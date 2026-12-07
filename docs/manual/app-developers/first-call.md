@@ -75,3 +75,5 @@ Hand `signed_connect` to the owner's Wallet UI (`POST /api/v1/connect/inspect` â
 Keep `owner.token` and `:8091` strictly on the wallet owner's machineâ€”external apps only ever talk to `:8090` (`/.well-known/*` and `/a2a`).
 
 Continue with [discovery](discovery.md) and [task continuation](continuation.md), or run the [Python walkthrough](../source-walkthroughs.md#try-the-python-client).
+
+To call a wallet on another machine, follow [the public HTTPS field guide](../field-guides/expose-wallet.md).
