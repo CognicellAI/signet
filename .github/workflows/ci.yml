@@ -48,12 +48,21 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/sdk/python/examples
           SIGNET_CORE: ${{ github.workspace }}/target/debug/signet-core
         run: |
-          uv pip install --system pytest pytest-asyncio -e ./sdk/python -e './sdk/owner[web]' -e ./adapters/google_adk -e ./adapters/langchain
-          python3 -m pytest sdk/python/tests sdk/owner/tests adapters/google_adk/tests adapters/langchain/tests
+          uv pip install --system pytest pytest-asyncio -e ./sdk/python -e ./adapters/google_adk -e ./adapters/langchain
+          python3 -m pytest sdk/python/tests adapters/google_adk/tests adapters/langchain/tests
+      - name: Test Owner Companion (separate env: google-adk pins conflict with starlette/uvicorn extras)
+        env:
+          SIGNET_CORE: ${{ github.workspace }}/target/debug/signet-core
+        run: |
+          uv pip install --system pytest pytest-asyncio -e './sdk/owner[web]'
+          python3 -m pytest sdk/owner/tests
 
   audit:
     name: Cargo security audit
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v4
       - uses: rustsec/audit-check@v2
