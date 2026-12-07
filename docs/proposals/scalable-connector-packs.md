@@ -1,6 +1,6 @@
 # Proposal: Scalable Connector Packs, Batch Import, and Registry Ergonomics
 
-> **Status:** Proposed · 6 December 2026 *(Promoted from experimental note and aligned with `ADR-0010`, `ADR-0012`, `ADR-0013`, and the `connectors/<provider>/` layout)*  
+> **Status:** Implemented on the connector packs branch · 6 December 2026 *(Promoted from experimental note and aligned with `ADR-0010`, `ADR-0012`, `ADR-0013`, and the `connectors/<provider>/` layout)*
 > **Related:** [Declarative Third-Party Capability Proxying](declarative-third-party-capability-proxying.md) · [`ADR-0009 (Accepted)`](../decisions/0009-declarative-capability-manifests.md) · [`ADR-0010 (Accepted)`](../decisions/0010-pluggable-pep-pdp-boundary.md) · [`ADR-0012 (Accepted)`](../decisions/0012-authenticated-operation-discovery.md) · [`ADR-0013 (Accepted)`](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [Connector Authoring Guide](../../connectors/README.md) · [`src/bin/signet-import.rs`](../../src/bin/signet-import.rs) · [`src/manifests.rs`](../../src/manifests.rs)
 
 ---
@@ -86,3 +86,12 @@ Because `CapabilityRegistry` (`src/providers/mod.rs`) is already an immutable `A
 | **Milestone 2 — Signed Pack Manifest (`pack.json`) & Batch Install (`signet-core`)** | Define `pack.json` schema (`pack_id`, `version`, `publisher_did`, `operations: [{op, manifest_sha256, file, discovery_safe}]`, JCS `signatures[0]`); add `signet-core pack add` (verified offline against `did:webvh` history or `--allow-unsigned` for local packs). | Integration test installing a multi-op pack into `policy.sqlite`: verifies valid signature, rejects tampered manifest/signature, creates zero grants and zero `operation_listings`, and preserves existing grants when installing a bumped operation version. |
 | **Milestone 3 — Bounded Array Output Projection (`src/providers/declarative/`)** | Add bounded per-element array projection (`items` + `max_items`) with strict `output_schema` validation. | Fixture test projecting a multi-item list response while stripping unallowlisted PII fields per item and failing closed on missing required fields or oversized arrays. |
 | **Milestone 4 — Live `:8091` Pack Install & `CapabilityRegistry` Hot-Reload (`src/owner.rs`, `src/runtime.rs`)** | Wrap `WalletService.registry` in `RwLock<CapabilityRegistry>` snapshots, add `GET /api/v1/packs` and `POST /api/v1/packs` (`<= 1 MiB`, `MAX_INSTALLED_MANIFESTS`), enforce additive/single-snapshot consistency, and emit `pack.installed` OTel events. | Integration test installing a signed pack on a running wallet via `:8091` while concurrent `/a2a` calls execute: new operation becomes immediately available for discovery/grants without restart, existing grants/tasks remain undisturbed, tampered/oversized/conflicting packs fail closed, and `pack.installed` telemetry emits cleanly. |
+
+
+## Implementation and verification
+
+The [pack guide](../operations/connector-packs.md) documents CLI and owner API usage. Source inventories and review decisions stay with the author. The owner supplies the expected publisher DID when installing signed packs. The wallet stores the latest receipt per pack and preserves every installed operation digest. An older version or a different publisher cannot replace a receipt.
+
+- [Importer fixtures](../../src/bin/import/tests.rs) exercise authenticated MCP pagination, an incomplete second page, review-aware diffs, publication, OpenAPI component changes and integer preservation.
+- [Wallet acceptance tests](../../tests/support/packs.rs) exercise signed offline install, idempotence, an in-flight signed A2A request during live install, explicit discovery listing, pack provenance, rejection, restart and wallet capacity.
+- [Bounded array projection tests](../../src/providers/declarative/mod.rs) exercise the reviewed field allowlist, item types, required fields and size bounds.

@@ -16,3 +16,5 @@ pub mod http_auth;
 
 mod manifests;
 mod oauth;
+
+pub mod packs;

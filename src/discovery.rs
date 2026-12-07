@@ -8,7 +8,7 @@ pub const MAX_CARD_BYTES: usize = 64 * 1024;
 
 // Declarative manifests are already validated at installation. Restrict what
 // can be published: widening a schema by dropping constraints would mislead callers.
-fn safe_schema(schema: &Value) -> bool {
+pub fn safe_schema(schema: &Value) -> bool {
     schema.as_object().is_some_and(|obj| {
         obj.iter().all(|(key, value)| match key.as_str() {
             "type"

@@ -39,6 +39,4 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
 
 [Wallet authorization policies](docs/operations/wallet-policy.md) run embedded Rego by default and can also consult a remote AuthZEN PDP over HTTPS. Owner-defined policies can tighten or deny execution under existing owner grants. [ADR-0010](docs/decisions/0010-pluggable-pep-pdp-boundary.md)
 
-## Roadmap (Proposed & Experimental)
-
-- [Scalable connector packs](docs/proposals/scalable-connector-packs.md) propose authenticated batch import, signed provider packs, and bounded list output projection.
+[Connector packs](docs/operations/connector-packs.md) support authenticated batch import, publisher-signed installation on stopped or running wallets, and bounded list output projection.

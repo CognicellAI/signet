@@ -1,5 +1,13 @@
 # Signet Acceptance Evidence
 
+## Connector packs · 6 December 2026
+
+The local CLI run imported the GitHub OpenAPI fixture, reviewed the issue-read manifest, compared a second inventory, and signed the pack with a disposable publisher wallet. A second wallet verified the publisher against a local DID history mirror. Installing the same pack twice returned the same receipt. The checked-in unsigned Linear pack installed through explicit local acceptance. [Reproducible CLI commands](connector-packs.md)
+
+The MCP test used an authenticated two-page Streamable HTTP fixture. Changing the catalog yielded one addition, one contract change and one removal. A failed second page produced an incomplete inventory and the importer refused the diff. Changed review inputs blocked publication. [Importer tests](../../src/bin/import/tests.rs)
+
+During a signed A2A read against a loopback provider, the running owner API installed a new pack version. The read finished against its original grant. The new operation appeared in the caller’s catalog only after the owner listed it. A loopback OTLP collector received the installation event with the same trace ID, pack ID, publisher and digest as the owner receipt and event. After a rejected install and restart, the wallet retained the original grant digest and the new conflicting operation was absent. Backup restore retained the pack receipt and revoked the restored grants. [Wallet tests](../../tests/support/packs.rs)
+
 ## Policy decision engine
 
 [ADR-0010](../decisions/0010-pluggable-pep-pdp-boundary.md) covers embedded Rego and an optional remote AuthZEN endpoint. The signed A2A wallet tests used local real wallets and an HTTP AuthZEN fixture to control response timing and count requests.
