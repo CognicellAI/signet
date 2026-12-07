@@ -76,6 +76,13 @@ struct PutPolicy {
     enabled: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SimulatePolicy {
+    input: serde_json::Value,
+    policy_source: Option<String>,
+}
+
 fn default_enabled() -> bool {
     true
 }
@@ -370,6 +377,19 @@ async fn put_policy(
             StatusCode::BAD_REQUEST,
             "invalid policy or policy limit reached",
         ),
+    }
+}
+
+async fn simulate_policy(
+    State(st): State<OwnerState>,
+    Json(req): Json<SimulatePolicy>,
+) -> Response {
+    let Ok((settings, policies)) = st.service.store.policy_snapshot().await else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "policies unavailable");
+    };
+    match crate::pdp::simulate(&settings, &policies, &req.input, req.policy_source).await {
+        Ok(result) => Json(result).into_response(),
+        Err(error) => api_error(StatusCode::BAD_REQUEST, &error.to_string()),
     }
 }
 
@@ -735,6 +755,7 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         )
         .route("/settings", put(put_settings))
         .route("/policies", get(list_policies).post(put_policy))
+        .route("/policies/simulate", post(simulate_policy))
         .route("/policies/{id}", delete(delete_policy))
         .route("/oauth/start", post(start_oauth))
         .route("/accounts", get(list_accounts).post(connect_account))

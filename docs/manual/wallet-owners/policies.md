@@ -51,6 +51,51 @@ curl --fail-with-body -sS -X POST \
   http://127.0.0.1:8091/api/v1/policies
 ```
 
+### Test before you install
+
+Start with a template from the [Signet policy library](https://github.com/CognicellAI/signet/tree/main/policies/library). Each module header documents the labels or other inputs it reads and the obligations it can return.
+
+| Template | Behavior |
+| --- | --- |
+| `office-hours.rego` | Require approval outside 09:00–17:00 UTC on weekdays. Pending approval expires after at most 120 seconds. |
+| `weekend-freeze.rego` | Deny requests on Saturdays and Sundays UTC. |
+| `amount-step-up.rego` | Require approval above 1,000 budget units and deny above 10,000. Edit both thresholds for the operation's units. |
+| `origin-allowlist.rego` | Match the connected application's exact origin against a list you supply. |
+| `label-guardrails.rego` | Require approval for named write operations when the wallet or agent has the production label. |
+| `incident-kill-switch.rego` | Deny requests while the wallet label `incident` is `active`. |
+| `ttl-clamp.rego` | Limit target-enforced artifacts to 30 seconds. |
+| `write-approval.rego` | Require approval for the write operations listed in the module. |
+
+Generate editable facts for an operation and copy a template into your working directory:
+
+```sh
+signet-core --dir "$wallet" policy sample --op stripe.refund.create.v1 > sample-input.json
+cp policies/library/amount-step-up.rego candidate.rego
+```
+
+Edit the candidate's thresholds and the sample's `resource.budget_amount`. Run the command once below the review threshold and again above the ceiling.
+
+```sh
+signet-core --dir "$wallet" policy test --input sample-input.json --policy candidate.rego
+```
+
+With `--policy`, Signet evaluates the candidate with the built-in rule. Omit `--policy` to run the enabled modules installed in the wallet. The CLI reads the policy database and works while the wallet is running. It does not need a vault passphrase. Sample facts are synthetic, with the wallet's current labels copied in. Edit them to reflect the request and agent you want to model.
+
+The loopback Owner Control API accepts the same input:
+
+```sh
+jq -n --rawfile policy_source candidate.rego --slurpfile input sample-input.json \
+  '{policy_source:$policy_source,input:$input[0]}' |
+  curl --fail-with-body -sS \
+    -H "Authorization: Bearer $owner_token" \
+    -H 'Content-Type: application/json' \
+    --data-binary @- http://127.0.0.1:8091/api/v1/policies/simulate
+```
+
+Check the effective `verdict`, `reason_code`, and `obligations`, then inspect `evaluations` to see which modules ran. A configured AuthZEN endpoint is skipped, with `authzen_skipped` set to `true`. Simulation covers the local PDP only. Live requests still pass caller verification, grant and obligation enforcement, and any configured AuthZEN evaluation.
+
+Install the reviewed module using `POST /api/v1/policies`, then rerun with the installed set to check composition with your other modules.
+
 ### Inputs available to Rego
 
 | Path | Fields |

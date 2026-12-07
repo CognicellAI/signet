@@ -103,6 +103,27 @@ pub(super) async fn policy_state(
 }
 
 impl SqlitePolicyStore {
+    /// Read authorization state without opening custody or running database migrations.
+    pub async fn read_policy_snapshot(
+        path: &Path,
+    ) -> Result<(String, PolicySettings, Vec<StoredPolicy>)> {
+        use sqlx::Connection as _;
+
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .busy_timeout(std::time::Duration::from_secs(5));
+        let mut conn = SqliteConnection::connect_with(&options).await?;
+        let mut tx = conn.begin().await?;
+        let wallet_scid: String =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key='wallet_scid'")
+                .fetch_one(&mut *tx)
+                .await?;
+        let state = policy_state(&mut tx, &wallet_scid).await?;
+        tx.commit().await?;
+        Ok((wallet_scid, state.settings, state.policies))
+    }
+
     pub async fn validate_policy_restore(&self) -> Result<()> {
         let mut conn = self.pool.begin().await?;
         let state = policy_state(&mut conn, &self.wallet_scid).await?;
