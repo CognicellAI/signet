@@ -67,3 +67,5 @@ async with httpx.AsyncClient(
 ```
 
 `SignetHttpxAuth` sets `requires_request_body = True` so it hashes the **exact serialized JSON-RPC bytes** after `a2a-sdk` builds the HTTP request. (Note: framework wrappers that send only `TextPart` messages—or pin `a2a-sdk 0.3.x`—cannot invoke Signet's structured `DataPart` operations; wrap `SignetClient` as a framework tool instead.)
+
+Exercise signed discovery with a real provider in the [GitHub](../field-guides/github-issues.md) or [Linear](../field-guides/linear-issues.md) field guide.

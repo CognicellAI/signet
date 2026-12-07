@@ -1,58 +1,64 @@
 # Proposal: External Agent Gateway Interoperability (Agent → Gateway → Signet)
 
-> **Status:** Open · Mode A acceptance for Gates 2 and 3 · 7 December 2026
+> **Status:** Proposed · 6 December 2026 · **Mode A is the sole acceptance bar** (updated 7 December 2026) · [ADR-0015](../decisions/0015-rfc9421-http-message-signatures.md) · [RFC 9421 profile](rfc9421-http-message-signatures.md)
 >
-> **Related:** [Developer field guides](developer-field-guides.md) · [Interoperability candidates](../research/interoperability-candidates.md) · [Governed outbound A2A architecture](governed-outbound-a2a-architecture.md) · [Python SDK](../../sdk/python/README.md) · [A2A 1.0 wire contract](../contracts/a2a-v1.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md)
+> **Related:** [Developer field guides](developer-field-guides.md) · [Interoperability candidates](../research/interoperability-candidates.md) · [Governed outbound A2A architecture](governed-outbound-a2a-architecture.md) · [Python SDK](../../sdk/python/README.md) · [A2A 1.0 wire contract](../contracts/a2a-v1.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [Affinidi interop report](../research/affinidi-gateway-interop-report.md)
 
 ---
 
 ## 1. Problem: Signet Has Only Been Proven Behind *Our* Gateway
 
-The KennelAMS + Agentgateway + AGS integration established a cross-organization baseline. The Python SDK exposes an `A2aTransport` interface for a third-party gateway to own the outbound request. The direct Google ADK baseline and Affinidi forwarding diagnostics are recorded in the [interop report](../research/affinidi-gateway-interop-report.md).
+The KennelAMS + Agentgateway + AGS integration established a live cross-organization baseline. The Python SDK exposes an `A2aTransport` interface for third-party gateways that sign outbound requests. The direct Google ADK baseline and Affinidi tests are recorded in the [interop report](../research/affinidi-gateway-interop-report.md). `docs/stakeholders.md` explicitly lists *"Runtime, identity and gateway teams"* as participants who need *"a documented way to … route to the intended wallet."*
 
-**Mode A is the sole acceptance criterion for Gates 2 and 3.** The agent runtime holds zero signing keys and sends only a workload credential to the gateway. The gateway controls the managed agent’s signing key, signs the final HTTP request on egress, and returns a discovery card verifiable under the wallet’s DID. A direct run or client-signed pass-through supplies diagnostic evidence only. [Signet HTTP proof profile](../contracts/a2a-v1.md) · [ADR-0015](../decisions/0015-rfc9421-http-message-signatures.md)
+Until one external gateway is proven, the claim *"the agent can run anywhere; any gateway works"* is architecture, not evidence.
 
-## 2. First Candidate: Affinidi Agent Gateway (ATF)
+## 2. The Acceptance Bar: Mode A Only
 
-Selected because it is the ecosystem candidate already named in `docs/research/interoperability-candidates.md`, exposes managed agent identities (`did:webvh`-aligned) and A2A routing, and its policy model is Rego-based—directly aligned with Signet's embedded `RegorusPdp`.
-
-**Mode A request path**
+**Mode A — Gateway-Signed Outbound Egress — is the sole configuration this proposal accepts as interoperability.** The agent runtime holds **zero** `did:webvh` private keys; the gateway enforces outbound policy, computes the digest over the **final serialized HTTP request bytes**, and attaches an **RFC 9421 + RFC 9530** signature ([ADR-0015](../decisions/0015-rfc9421-http-message-signatures.md)) with the agent's managed DID key before forwarding.
 
 ```text
-Google ADK with workload credential
-   │ unsigned A2A request
+Agent runtime (signet-client · zero private keys)
+   │  workload auth to gateway (no client-side proof)
    ▼
-Affinidi Transit Point
-   │ authorize, apply enrichment, serialize, then sign with the managed agent’s key
-   │ Signature-Input, Signature, Content-Digest, A2A-Target-DID
+External gateway (Transit/outbound leg)  ── policy & enrichment ──►  signs FINAL bytes
+   │   Content-Digest: sha-256=:...:   A2A-Target-DID: <wallet_did>
+   │   Signature-Input / Signature: RFC 9421, keyid=<agent_did>#<fragment>
    ▼
-Signet wallet /a2a
-   │ verify the agent’s proof and apply wallet policy
-   └── return the wallet-signed extended card through the gateway to ADK
+Signet wallet (:8090/a2a)  ── verifies digest, audience, nonce, signature ──► provider call
 ```
+
+**Why client-signed pass-through is not acceptance.** A run where the agent signs and the gateway merely forwards (verified against Affinidi `1.0.11` on 7 December 2026: body + all four proof headers forwarded intact, Signet `200`) is recorded as a **transport diagnostic only**. It demonstrates the wire profile survives the hop; it demonstrates nothing about gateway governance, since the agent can bypass the gateway with any request it signs itself. Acceptance requires the gateway to be the cryptographic chokepoint.
+
+**Mode A has two gateway requirements, both on the record for Affinidi ([issue #17](https://github.com/CognicellAI/signet/issues/17)):**
+
+1. **Egress request-integrity signing:** after any body enrichment, hash the final bytes and attach RFC 9421 `Signature`/`Signature-Input` + RFC 9530 `Content-Digest` (+ `A2A-Target-DID`) signed by the managed agent's `did:webvh` key. Affinidi's own pipeline already mutates outbound bodies at final serialization (Workload Binding VP injection), so this composes existing capabilities.
+2. **Signed `GetExtendedAgentCard` preservation:** the return leg must let the caller verify the original wallet signature over the original signed fields. A gateway can pass the card through verbatim or provide a separate attestation alongside the original signed card. Affinidi `1.0.11` rewrites `supportedInterfaces[0].url` while retaining the original signature, which fails verification.
+
+The authenticated Mode A retest reached Signet without an egress proof. Signet returned HTTP 401 before issuing an extended card. [Test results](../research/affinidi-gateway-interop-report.md#mode-a-with-an-authenticated-workload-on-7-december-2026)
 
 ## 3. What Must Actually Be Proven (The Four Gateway Boundaries)
 
-Record each result at the caller, the gateway egress, or the wallet so that a failure can be attributed to a specific hop.
+Passing "it routed" proves nothing. The acceptance matrix targets the four places gateways typically break Signet's contract:
 
-| # | Boundary | Evidence required for a pass |
-|---|---|---|
-| 1 | Signed discovery | ADK verifies the original wallet signature on `GetExtendedAgentCard`, the wallet DID, agent DID, final request digest, endpoint and freshness. Preserve every signed field, including `supportedInterfaces[].url`. Any additional gateway attestation must still allow the client to verify the original wallet signature. |
-| 2 | Final request bytes | The wallet recomputes RFC 9530 `Content-Digest` (SHA-256) over the body it receives. If the gateway reserializes the body, the transport reports the final digest to the caller so the caller can also check the discovery binding. |
-| 3 | Proof issuance | An egress observation shows a fresh RFC 9421 `Signature-Input` and `Signature` created by the gateway after all enrichment, covering `content-digest` and `a2a-target-did`. Signet accepts the `rfc9421` profile using the enrolled managed agent’s `did:webvh` key. Record that the keyless caller sent no wallet proof. |
-| 4 | Task continuation and revocation | The same routed task pauses for owner approval, resumes over `SubscribeToTask` SSE or documented `GetTask` polling, and completes a bounded invocation. After revocation, the next routed use returns `403`. Record which continuation path ran. |
+| # | Boundary | Requirement | Failure signature if broken |
+|---|---|---|---|
+| 1 | **Discovery pass-through** | `GetExtendedAgentCard` reaches `/a2a`; the wallet-signed extended card returns with the original signed fields available for verification so `discovery::verify_card` passes `wallet_did`, `agent_did`, `request_sha256`, and the `<= 60s` TTL binding. | `verify-discovery` / card verifier fails on `request_sha256` / signature mismatch. |
+| 2 | **Byte fidelity for the egress digest** | The gateway signs the exact bytes it transmits: `Content-Digest` = SHA-256 of the final serialized body (recomputed after any re-serialization or enrichment). | `401 / -32001` (`malformed_content_digest` / `digest_mismatch`). |
+| 3 | **Proof injection point** | Capture a request with no caller proof and verify that the gateway signs **after** body enrichment. Signet must verify the egress proof against the enrolled agent’s DID key. | `401 / -32001`; intermittent failures only on enriched routes. |
+| 4 | **Async task semantics** | `TASK_STATE_AUTH_REQUIRED` tasks pass through: `task.id` is preserved to the caller, `GetTask` works through the gateway, `SubscribeToTask` SSE survives the hop (or the caller falls back to `GetTask` polling), and gateway timeouts exceed Signet's approval-pending window (Signet's `SendStreamingMessage` intentionally closes on `AUTH_REQUIRED`; only `SubscribeToTask` holds the stream open). | Caller loses the task; SSE truncation; gateway 504 during owner approval. |
 
-Record tenant isolation and `traceparent` propagation alongside the matrix. The [wire contract](../contracts/a2a-v1.md) defines the supported algorithms, audience, freshness and replay checks. Legacy bearer proofs remain supported for existing Signet callers.
+Secondary checks: `did:webvh` identity handling (does the gateway assert its own DID? does Signet still see the *agent's* DID as the proof `keyid` issuer?), multi-tenant isolation, revocation latency (revoke at wallet → next gateway-routed call fails `403`), and OTel trace propagation (`traceparent` through the hop).
 
 ## 4. Deliverables
 
-1. **Reference configuration:** Step-by-step gateway setup (agent registration, wallet destination binding, Rego policy for wallet `target_did`, outbound proof issuance) for one Affinidi ATF surface, plus the equivalent for a *second* gateway to prove generality (candidate: `agentgateway-dev`, or Envoy `ext_authz`).
-2. **`signet-client` gateway transport example:** A documented `A2aTransport` implementation for the gateway path (workload authentication to the gateway, zero signing keys in the runtime), including how the transport reports the **final on-wire digest** Signet will verify. For re-serializing gateways this is also required for discovery: `GetExtendedAgentCard` binds `request_sha256` over the exact forwarded bytes, so the transport must expose the digest of what the gateway actually sent for `verify-discovery` to pass.
-3. **Conformance script (`tests/interop/gateway_matrix.py` or `scripts/gateway-check.py`):** Drives the four-boundary matrix against any configured gateway: discovery pass-through (including `request_sha256` binding), byte-fidelity (exact-forward vs. re-serialize+sign), approval pause/resume over `SubscribeToTask` SSE (with `GetTask`-polling fallback), revocation propagation, and trace propagation. Emits a pass/fail table suitable for CI.
-4. **Findings doc:** [Affinidi interop report](../research/affinidi-gateway-interop-report.md) recording pinned versions, configuration, the completed matrix, and any gateway-side limitations (e.g., SSE support, header mutation), mirroring the honesty standard of `docs/operations/acceptance.md`.
+1. **Reference configuration:** Step-by-step gateway setup (agent registration, wallet destination binding, outbound Rego policy, egress RFC 9421 proof issuance) for one Affinidi ATF surface, plus the equivalent for a *second* gateway to prove generality (candidate: `agentgateway-dev`, or Envoy `ext_authz`).
+2. **`signet-client` gateway transport example:** A documented `A2aTransport` implementation for the Mode A path (workload auth upstream, zero client-side keys), including how the transport learns the **final on-wire digest** Signet will verify — required for discovery's `request_sha256` binding whenever the gateway re-serializes.
+3. **Conformance script (`tests/interop/gateway_matrix.py` or `scripts/gateway-check.py`):** Drives the four-boundary matrix against any configured gateway in Mode A: unsigned control (must arrive proof-less → wallet `401`), egress-signed discovery (boundaries 1–3), approval pause/resume over `SubscribeToTask` SSE (with `GetTask`-polling fallback), revocation propagation, and trace propagation. Emits a pass/fail table suitable for CI.
+4. **Findings docs:** The [interoperability matrix](../research/affinidi-gateway-interop.md) and [Affinidi report](../research/affinidi-gateway-interop-report.md) record pinned versions, configuration, the completed matrix, and any gateway-side limitations (e.g., SSE support, card rewriting), mirroring the honesty standard of `docs/operations/acceptance.md`.
 
 ## 5. Non-Goals
 
+- **No client-signed acceptance.** A gateway that only forwards caller-signed proofs does not pass this proposal, however clean the run. Client-signed results are recorded as diagnostics in the findings doc.
 - **No Signet-side gateway-specific code.** Anything requiring a change inside `signet-core` (e.g., tolerating post-signature enrichment) is a design regression to reject or an explicit, separately-proposed opt-in—not part of this interop effort.
 - **No hosted/managed deployment.** The gateway runs under the participant's own account/tenant.
 - **Not a bridge proposal.** Internal ingress decisions (ADR-0011) are untouched; this is purely the outbound-agent-behind-third-party-gateway path.
@@ -61,11 +67,11 @@ Record tenant isolation and `traceparent` propagation alongside the matrix. The 
 
 | Gate | Scope | Verification |
 |---|---|---|
-| **Gate 1 — Direct baseline** | Run Google ADK against Signet directly as the control. | Record successful signed discovery, an approved call, task continuation and post-revocation denial. |
-| **Gate 2 — Affinidi Transit Point** | Run Mode A through an authenticated Affinidi Transit Point with Google ADK. | All four boundaries pass on the same Mode A configuration. Publish the image version and the observed egress proof and signed-card verification results. [Open Affinidi issue](https://github.com/CognicellAI/signet/issues/17) |
-| **Gate 3 — Second gateway** | Repeat Mode A on a structurally different gateway. | All four boundaries pass on that gateway with zero runtime signing keys. Documenting a limitation leaves the gate open. |
-| **Gate 4 — Docs & regression** | `A2aTransport` gateway example merged into `sdk/python`; interoperability matrix updated. | `docs/research/interoperability-candidates.md` gateway row moves from *"remains to be tested"* to tested-with-versions; manual gains a gateway field-guide link. |
+| **Gate 1 — Direct baseline** | Same agent + wallet complete `docs/proposals/developer-field-guides.md` Track B **without** the gateway (per `docs/research/interoperability-candidates.md`: *"Establish a direct ADK baseline first"*). | Record successful signed discovery, owner approval, task continuation and post-revocation denial as the control run. |
+| **Gate 2 — Affinidi ATF path (Mode A)** | Agent holding **zero keys** completes discovery + one approved invocation + one revoked denial through the gateway, whose Transit Point signs the final bytes and returns a card verifiable under the wallet’s DID. | All four boundaries pass in the same authenticated configuration. Publish the gateway version and evidence of egress signing and signed-card verification. |
+| **Gate 3 — Second gateway** | Matrix repeats on a second, structurally different gateway, same Mode A bar. | All four boundaries pass with zero runtime signing keys. Documented limitations leave the gate open. |
+| **Gate 4 — Docs & regression** | Mode A `A2aTransport` gateway example merged into `sdk/python`; interoperability matrix updated. | `docs/research/interoperability-candidates.md` gateway row moves from *"remains to be tested"* to tested-with-versions; manual gains a gateway field-guide link. |
 
 ## 7. Success Metric
 
-A gateway engineer can reproduce all four boundaries with a keyless agent from the published configuration. A passing run identifies the gateway version, the agent DID used for HTTP signing, and the wallet DID used to verify discovery. The transport class or a successful HTTP status alone cannot establish proof issuance.
+From `docs/stakeholders.md`: a gateway/platform engineer who has never seen Signet configures their existing gateway so that an agent **holding no private keys** runs the full loop—discovery, owner approval, SSE resume, revocation—through the gateway and gets a green matrix, demonstrating that **any** conforming gateway can be the cryptographic chokepoint in front of Signet callers without Signet- or gateway-specific code changes.
