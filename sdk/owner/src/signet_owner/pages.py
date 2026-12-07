@@ -90,7 +90,7 @@ async def wallet_page(client: OwnerClient, csrf: str, did: str) -> str:
         f'{e(row.get("reason_code") or row["outcome"])}</li>'
         for row in reversed(events)
     )
-    return f'{info}<h2>Recent wallet activity</h2><p id="live-status" data-live role="status"></p><div id="live-content"><ol>{rows or "<li>No recent events</li>"}</ol></div>'
+    return f'{info}<h2>Recent wallet activity</h2><p id="live-status" data-live="audit" role="status"></p><div id="live-content"><ol>{rows or "<li>No recent events</li>"}</ol></div>'
 
 
 async def approvals_page(client: OwnerClient, csrf: str, did: str) -> str:
@@ -111,18 +111,23 @@ async def approvals_page(client: OwnerClient, csrf: str, did: str) -> str:
         review = review_task(task, by_did.get(task["iss"]), grant, by_task.get(task_id))
         scope = hidden("identifier", task_id)
         handles = [account["handle"] for account in accounts if task.get("op") in account["operations"]]
-        credential = select("credential_handle", "Provider credential", ["", *handles]) if grant is None else ""
-        bounds = (
-            field("limit_calls", "Call limit", kind="number")
-            + field("budget_max", "Budget maximum", kind="number")
-            + field("expires_in", "Expiry in seconds", kind="number")
-        )
-        approve = form("approve", csrf, credential, "Approve as requested", scope=scope)
-        narrow = form("narrow", csrf, credential + bounds, "Approve narrower limits", scope=scope)
+        if task.get("grant_id"):
+            approve = form("approve", csrf, "", "Approve under standing grant", scope=scope) if grant else ""
+            narrow = ""
+        else:
+            credential = select("credential_handle", "Provider credential", ["", *handles])
+            bounds = (
+                field("limit_calls", "Call limit", kind="number")
+                + field("budget_max", "Budget maximum", kind="number")
+                + field("expires_in", "Expiry in seconds", kind="number")
+            )
+            approve = form("approve", csrf, credential, "Approve as requested", scope=scope)
+            narrow_form = form("narrow", csrf, credential + bounds, "Approve narrower limits", scope=scope)
+            narrow = f'<details><summary>Narrow request</summary>{narrow_form}</details>'
         deny = form("deny", csrf, "", "Deny", scope=scope)
         pending.append(
             f'<article><h2>{e(task.get("op") or task["action"])}</h2>{details(review)}'
-            f'{approve}<details><summary>Narrow request</summary>{narrow}</details>{deny}</article>'
+            f'{approve}{narrow}{deny}</article>'
         )
     return (
         '<p id="live-status" data-live role="status"></p><div id="live-content">'
@@ -185,22 +190,6 @@ async def packs_page(client: OwnerClient, csrf: str, did: str) -> str:
     )
 
 
-def safe_description(value: Any) -> bool:
-    return isinstance(value, str) and len(value) <= 256 and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value)
-
-
-def safe_schema(value: Any) -> bool:
-    plain = {"type", "additionalProperties", "required", "asciiClass", "minLength", "maxLength",
-             "minimum", "maximum", "minItems", "maxItems"}
-    return isinstance(value, dict) and all(
-        key in plain
-        or key == "description" and safe_description(child)
-        or key == "properties" and isinstance(child, dict) and all(safe_schema(item) for item in child.values())
-        or key == "items" and safe_schema(child)
-        for key, child in value.items()
-    )
-
-
 async def agents_page(client: OwnerClient, csrf: str, did: str) -> str:
     agents, wallet = await asyncio.gather(client.agents(), client.wallet())
     cards = []
@@ -218,9 +207,13 @@ async def agents_page(client: OwnerClient, csrf: str, did: str) -> str:
             )
         if agent["connected"] and agent_did == did:
             current = await client.listings(did)
-            eligible = {op["operation"] for op in wallet["operations"] if safe_description(op["description"]) and safe_schema(op["input_schema"])}
+            # Older wallets advertise no eligibility flag and validate the selection on save.
+            eligible = {op["operation"] for op in wallet["operations"] if op.get("discovery_eligible", True)}
             picks = "".join(f'<label class="check"><input type="checkbox" name="operation" value="{e(op)}"'
-                            f' {"checked" if op in current else ""}>{e(op)}</label>' for op in sorted(eligible | set(current)))
+                            f' {"checked" if op in current else ""}>{e(op)}</label>' for op in sorted(eligible))
+            unavailable = sorted(set(current) - eligible)
+            if unavailable:
+                actions += f'<p>Saving also removes these unavailable listings — {e(", ".join(unavailable))}.</p>'
             actions += form("listings", csrf, picks or "<p>No eligible operations.</p>",
                             "Save listings", scope=hidden("identifier", did))
         cards.append(f'<article><h2>{e(agent["account_label"] or "Agent")}</h2>{identity}{actions}</article>')
@@ -228,8 +221,13 @@ async def agents_page(client: OwnerClient, csrf: str, did: str) -> str:
 
 
 async def grants_page(client: OwnerClient, csrf: str, did: str) -> str:
+    grants, wallet = await asyncio.gather(client.grants(), client.wallet())
+    target_enforced = {
+        operation["operation"] for operation in wallet["operations"]
+        if operation["meta"]["boundary"]["type"] == "target_enforced"
+    }
     cards = []
-    for grant in await client.grants():
+    for grant in grants:
         maximum = grant.get("budget_max")
         status = "Revoked" if grant["revoked"] else "Expired" if grant["expires_at"] <= time.time() else "Active"
         budget = f'{grant["budget_spent"]} / {maximum}' if maximum is not None else "No budget cap"
@@ -242,7 +240,10 @@ async def grants_page(client: OwnerClient, csrf: str, did: str) -> str:
         if maximum is not None:
             bar += f'<progress aria-label="Budget used" value="{e(grant["budget_spent"])}" max="{e(max(1, maximum))}"></progress>'
         actions = "" if grant["revoked"] else destructive("revoke", csrf, grant["id"], "Revoke grant")
-        cards.append(f'<article><h2>{e(grant["op"])}</h2><code>{e(grant["id"])}</code>{usage}{bar}{actions}</article>')
+        notice = ""
+        if grant["op"] in target_enforced:
+            notice = "<p>Revocation stops future issuance. Previously issued capabilities remain usable until they expire.</p>"
+        cards.append(f'<article><h2>{e(grant["op"])}</h2><code>{e(grant["id"])}</code>{usage}{bar}{notice}{actions}</article>')
     return "".join(cards) or "<p>No grants have been issued.</p>"
 
 

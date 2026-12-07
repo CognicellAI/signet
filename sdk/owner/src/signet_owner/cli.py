@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 
 from . import OwnerClient, OwnerError
-from .models import Approval, Document
+from .models import Approval, Document, Task
 from .review import PENDING, review_task
 
 
@@ -69,59 +69,79 @@ def prompt(value: str) -> str:
     return input(value).strip()
 
 
+async def prompt_decision(
+    client: OwnerClient, task: Task, handles: list[str], *, grant_available: bool,
+) -> str:
+    standing = bool(task.get("grant_id"))
+    choices = "[a] approve as asked  [n] narrow  " if not standing else "[a] approve under standing grant  "
+    if standing and not grant_available:
+        choices = ""
+    while True:
+        choice = prompt(choices + "[d] deny  [s] skip > ").lower()
+        if choice == "s":
+            return "skip"
+        if choice == "d":
+            await client.deny(task["id"])
+            return "Denied"
+        if choice not in {"a", "n"} or (standing and (choice == "n" or not grant_available)):
+            print("Choose one of the displayed actions.", file=sys.stderr)
+            continue
+        approval: Approval = {}
+        try:
+            if not standing:
+                print("Eligible credential handles:", ", ".join(repr(handle) for handle in handles))
+                handle = prompt("Credential handle > ")
+                if handle not in handles:
+                    raise ValueError("Choose an eligible credential handle")
+                approval["credential_handle"] = handle
+            if choice == "n":
+                for key, label in (("limit_calls", "Call limit"), ("budget_max", "Budget maximum"), ("expires_in", "Duration in seconds")):
+                    value = prompt(f"{label} (Enter keeps request) > ")
+                    if value:
+                        approval[key] = int(value)
+                if not any(key in approval for key in ("limit_calls", "budget_max", "expires_in")):
+                    raise ValueError("Enter a narrower bound")
+        except ValueError as error:
+            print(f"Invalid input: {str(error)!r}", file=sys.stderr)
+            continue
+        await client.approve(task["id"], approval)
+        return "Approved"
+
+
 async def watch(client: OwnerClient) -> None:
     print("Watching Signet for owner decisions. Press Ctrl-C to exit.", flush=True)
     skipped: set[str] = set()
     async for event in client.events():
         if event["kind"] == "reconcile":
-            tasks = event["tasks"]
-            timeline = event["recent_events"]
+            tasks, timeline = event["tasks"], event["recent_events"]
             live = None
         else:
-            tasks = await client.tasks(state=PENDING)
-            timeline = await client.recent_events("task")
+            tasks, timeline = await asyncio.gather(client.tasks(state=PENDING), client.recent_events("task"))
             live = event
-        pending = [task for task in tasks if task["state"] == PENDING and task["id"] not in skipped]
-        if not pending:
-            continue
-        agents, grants, accounts = await asyncio.gather(client.agents(), client.grants(), client.accounts())
-        for task in pending:
-            task_id = task["id"]
-            agent = next((row for row in agents if row["did"] == task["iss"]), None)
-            grant = next((row for row in grants if row["id"] == task.get("grant_id")), None)
-            audit = next((row for row in reversed(timeline) if row.get("task_id") == task_id and row.get("target_ref")), None)
-            summary = live if live and live.get("task_id") == task_id else None
-            print(f"\nAUTH REQUIRED  {task_id!r}")
-            for label, value in review_task(task, agent, grant, audit, summary):
-                print(f"  {label}  {value!r}")
-            choice = prompt("[a] approve as asked  [n] narrow  [d] deny  [s] skip > ").lower()
-            if choice == "s" or choice not in {"a", "n", "d"}:
-                skipped.add(task_id)
-                continue
+        while pending := [task for task in tasks if task["state"] == PENDING and task["id"] not in skipped]:
+            agents, grants, accounts = await asyncio.gather(client.agents(), client.grants(), client.accounts())
             try:
-                if choice == "d":
-                    await client.deny(task_id)
-                    print("Denied")
-                    continue
-                approval: Approval = {}
-                if grant is None:
-                    handles = [account["handle"] for account in accounts if task.get("op") in account["operations"]]
-                    print("Eligible credential handles:", ", ".join(repr(handle) for handle in handles))
-                    handle = prompt("Credential handle > ")
-                    if handle not in handles:
-                        raise ValueError("Choose an eligible credential handle")
-                    approval["credential_handle"] = handle
-                if choice == "n":
-                    for key, label in (("limit_calls", "Call limit"), ("budget_max", "Budget maximum"), ("expires_in", "Duration in seconds")):
-                        value = prompt(f"{label} (Enter keeps request) > ")
-                        if value:
-                            approval[key] = int(value)
-                    if not any(key in approval for key in ("limit_calls", "budget_max", "expires_in")):
-                        raise ValueError("Enter a narrower bound")
-                await client.approve(task_id, approval)
-                print("Approved")
-            except (OwnerError, ValueError) as error:
+                for task in pending:
+                    task_id = task["id"]
+                    agent = next((row for row in agents if row["did"] == task["iss"]), None)
+                    grant = next((row for row in grants if row["id"] == task.get("grant_id")), None)
+                    audit = next((row for row in reversed(timeline) if row.get("task_id") == task_id and row.get("target_ref")), None)
+                    summary = live if live and live.get("task_id") == task_id else None
+                    print(f"\nAUTH REQUIRED  {task_id!r}")
+                    for label, value in review_task(task, agent, grant, audit, summary):
+                        print(f"  {label}  {value!r}")
+                    handles = [acc["handle"] for acc in accounts if task.get("op") in acc["operations"]]
+                    outcome = await prompt_decision(client, task, handles, grant_available=grant is not None)
+                    if outcome == "skip":
+                        skipped.add(task_id)
+                    else:
+                        print(outcome)
+                break
+            except (OwnerError, httpx.TransportError) as error:
                 print(f"Decision failed: {str(error)!r}", file=sys.stderr)
+                # Another owner may already have acted. Reload before offering any further decisions.
+                tasks, timeline = await asyncio.gather(client.tasks(state=PENDING), client.recent_events("task"))
+                live = None
 
 
 async def run(args: argparse.Namespace) -> None:

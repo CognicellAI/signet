@@ -801,6 +801,26 @@ async fn starter_policy_fixtures() -> Result<()> {
     Ok(())
 }
 
+fn policy_cli(wallet_dir: &Path, args: &[&str]) -> Result<std::process::Output> {
+    Ok(Command::new(env!("CARGO_BIN_EXE_signet-core"))
+        .arg("--dir")
+        .arg(wallet_dir)
+        .arg("--passphrase-file")
+        .arg(wallet_dir.join("nonexistent-passphrase"))
+        .args(args)
+        .output()?)
+}
+
+fn policy_cli_json(wallet_dir: &Path, args: &[&str]) -> Result<Value> {
+    let output = policy_cli(wallet_dir, args)?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
 #[tokio::test]
 async fn policy_cli_round_trip_never_unlocks_wallet() -> Result<()> {
     let wallet = PolicyWallet::open(EgressClient::hardened()?).await?;
@@ -811,21 +831,7 @@ async fn policy_cli_round_trip_never_unlocks_wallet() -> Result<()> {
         .await?
         .error_for_status()?;
 
-    let run = |args: &[&str]| -> Result<Value> {
-        let output = Command::new(env!("CARGO_BIN_EXE_signet-core"))
-            .arg("--dir")
-            .arg(&wallet_dir)
-            .arg("--passphrase-file")
-            .arg(wallet_dir.join("nonexistent-passphrase"))
-            .args(args)
-            .output()?;
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(serde_json::from_slice(&output.stdout)?)
-    };
+    let run = |args: &[&str]| policy_cli_json(&wallet_dir, args);
     let stripe_sample = run(&["policy", "sample", "--op", STRIPE_REFUND])?;
     assert_eq!(stripe_sample["resource"]["budget_amount"], 500);
     let s3_sample = run(&["policy", "sample", "--op", PRESIGN_GET])?;
@@ -866,6 +872,149 @@ async fn policy_cli_round_trip_never_unlocks_wallet() -> Result<()> {
     assert_eq!(
         wallet.service.store.list_policies().await?[0].source,
         office
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn policy_samples_use_the_installed_connector_and_validate_example_args() -> Result<()> {
+    use signet_core::policy::SqlitePolicyStore;
+
+    let root = tempdir()?;
+    let directory = root.path().join("wallet");
+    let wallet = init_wallet_dir(&directory, "https://samples.example", false).await?;
+    let store = SqlitePolicyStore::open(
+        &directory.join("policy.sqlite"),
+        wallet.did.clone(),
+        wallet.scid()?,
+        None,
+    )
+    .await?;
+    let linear = store
+        .install_manifest(include_bytes!(
+            "../../connectors/linear/linear.issue.read.v3.json"
+        ))
+        .await?;
+    let stripe = store
+        .install_manifest(include_bytes!(
+            "../../connectors/stripe/stripe.refund.create.v1.json"
+        ))
+        .await?;
+    store.pool.close().await;
+
+    let sample = ["policy", "sample", "--op", "linear.issue.read.v3"];
+    let missing_args = policy_cli(&directory, &sample)?;
+    assert!(!missing_args.status.success());
+    assert!(String::from_utf8_lossy(&missing_args.stderr).contains("--args FILE"));
+    let unknown = policy_cli(
+        &directory,
+        &["policy", "sample", "--op", "absent.operation.v1"],
+    )?;
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("unsupported operation"));
+
+    let args_path = root.path().join("args.json");
+    let mut with_args = sample.to_vec();
+    with_args.extend(["--args", args_path.to_str().unwrap()]);
+    std::fs::write(&args_path, b"{}")?;
+    let invalid = policy_cli(&directory, &with_args)?;
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid sample arguments"));
+    std::fs::write(&args_path, br#"{"id":"ENG-42"}"#)?;
+    let input = policy_cli_json(&directory, &with_args)?;
+    assert_eq!(input["action"]["manifest_sha256"], linear);
+    assert_eq!(input["action"]["provider"], "linear");
+    assert_eq!(input["resource"]["target_ref"], "linear:issue:ENG-42");
+    assert_eq!(input["resource"]["grant_target"], json!({"id":"ENG-42"}));
+
+    // This installed manifest replaces a native adapter with the same operation ID.
+    let input = policy_cli_json(&directory, &["policy", "sample", "--op", STRIPE_REFUND])?;
+    assert_eq!(input["action"]["manifest_sha256"], stripe);
+    assert_eq!(
+        input["resource"]["grant_target"]["step_up_above_cents"],
+        500
+    );
+    assert_eq!(input["resource"]["budget_amount"], 500);
+    Ok(())
+}
+
+#[tokio::test]
+async fn policy_named_simulate_can_be_evaluated_and_deleted() -> Result<()> {
+    let wallet = PolicyWallet::open(EgressClient::hardened()?).await?;
+    wallet.save("simulate", DENY).await?.error_for_status()?;
+    let path = "/policies/simulate";
+    let run = || {
+        wallet
+            .owner_request(reqwest::Method::POST, path)
+            .json(&json!({"input":{}}))
+            .send()
+    };
+    assert_eq!(
+        run().await?.error_for_status()?.json::<Value>().await?["verdict"],
+        "deny"
+    );
+    let delete = || wallet.owner_request(reqwest::Method::DELETE, path).send();
+    assert_eq!(delete().await?.status(), StatusCode::NO_CONTENT);
+    assert_eq!(delete().await?.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        run().await?.error_for_status()?.json::<Value>().await?["verdict"],
+        "allow"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cli_and_owner_simulate_accept_full_sized_fields_together() -> Result<()> {
+    use signet_core::pdp::{MAX_POLICY_BYTES, MAX_SIMULATION_INPUT_BYTES};
+
+    let wallet = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let root = wallet._dir.path();
+    let empty_input = json!({"example":""});
+    let content_bytes = MAX_SIMULATION_INPUT_BYTES - serde_json::to_vec(&empty_input)?.len();
+    let input = json!({"example": "x".repeat(content_bytes)});
+    let draft = format!(
+        "{ALLOW}#{}",
+        "\\".repeat(MAX_POLICY_BYTES - ALLOW.len() - 1)
+    );
+    let input_path = root.join("input.json");
+    let draft_path = root.join("candidate.rego");
+    std::fs::write(&input_path, serde_json::to_vec(&input)?)?;
+    std::fs::write(&draft_path, &draft)?;
+    let cli = policy_cli_json(
+        &root.join("wallet"),
+        &[
+            "policy",
+            "test",
+            "--input",
+            input_path.to_str().unwrap(),
+            "--policy",
+            draft_path.to_str().unwrap(),
+        ],
+    )?;
+    assert_eq!(cli["verdict"], "allow");
+    let route = || wallet.owner_request(reqwest::Method::POST, "/policies/simulate");
+    let reply = route()
+        .json(&json!({"input":input, "policy_source":draft}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(reply, cli);
+    let cases = [
+        json!({"input":{"example":"x".repeat(content_bytes + 1)}}),
+        json!({"input":{}, "policy_source":format!("{draft}x")}),
+    ];
+    for invalid in cases {
+        assert_eq!(
+            route().json(&invalid).send().await?.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let oversized = json!({"input":{"example": "x".repeat(1024 * 1024)}});
+    assert_eq!(
+        route().json(&oversized).send().await?.status(),
+        StatusCode::PAYLOAD_TOO_LARGE
     );
     Ok(())
 }

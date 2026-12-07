@@ -13,10 +13,11 @@ from . import models as m
 
 
 class OwnerError(Exception):
-    def __init__(self, status: int, reason: str):
+    def __init__(self, status: int, reason: str, *, grant_id: str | None = None):
         self.status = status
         self.reason = reason
-        super().__init__(reason)
+        self.grant_id = grant_id
+        super().__init__(f"{reason}. Associated grant: {grant_id}" if grant_id else reason)
 
 
 class InstallConflict(OwnerError):
@@ -173,14 +174,20 @@ class OwnerClient:
         params = {key: value for key, value in {"state": state, "iss": iss}.items() if value is not None}
         return (await self._json("GET", "tasks", params=params))["tasks"]
 
-    async def approve(self, task_id: str, approval: m.Approval | None = None) -> m.Document:
+    async def approve(self, task_id: str, approval: m.Approval | None = None) -> m.Task:
+        if approval:
+            # Older wallet versions silently ignore overrides on a standing grant.
+            pending = await self.tasks(state="TASK_STATE_AUTH_REQUIRED")
+            task = next((row for row in pending if row["id"] == task_id), None)
+            if task is None:
+                raise OwnerError(409, "Task is no longer awaiting approval")
+            if task.get("grant_id"):
+                raise OwnerError(400, "Standing grants only accept approval with their existing limits")
         result = await self._json("POST", f"tasks/{segment(task_id)}/approve", body=approval or {})
-        task = result.get("task", result)
-        status = task.get("status", {})
-        if status.get("state") == "TASK_STATE_REJECTED":
-            parts = (status.get("message") or {}).get("parts") or []
-            reason = parts[0].get("text", "task rejected by policy") if parts else "task rejected by policy"
-            raise PolicyDenied(200, reason)
+        state = result["state"]
+        if state in {"TASK_STATE_REJECTED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED"}:
+            error_type = PolicyDenied if state == "TASK_STATE_REJECTED" else OwnerError
+            raise error_type(200, result.get("error") or state, grant_id=result.get("grant_id"))
         return result
 
     async def deny(self, task_id: str) -> m.Document:

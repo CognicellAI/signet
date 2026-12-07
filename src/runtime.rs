@@ -1738,10 +1738,7 @@ impl WalletService {
                         ..Default::default()
                     },
                 );
-                let summary = pending.op.as_deref().and_then(|op| {
-                    let args = pending.payload.get("args")?;
-                    registry.get(op).ok()?.summarize_args(args).ok()
-                });
+                let summary = pending.summarize_args(&registry);
                 self.emit_task_event("auth_required", &pending, summary)
                     .await;
                 pending

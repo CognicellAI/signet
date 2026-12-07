@@ -5,7 +5,7 @@ use crate::{
     http_auth::https_url,
     identity,
     providers::{
-        COMMENT, CapabilityRegistry, EgressClient, EnforcementBoundary, PRESIGN_GET, STRIPE_REFUND,
+        COMMENT, CapabilityAdapter, EgressClient, PRESIGN_GET, STRIPE_REFUND,
         bounded_json,
     },
     telemetry::{
@@ -530,55 +530,42 @@ pub struct PolicySimulation {
 pub const MAX_SIMULATION_INPUT_BYTES: usize = 64 * 1024;
 
 /// Synthetic facts shaped like a live invocation; callers can edit any field.
-pub fn sample_input(wallet_scid: &str, settings: &PolicySettings, op: &str) -> Result<Value> {
-    ensure!(
-        !op.is_empty() && op.len() <= 256,
-        "invalid operation identifier"
-    );
+pub(crate) fn sample_input(
+    wallet_scid: &str,
+    settings: &PolicySettings,
+    adapter: &dyn CapabilityAdapter,
+    args: Option<Value>,
+) -> Result<Value> {
+    let op = adapter.operation();
     let date = chrono::Utc::now();
     let agent_did = "did:webvh:example:agent.example";
-    let args = match op {
-        PRESIGN_GET => json!({"bucket":"example-bucket","key":"report.json"}),
-        COMMENT => json!({"owner":"example","repo":"demo","issue":7,"body":"Reviewed"}),
-        STRIPE_REFUND => {
+    let args = match (args, op) {
+        (Some(value), _) => value,
+        (None, PRESIGN_GET) => json!({"bucket":"example-bucket","key":"report.json"}),
+        (None, COMMENT) => json!({"owner":"example","repo":"demo","issue":7,"body":"Reviewed"}),
+        (None, STRIPE_REFUND) => {
             json!({"charge":"ch_example","currency":"usd","amount_cents":500,"reason":"duplicate"})
         }
-        _ => json!({}),
+        _ => anyhow::bail!("provide example invocation arguments with --args FILE for {op}"),
     };
-    let registry = CapabilityRegistry::default_registry();
-    let (provider, boundary, target_ref, grant_target, budget_amount) =
-        if let Ok(adapter) = registry.get(op) {
-            let grant_target = if op == COMMENT {
-                // The comment body is an invocation argument rather than part of the grant target.
-                json!({"owner":args["owner"],"repo":args["repo"],"issue":args["issue"]})
-            } else {
-                adapter.invocation_target(&args)?
-            };
-            let decision = adapter.evaluate_grant(&grant_target, &args)?;
-            (
-                adapter.provider_kind(),
-                adapter.meta().boundary,
-                adapter.audit_execution_target(&args),
-                grant_target,
-                decision.budget_amount,
-            )
-        } else {
-            (
-                op.split_once('.')
-                    .map_or("example", |(provider, _)| provider),
-                EnforcementBoundary::WalletExecuted,
-                None,
-                json!({}),
-                0,
-            )
-        };
-    Ok(json!({
+    adapter
+        .validate_args(&args)
+        .context("invalid sample arguments for the installed operation")?;
+    let grant_target = if op == COMMENT && adapter.manifest_digest().is_none() {
+        // Native GitHub comment grants target the issue, omitting the invocation's body.
+        json!({"owner":args["owner"],"repo":args["repo"],"issue":args["issue"]})
+    } else {
+        adapter.invocation_target(&args)?
+    };
+    adapter.validate_grant_target(&grant_target)?;
+    let decision = adapter.evaluate_grant(&grant_target, &args)?;
+    let input = json!({
         "subject": {"agent_did":agent_did, "caller_kid":format!("{agent_did}#authentication"),
             "agent_scid":"example", "app_origin":"https://app.example", "denial_count":0},
-        "action": {"op":op, "provider":provider, "manifest_sha256":null,
-            "enforcement_boundary":boundary, "phase":"invoke", "dynamic_step_up":false},
-        "resource": {"target_ref":target_ref, "args":args, "grant_target":grant_target,
-            "budget_amount":budget_amount},
+        "action": {"op":op, "provider":adapter.provider_kind(), "manifest_sha256":adapter.manifest_digest(),
+            "enforcement_boundary":adapter.meta().boundary, "phase":"invoke", "dynamic_step_up":decision.dynamic_step_up},
+        "resource": {"target_ref":adapter.audit_execution_target(&args), "args":args, "grant_target":grant_target,
+            "budget_amount":decision.budget_amount},
         "grant": {"grant_id":"sample-grant", "grant_version":1, "used_calls":0,
             "remaining_calls":10, "limit_calls":10, "budget_spent":0,
             "budget_max":null, "budget_remaining":null, "expires_at":date.timestamp()+3600,
@@ -587,8 +574,13 @@ pub fn sample_input(wallet_scid: &str, settings: &PolicySettings, op: &str) -> R
             "canonical_request_digest":identity::sha256_hex(b"sample-request"),
             "occurred_at":date.timestamp(), "weekday_utc":date.weekday().num_days_from_monday(),
             "hour_utc":date.hour(), "wallet_labels":settings.wallet_labels,
-            "agent_labels":null, "owner_approved":false},
-    }))
+            "agent_labels":settings.agent_labels.get(agent_did), "owner_approved":false},
+    });
+    ensure!(
+        serde_json::to_vec_pretty(&input)?.len() < MAX_SIMULATION_INPUT_BYTES,
+        "sample input exceeds 64 KiB"
+    );
+    Ok(input)
 }
 
 pub async fn simulate(

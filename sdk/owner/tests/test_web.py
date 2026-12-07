@@ -55,3 +55,52 @@ def test_session_origin_csrf_and_typed_confirmation():
         assert browser.post("/actions/revoke", data=context, headers=headers).status_code == 400
         assert browser.post("/actions/revoke", data=context | {"confirmation": "grant-id"}, headers=headers, follow_redirects=False).status_code == 303
         assert wallet_calls.count(("POST", "/api/v1/grants/grant-id/revoke")) == 1
+
+
+def test_steps_with_existing_grants_discovery_listings_and_revocation_notice():
+    agent = {"did": "did:example:agent", "app_origin": "https://app.example", "account_label": "Example", "connected": True}
+    grant = {
+        "id": "grant-id", "op": "s3.presign.get.v1", "agent_did": agent["did"], "revoked": False,
+        "credential_handle": "fixture", "target": {"bucket": "finance"}, "used_calls": 2, "limit_calls": 3,
+        "budget_spent": 20, "budget_max": 100, "expires_at": 9999999999, "expires_utc": "grant expiry",
+    }
+    task = {
+        "id": "task-id", "state": "TASK_STATE_AUTH_REQUIRED", "action": "invoke", "iss": agent["did"],
+        "op": grant["op"], "grant_id": grant["id"], "payload": {}, "expires_utc": "approval expiry",
+        "approval_summary": {"key": "tax-return.pdf"}, "jit_grant": {"requested_limit": 999},
+    }
+    operations = [
+        {"operation": grant["op"], "meta": {"boundary": {"type": "target_enforced"}}, "discovery_eligible": True},
+        {"operation": "stripe.refund.create.v1", "input_schema": {"enum": ["usd"]},
+         "meta": {"boundary": {"type": "wallet_executed"}}, "discovery_eligible": True},
+        {"operation": "ineligible.op", "meta": {"boundary": {"type": "wallet_executed"}}, "discovery_eligible": False},
+    ]
+    rows = {"tasks": [task], "grants": [grant], "agents": [agent], "accounts": []}
+
+    async def owner(request):
+        assert request.method == "GET"
+        path = request.url.path.removeprefix("/api/v1/")
+        if path == "wallet":
+            return httpx.Response(200, json={"operations": operations})
+        if path == "events/recent":
+            return httpx.Response(200, json={"events": [{"task_id": task["id"], "target_ref": "s3:finance"}]})
+        if path.endswith("/operation-listings"):
+            return httpx.Response(200, json={"operations": []})
+        return httpx.Response(200, json={path: rows[path]})
+
+    sdk = OwnerClient("test-token", transport=httpx.MockTransport(owner))
+    with TestClient(make_app(sdk, 8092, "test-login"), base_url=ORIGIN) as browser:
+        headers = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
+        assert browser.post("/login", data={"login": "test-login"}, headers=headers).status_code == 204
+        inbox = browser.get("/approvals").text
+        assert "Approve under standing grant" in inbox
+        assert "Narrow request" not in inbox
+        assert "s3:finance" in inbox and "tax-return.pdf" in inbox
+        assert "2 / 3" in inbox and "999" not in inbox
+        csrf = re.search(r'name="csrf" value="([^"]+)"', inbox)[1]
+        response = browser.post("/actions/narrow", headers=headers,
+                                data={"csrf": csrf, "identifier": task["id"], "limit_calls": "1"})
+        assert response.status_code == 400 and "Standing grants" in response.text
+        picker = browser.get("/agents", params={"did": agent["did"]}).text
+        assert "stripe.refund.create.v1" in picker and "ineligible.op" not in picker
+        assert "Previously issued capabilities remain usable until they expire" in browser.get("/grants").text
