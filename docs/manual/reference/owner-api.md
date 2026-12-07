@@ -18,6 +18,7 @@ Global request body cap is **64 KiB**, except `POST /api/v1/packs` (**1 MiB**).
 | `POST /api/v1/packs` | Verify and atomically install an inline pack bundle (`<= 1 MiB`, `<= 32` ops) on a running wallet without replacing native ops. |
 | `GET /api/v1/policies` | List installed Rego modules (`policy_id`, `policy_revision`, `source`, `enabled`). |
 | `POST /api/v1/policies` | Compile, validate, and install/update a Rego module (`{"policy_id", "source", "enabled": true}`). |
+| `POST /api/v1/policies/simulate` | Dry-run a draft or the enabled local Rego modules against editable input facts. |
 | `DELETE /api/v1/policies/{id}` | Remove an installed Rego module (`204 No Content`). |
 | `GET /api/v1/accounts` | List connected provider handles (`handle`, `provider`, `operations`). |
 | `POST /api/v1/accounts` | Seal a credential JSON (`{"handle", "credential"}`) into `wallet.age`. |
@@ -40,6 +41,14 @@ Global request body cap is **64 KiB**, except `POST /api/v1/packs` (**1 MiB**).
 | `GET /api/v1/metrics` | OpenMetrics (`text/plain; version=0.0.4`) endpoint. |
 
 ## Common request payloads
+
+### Simulate local authorization (`POST /api/v1/policies/simulate`)
+
+Send a JSON object with an `input` object. Set optional `policy_source` to test one draft with the built-in rule, or omit it to evaluate the built-in rule and enabled installed modules. The [wallet policy guide](../wallet-owners/policies.md#test-before-you-install) explains how to obtain sample input.
+
+A successful response contains `verdict` (`allow`, `step_up`, or `deny`), `reason_code`, `obligations`, `evaluations`, and `authzen_skipped`. Each evaluation contains `policy_id`, SHA-256 `policy_revision`, `verdict`, `reason_code`, and `obligations`. Rego denial stops local evaluation. If AuthZEN is configured, its trace entry has `policy_id: "remote"`, a null verdict and revision, and reason `authzen_skipped_in_simulation`.
+
+An invalid draft returns `400` with an `error` message. A module that fails at runtime returns a `deny` verdict with `rego_evaluation_failed`. Simulation leaves wallet state and PDP telemetry unchanged.
 
 ### Approve a pending task (`POST /api/v1/tasks/{id}/approve`)
 All fields are optional (`{}` approves requested defaults; `credential_handle` is required when creating a new grant from a JIT/grant request):

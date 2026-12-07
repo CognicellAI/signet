@@ -8,14 +8,19 @@ use signet_core::{
         self, AGS_REQUEST_PROOF_TYP, ConnectPayload, LocalIdentity, REQUEST_PROOF_TYP,
         SignedConnectRequest,
     },
-    owner,
+    owner, pdp,
     policy::{CardVisibility, PolicyStore, SqlitePolicyStore},
     runtime::{self, RuntimeConfig},
     telemetry::{OtelConfig, emit_portability_event},
     transfer::{self, private_write},
     vault::{Vault, ensure_owner_only_dir, read_pass},
 };
-use std::{fs, io::Read, net::SocketAddr, path::PathBuf};
+use std::{
+    fs,
+    io::Read,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 #[derive(Parser)]
 #[command(
@@ -55,7 +60,61 @@ enum AccountCommand {
 }
 
 #[derive(Subcommand)]
+enum PolicyCommand {
+    /// Evaluate the enabled local policies or a draft without applying the outcome.
+    Test {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        policy: Option<PathBuf>,
+    },
+    /// Print editable example facts for an operation.
+    Sample {
+        #[arg(long)]
+        op: String,
+    },
+}
+
+async fn policy_command(directory: &Path, command: &PolicyCommand) -> Result<()> {
+    let (wallet_scid, settings, installed) =
+        SqlitePolicyStore::read_policy_snapshot(&directory.join("policy.sqlite")).await?;
+    let output = match command {
+        PolicyCommand::Sample { op } => pdp::sample_input(&wallet_scid, &settings, op)?,
+        PolicyCommand::Test { input, policy } => {
+            let input =
+                serde_json::from_slice(&read_policy_file(input, pdp::MAX_SIMULATION_INPUT_BYTES)?)?;
+            let source = policy
+                .as_ref()
+                .map(|path| {
+                    Ok::<_, anyhow::Error>(String::from_utf8(read_policy_file(
+                        path,
+                        pdp::MAX_POLICY_BYTES,
+                    )?)?)
+                })
+                .transpose()?;
+            serde_json::to_value(pdp::simulate(&settings, &installed, &input, source).await?)?
+        }
+    };
+    println!("{}", serde_json::to_string_pretty(&output)?);
+    Ok(())
+}
+
+fn read_policy_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, "file exceeds {limit} byte limit");
+    Ok(bytes)
+}
+
+#[derive(Subcommand)]
 enum Command {
+    /// Create sample policy input or evaluate policies without unlocking the wallet.
+    Policy {
+        #[command(subcommand)]
+        command: PolicyCommand,
+    },
     Pack {
         #[command(subcommand)]
         command: PackCommand,
@@ -195,6 +254,9 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<()> {
     let c = Cli::parse();
+    if let Command::Policy { command } = &c.cmd {
+        return policy_command(&c.dir, command).await;
+    }
     if let Command::HistoryName { did } = &c.cmd {
         println!("{}", runtime::identity_filename(did));
         return Ok(());
@@ -641,7 +703,8 @@ async fn main() -> Result<()> {
             input,
             resume_handoff,
         } => transfer::restore(&c.dir, &input, &pass, resume_handoff).await?,
-        Command::HistoryName { .. }
+        Command::Policy { .. }
+        | Command::HistoryName { .. }
         | Command::VerifyWallet { .. }
         | Command::InspectDiscoveryPeer { .. }
         | Command::VerifyDiscovery { .. } => unreachable!(),

@@ -760,3 +760,323 @@ async fn plain_grant_denials_return_while_a_sqlite_writer_is_open() -> Result<()
     assert_eq!(wallet.counts(&grant).await?, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn starter_policy_fixtures() -> Result<()> {
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("policies/library");
+    let fixtures: std::collections::BTreeMap<String, Vec<Value>> =
+        serde_json::from_str(include_str!("../../policies/library/fixtures/library.json"))?;
+    assert_eq!(fixtures.len(), 8);
+    for (template, cases) in fixtures {
+        let source = std::fs::read_to_string(library.join(format!("{template}.rego")))?;
+        for case in cases {
+            let result = signet_core::pdp::simulate(
+                &Default::default(),
+                &[],
+                &case["input"],
+                Some(source.clone()),
+            )
+            .await?;
+            let result = serde_json::to_value(result)?;
+            assert_eq!(
+                result["verdict"], case["verdict"],
+                "{template}: {case}; {result}"
+            );
+            let expected = case["obligations"].as_object();
+            for (key, value) in result["obligations"].as_object().unwrap() {
+                assert_eq!(
+                    value,
+                    expected
+                        .and_then(|fields| fields.get(key))
+                        .unwrap_or(&Value::Null),
+                    "{template}: {key}: {case}; {result}"
+                );
+            }
+            assert_ne!(
+                result["reason_code"], "rego_evaluation_failed",
+                "{template}: {case}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn policy_cli_round_trip_never_unlocks_wallet() -> Result<()> {
+    let wallet = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let wallet_dir = wallet._dir.path().join("wallet");
+    let office = include_str!("../../policies/library/office-hours.rego");
+    wallet
+        .save("office-hours", office)
+        .await?
+        .error_for_status()?;
+
+    let run = |args: &[&str]| -> Result<Value> {
+        let output = Command::new(env!("CARGO_BIN_EXE_signet-core"))
+            .arg("--dir")
+            .arg(&wallet_dir)
+            .arg("--passphrase-file")
+            .arg(wallet_dir.join("nonexistent-passphrase"))
+            .args(args)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let mut input = run(&["policy", "sample", "--op", COMMENT])?;
+    assert_eq!(input["action"]["op"], COMMENT);
+    assert_eq!(
+        input["context"]["wallet_scid"],
+        wallet.service.store.wallet_scid()
+    );
+    input["context"]["weekday_utc"] = json!(0);
+    let input_path = wallet._dir.path().join("input.json");
+    let draft_path = wallet._dir.path().join("draft.rego");
+    let input_arg = input_path.to_str().unwrap();
+    let draft_arg = draft_path.to_str().unwrap();
+    let test = ["policy", "test", "--input", input_arg];
+
+    input["context"]["hour_utc"] = json!(18);
+    std::fs::write(&input_path, serde_json::to_vec(&input)?)?;
+    let result = run(&test)?;
+    assert_eq!(result["verdict"], "step_up");
+    assert_eq!(result["reason_code"], "outside_office_hours");
+    assert_eq!(result["obligations"]["max_approval_ttl_secs"], 120);
+
+    std::fs::write(&draft_path, ALLOW)?;
+    let result = run(&[
+        "policy", "test", "--input", input_arg, "--policy", draft_arg,
+    ])?;
+    assert_eq!(result["verdict"], "allow");
+    assert_eq!(result["evaluations"][1]["policy_id"], "draft");
+
+    input["context"]["hour_utc"] = json!(10);
+    std::fs::write(&input_path, serde_json::to_vec(&input)?)?;
+    assert_eq!(run(&test)?["verdict"], "allow");
+    assert_eq!(
+        wallet.service.store.list_policies().await?[0].source,
+        office
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_simulation_is_guarded_read_only_and_skips_authzen() -> Result<()> {
+    let (wallet, remote) = authzen_wallet().await?;
+    wallet.save("maintenance", DENY).await?.error_for_status()?;
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(wallet._dir.path().join("wallet/policy.sqlite"))
+            .read_only(true),
+    )
+    .await?;
+    let revision = || async {
+        Ok::<_, sqlx::Error>(
+            sqlx::query_scalar::<_, String>(
+                "SELECT value FROM settings WHERE key='authorization_revision'",
+            )
+            .fetch_one(&db)
+            .await?,
+        )
+    };
+    let before = revision().await?;
+    let metrics = || {
+        wallet
+            .service
+            .telemetry
+            .metrics
+            .render_openmetrics(&wallet.service.store.wallet_scid())
+            .lines()
+            .filter(|line| line.starts_with("signet_pdp_evaluations_total{"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let before_metrics = metrics();
+    let route = || wallet.owner_request(reqwest::Method::POST, "/policies/simulate");
+    assert_eq!(
+        wallet
+            .client
+            .post(format!("{}/policies/simulate", wallet.owner))
+            .json(&json!({"input":{}}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED,
+    );
+    assert_eq!(
+        route()
+            .header("host", "untrusted.example")
+            .json(&json!({"input":{}}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN,
+    );
+    let installed = route()
+        .json(&json!({"input":{}}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(installed["reason_code"], "maintenance");
+    assert_eq!(installed["evaluations"][1]["policy_id"], "maintenance");
+
+    let invalid = route()
+        .json(&json!({"input":{}, "policy_source":"package wrong\ndefault decision := 1"}))
+        .send()
+        .await?;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        invalid.json::<Value>().await?["error"],
+        "expected package signet.policy"
+    );
+
+    let draft = r#"package signet.policy
+default decision := {"verdict":"allow"}
+decision := {"verdict":"allow","obligations":{"unknown":1}} if input.action.op == "example.op"
+"#;
+    let runtime = route()
+        .json(&json!({"input":{"action":{"op":"example.op"}}, "policy_source":draft}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(runtime["verdict"], "deny");
+    assert_eq!(runtime["reason_code"], "rego_evaluation_failed");
+    assert_eq!(runtime["evaluations"][1]["policy_id"], "draft");
+
+    let allowed = route()
+        .json(&json!({"input":{}, "policy_source":ALLOW}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(allowed["verdict"], "allow");
+    assert_eq!(allowed["authzen_skipped"], true);
+    assert_eq!(
+        allowed["evaluations"][2]["reason_code"],
+        "authzen_skipped_in_simulation"
+    );
+    assert_eq!(allowed["evaluations"][2]["verdict"], Value::Null);
+    assert_eq!(remote.evaluations.load(Ordering::SeqCst), 0);
+    assert_eq!(revision().await?, before);
+    assert_eq!(wallet.service.store.list_policies().await?[0].source, DENY);
+    assert!(
+        wallet
+            .service
+            .store
+            .list_tasks(TaskFilter::default())
+            .await?
+            .is_empty()
+    );
+    assert!(wallet.service.list_grants().await?.is_empty());
+    assert_eq!(metrics(), before_metrics);
+    assert!(
+        !wallet
+            .service
+            .telemetry
+            .recent_events(&RecentEventsFilter {
+                category: Some("policy".into()),
+                ..Default::default()
+            })
+            .iter()
+            .any(|event| event.event_type == "pdp.evaluated")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tuned_amount_policy_simulation_matches_live_decision() -> Result<()> {
+    let wallet = PolicyWallet::open(EgressClient::hardened()?).await?;
+    wallet
+        .service
+        .connect_account(
+            "stripe".into(),
+            Credential::Stripe {
+                api_key: zeroize::Zeroizing::new("sk_fixture_test_policy".into()),
+            },
+        )
+        .await?;
+    let grant = wallet
+        .service
+        .create_grant(&NewGrant {
+            agent_did: wallet.agent.did.clone(),
+            pinned_kid: None,
+            credential_handle: "stripe".into(),
+            op: STRIPE_REFUND.into(),
+            target: json!({"charge":"ch_fixture","currency":"usd","max_amount_cents":1000}),
+            limit_calls: 2,
+            budget_max: Some(1000),
+            expires_at: identity::now() + 600,
+            step_up: false,
+            approval_ttl: 300,
+        })
+        .await?;
+    let source = include_str!("../../policies/library/amount-step-up.rego")
+        .replace("review_threshold := 1000", "review_threshold := 400")
+        .replace("hard_ceiling := 10000", "hard_ceiling := 600");
+    let mut simulated = vec![];
+    for amount in [500, 601] {
+        let result = wallet
+            .owner_request(reqwest::Method::POST, "/policies/simulate")
+            .json(&json!({"input":{"resource":{"budget_amount":amount}}, "policy_source":source}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        simulated.push(result);
+    }
+    assert_eq!(simulated[0]["verdict"], "step_up");
+    assert_eq!(simulated[1]["verdict"], "deny");
+    wallet
+        .save("refund-amount", &source)
+        .await?
+        .error_for_status()?;
+
+    for (index, amount) in [500, 601].into_iter().enumerate() {
+        let (status, response) = wallet.rpc("SendMessage", &format!("refund-{amount}"), json!({"message":{
+            "messageId":format!("refund-{amount}"),"role":"ROLE_USER","parts":[{"data":{
+                "wallet_did":wallet.service.store.wallet_did(),"request_id":format!("refund-{amount}"),
+                "action":"invoke","op":STRIPE_REFUND,"grant_id":grant.id,
+                "args":{"charge":"ch_fixture","currency":"usd","amount_cents":amount,"reason":"duplicate"},
+            }}],
+        }})).await?;
+        if index == 0 {
+            assert_eq!(status, StatusCode::OK, "{response}");
+            assert_eq!(
+                response["result"]["task"]["status"]["state"],
+                STATE_AUTH_REQUIRED
+            );
+        } else {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+            assert_eq!(
+                response["error"]["message"],
+                simulated[index]["reason_code"]
+            );
+        }
+    }
+
+    let events = wallet.service.telemetry.recent_events(&RecentEventsFilter {
+        category: Some("policy".into()),
+        ..Default::default()
+    });
+    for result in simulated {
+        assert!(
+            events.iter().any(|event| {
+                event.event_type == "pdp.evaluated"
+                    && event.audit.policy_id.as_deref() == Some("refund-amount")
+                    && event.decision.as_deref() == result["verdict"].as_str()
+                    && event.reason_code.as_deref() == result["reason_code"].as_str()
+            }),
+            "{result}; {events:?}"
+        );
+    }
+    Ok(())
+}

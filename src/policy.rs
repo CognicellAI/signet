@@ -401,6 +401,7 @@ pub trait PolicyStore: Send + Sync {
         visibility: Option<CardVisibility>,
     ) -> Result<WalletSettings>;
     async fn list_policies(&self) -> Result<Vec<StoredPolicy>>;
+    async fn policy_snapshot(&self) -> Result<(PolicySettings, Vec<StoredPolicy>)>;
     async fn set_policy(&self, id: &str, source: &str, enabled: bool) -> Result<StoredPolicy>;
     async fn delete_policy(&self, id: &str) -> Result<bool>;
     async fn update_settings_with_policy(
@@ -854,6 +855,13 @@ impl PolicyStore for SqlitePolicyStore {
 
     async fn list_policies(&self) -> Result<Vec<StoredPolicy>> {
         self.read_policies(&mut *self.pool.acquire().await?).await
+    }
+
+    async fn policy_snapshot(&self) -> Result<(PolicySettings, Vec<StoredPolicy>)> {
+        let mut tx = self.pool.begin().await?;
+        let state = policy_state(&mut tx, &self.wallet_scid).await?;
+        tx.commit().await?;
+        Ok((state.settings, state.policies))
     }
 
     async fn set_policy(&self, id: &str, source: &str, enabled: bool) -> Result<StoredPolicy> {

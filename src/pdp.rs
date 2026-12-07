@@ -4,7 +4,10 @@ use crate::{
     custody::CustodyBackend,
     http_auth::https_url,
     identity,
-    providers::{EgressClient, bounded_json},
+    providers::{
+        COMMENT, CapabilityRegistry, EgressClient, EnforcementBoundary, PRESIGN_GET, STRIPE_REFUND,
+        bounded_json,
+    },
     telemetry::{
         Attr, AuditFields, ConnectionEventDraft, SpanRecord, TelemetrySink, TraceContext,
         now_unix_ns,
@@ -12,6 +15,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
+use chrono::{Datelike, Timelike};
 use regorus::{
     Engine, Rc, Value as RegoValue,
     languages::rego::compiler::Compiler,
@@ -37,7 +41,7 @@ default decision := {"verdict": "allow"}
 decision := {"verdict": "step_up"} if input.grant.step_up
 decision := {"verdict": "step_up"} if input.action.dynamic_step_up
 "#;
-const MAX_POLICY_BYTES: usize = 16_384;
+pub const MAX_POLICY_BYTES: usize = 16_384;
 pub(crate) const MAX_POLICIES: i64 = 16;
 
 pub type Labels = BTreeMap<String, String>;
@@ -164,7 +168,7 @@ impl StoredPolicy {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PdpVerdict {
     #[default]
@@ -505,6 +509,209 @@ pub struct PolicyEvaluation<'a> {
     pub trace: &'a TraceContext,
 }
 
+#[derive(Debug, Serialize)]
+struct SimulatedModule {
+    policy_id: String,
+    policy_revision: Option<String>,
+    verdict: Option<PdpVerdict>,
+    reason_code: String,
+    obligations: PolicyObligations,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PolicySimulation {
+    verdict: PdpVerdict,
+    reason_code: String,
+    obligations: PolicyObligations,
+    evaluations: Vec<SimulatedModule>,
+    authzen_skipped: bool,
+}
+
+pub const MAX_SIMULATION_INPUT_BYTES: usize = 64 * 1024;
+
+/// Synthetic facts shaped like a live invocation; callers can edit any field.
+pub fn sample_input(wallet_scid: &str, settings: &PolicySettings, op: &str) -> Result<Value> {
+    ensure!(
+        !op.is_empty() && op.len() <= 256,
+        "invalid operation identifier"
+    );
+    let date = chrono::Utc::now();
+    let agent_did = "did:webvh:example:agent.example";
+    let args = match op {
+        PRESIGN_GET => json!({"bucket":"example-bucket","key":"report.json"}),
+        COMMENT => json!({"owner":"example","repo":"demo","issue":7,"body":"Reviewed"}),
+        STRIPE_REFUND => {
+            json!({"charge":"ch_example","currency":"usd","amount_cents":500,"reason":"duplicate"})
+        }
+        _ => json!({}),
+    };
+    let registry = CapabilityRegistry::default_registry();
+    let (provider, boundary, target_ref, grant_target, budget_amount) =
+        if let Ok(adapter) = registry.get(op) {
+            let grant_target = adapter.invocation_target(&args)?;
+            let decision = adapter.evaluate_grant(&grant_target, &args)?;
+            (
+                adapter.provider_kind(),
+                adapter.meta().boundary,
+                adapter.audit_execution_target(&args),
+                grant_target,
+                decision.budget_amount,
+            )
+        } else {
+            (
+                op.split_once('.')
+                    .map_or("example", |(provider, _)| provider),
+                EnforcementBoundary::WalletExecuted,
+                None,
+                json!({}),
+                0,
+            )
+        };
+    Ok(json!({
+        "subject": {"agent_did":agent_did, "caller_kid":format!("{agent_did}#authentication"),
+            "agent_scid":"example", "app_origin":"https://app.example", "denial_count":0},
+        "action": {"op":op, "provider":provider, "manifest_sha256":null,
+            "enforcement_boundary":boundary, "phase":"invoke", "dynamic_step_up":false},
+        "resource": {"target_ref":target_ref, "args":args, "grant_target":grant_target,
+            "budget_amount":budget_amount},
+        "grant": {"grant_id":"sample-grant", "grant_version":1, "used_calls":0,
+            "remaining_calls":10, "limit_calls":10, "budget_spent":0,
+            "budget_max":null, "budget_remaining":null, "expires_at":date.timestamp()+3600,
+            "step_up":false},
+        "context": {"wallet_scid":wallet_scid, "request_id":"sample-request",
+            "canonical_request_digest":identity::sha256_hex(b"sample-request"),
+            "occurred_at":date.timestamp(), "weekday_utc":date.weekday().num_days_from_monday(),
+            "hour_utc":date.hour(), "wallet_labels":settings.wallet_labels,
+            "agent_labels":null, "owner_approved":false},
+    }))
+}
+
+pub async fn simulate(
+    settings: &PolicySettings,
+    installed: &[StoredPolicy],
+    input: &Value,
+    policy_source: Option<String>,
+) -> Result<PolicySimulation> {
+    ensure!(input.is_object(), "policy input must be a JSON object");
+    ensure!(
+        serde_json::to_vec(input)?.len() <= MAX_SIMULATION_INPUT_BYTES,
+        "policy input exceeds 64 KiB"
+    );
+    let draft = if let Some(source) = policy_source {
+        Some(
+            tokio::task::spawn_blocking(move || {
+                validate_rego(&source)?;
+                Ok::<_, anyhow::Error>([StoredPolicy {
+                    policy_id: "draft".into(),
+                    policy_revision: identity::sha256_hex(source.as_bytes()),
+                    source,
+                    enabled: true,
+                    created_at: 0,
+                    updated_at: 0,
+                }])
+            })
+            .await??,
+        )
+    } else {
+        None
+    };
+    let policies = draft
+        .as_ref()
+        .map_or(installed, |modules| modules.as_slice());
+    let mut evaluations = Vec::new();
+    let result = EvaluationMode::Simulation(&mut evaluations)
+        .chain(settings, policies, input)
+        .await;
+    let authzen_skipped = settings.authzen.is_some();
+    if authzen_skipped {
+        evaluations.push(SimulatedModule {
+            policy_id: "remote".into(),
+            policy_revision: None,
+            verdict: None,
+            reason_code: "authzen_skipped_in_simulation".into(),
+            obligations: PolicyObligations::default(),
+        });
+    }
+    Ok(PolicySimulation {
+        verdict: result.verdict,
+        reason_code: result.reason_code,
+        obligations: result.obligations,
+        evaluations,
+        authzen_skipped,
+    })
+}
+
+enum EvaluationMode<'a, 'live> {
+    Live(&'a PolicyEvaluation<'live>),
+    Simulation(&'a mut Vec<SimulatedModule>),
+}
+
+impl EvaluationMode<'_, '_> {
+    async fn evaluate(&mut self, pdp: &dyn PolicyDecisionPoint, input: &Value) -> PdpDecision {
+        match self {
+            Self::Live(live) => live.traced(pdp, input).await,
+            Self::Simulation(evaluations) => {
+                let result = pdp.evaluate(input).await;
+                evaluations.push(SimulatedModule {
+                    policy_id: result.policy_id.clone(),
+                    policy_revision: result.revision.clone(),
+                    verdict: Some(result.verdict),
+                    reason_code: result.reason_code.clone(),
+                    obligations: result.obligations.clone(),
+                });
+                result
+            }
+        }
+    }
+
+    async fn chain(
+        mut self,
+        settings: &PolicySettings,
+        policies: &[StoredPolicy],
+        input: &Value,
+    ) -> PdpDecision {
+        let mut result = self.evaluate(&RegorusPdp(None), input).await;
+        if result.verdict == PdpVerdict::Deny {
+            return result;
+        }
+        for policy in policies.iter().filter(|policy| policy.enabled) {
+            let overlay = self.evaluate(&RegorusPdp(Some(policy)), input).await;
+            if overlay.verdict == PdpVerdict::Deny {
+                return overlay;
+            }
+            result = result.narrow(overlay);
+        }
+        if let Self::Live(live) = self
+            && let Some(remote) = &settings.authzen
+        {
+            let overlay = live
+                .traced(
+                    &AuthZenPdp {
+                        settings: remote,
+                        egress: live.egress,
+                        custody: live.custody,
+                    },
+                    input,
+                )
+                .await;
+            result = result.narrow(overlay);
+        }
+        result
+    }
+}
+
+impl PdpDecision {
+    fn narrow(mut self, mut overlay: Self) -> Self {
+        overlay.obligations.intersect(&self.obligations);
+        if overlay.verdict >= self.verdict {
+            overlay
+        } else {
+            self.obligations = overlay.obligations;
+            self
+        }
+    }
+}
+
 impl PolicyEvaluation<'_> {
     pub(crate) async fn check(
         &self,
@@ -512,39 +719,9 @@ impl PolicyEvaluation<'_> {
         policies: &[StoredPolicy],
         input: &Value,
     ) -> PdpDecision {
-        let mut result = self.traced(&RegorusPdp(None), input).await;
-        if result.verdict == PdpVerdict::Deny {
-            return result;
-        }
-        for policy in policies {
-            let mut overlay = self.traced(&RegorusPdp(Some(policy)), input).await;
-            if overlay.verdict == PdpVerdict::Deny {
-                return overlay;
-            }
-            overlay.obligations.intersect(&result.obligations);
-            result.obligations = overlay.obligations.clone();
-            if overlay.verdict >= result.verdict {
-                result = overlay;
-            }
-        }
-        if let Some(remote) = &settings.authzen {
-            let mut overlay = self
-                .traced(
-                    &AuthZenPdp {
-                        settings: remote,
-                        egress: self.egress,
-                        custody: self.custody,
-                    },
-                    input,
-                )
-                .await;
-            overlay.obligations.intersect(&result.obligations);
-            result.obligations = overlay.obligations.clone();
-            if overlay.verdict >= result.verdict {
-                result = overlay;
-            }
-        }
-        result
+        EvaluationMode::Live(self)
+            .chain(settings, policies, input)
+            .await
     }
 
     async fn traced(&self, pdp: &dyn PolicyDecisionPoint, input: &Value) -> PdpDecision {
