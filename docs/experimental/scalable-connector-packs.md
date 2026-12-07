@@ -4,7 +4,7 @@
 >
 > **Date:** December 2026
 >
-> **Related:** [Declarative Third-Party Capability Proxying](../proposals/declarative-third-party-capability-proxying.md) · [`ADR-0009 (Accepted)`](../decisions/0009-declarative-capability-manifests.md) · [Connector Authoring Guide](../../examples/connectors/README.md) · [`src/bin/signet-import.rs`](../../src/bin/signet-import.rs) · [`src/manifests.rs`](../../src/manifests.rs)
+> **Related:** [Declarative Third-Party Capability Proxying](../proposals/declarative-third-party-capability-proxying.md) · [`ADR-0009 (Accepted)`](../decisions/0009-declarative-capability-manifests.md) · [Connector Authoring Guide](../../connectors/README.md) · [`src/bin/signet-import.rs`](../../src/bin/signet-import.rs) · [`src/manifests.rs`](../../src/manifests.rs)
 
 ---
 

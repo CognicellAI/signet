@@ -12,7 +12,7 @@ From the repository root, supply the enrolled agent directory, its passphrase fi
 cargo build --locked --bin signet-mcp-bridge
 target/debug/signet-mcp-bridge --dir "$agent_dir" --passphrase-file "$agent_pass_file" \
   --wallet "$wallet_did" --endpoint "$wallet_url/a2a" --grant "$grant_id" \
-  --manifest examples/connectors/github.issue.read.v1.json
+  --manifest connectors/github/github.issue.read.v1.json
 ```
 
 The client sends an MCP tool call with a stable business request ID and validated arguments. The bridge uses the agent’s signing key and sends a fresh proof with the A2A request. The wallet retains provider custody and evaluates the grant. The client can poll a pending wallet task with `signet.get_task`. [Prototype source](../../src/bin/signet-mcp-bridge.rs)
