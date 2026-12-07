@@ -6,7 +6,7 @@
 
 `ADR-0007` and `ADR-0012` established Signet’s A2A 1.0 wire surface and authenticated `GetExtendedAgentCard` operation discovery. While hosted gateway + delegated-signer integration was proven in staging, independent callers faced high integration friction: no shared client library existed, `signet-core sign-request` acquired an exclusive directory lock and decrypted `wallet.age` on every invocation, `SendStreamingMessage` kept SSE streams open across `TASK_STATE_AUTH_REQUIRED`, Protobuf-backed A2A v1.x SDKs (`google.protobuf.Struct`) turned integer bounds into floats (`1.0`), `discovery::verify_card` rejected 1-second future `issued_at` clock skew, and `AgentCard` advertised both `Bearer` and `SignetProof`.
 
-Full diagnosis and design are recorded in [SDK & Cross-Runtime Interoperability Proposal](../proposals/sdk-and-runtime-interoperability.md) and [Google ADK Interop Research](../research/google-adk-signet-interop.md).
+Full diagnosis and design are recorded in [SDK & Cross-Runtime Interoperability Proposal](../proposals/sdk-and-runtime-interoperability.md) and Google ADK Interop Research.
 
 ## Decision
 
@@ -21,7 +21,7 @@ Full diagnosis and design are recorded in [SDK & Cross-Runtime Interoperability 
    - Allow up to 30s future `issued_at` clock skew and enforce `safe_description` inside `discovery::verify_card`; add `GET /api/v1/agents/{did}/operation-listings` and emit `agent.operation_listings_updated` telemetry on `PUT`.
 3. **Integrate external runtimes via typed pausable tool adapters rather than framework chat wrappers:**
    - Validate stock `google-adk` (`adapters/google_adk/`) via `BaseToolset` + `LongRunningFunctionTool` and align `adapters/langchain/` onto `signet-client` without modifying upstream frameworks.
-   - Record empirically tested limits of framework chat wrappers (e.g., Microsoft `A2AAgent` sending `TextPart`s and Strands pinning `a2a-sdk` 0.3.x) in [Interoperability Candidates](../research/interoperability-candidates.md).
+   - Record empirically tested limits of framework chat wrappers (e.g., Microsoft `A2AAgent` sending `TextPart`s and Strands pinning `a2a-sdk` 0.3.x) in Interoperability Candidates.
 
 ## Consequences & Verification
 

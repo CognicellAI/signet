@@ -1,7 +1,7 @@
 # Proposal: Developer Field Guides — Real Wallets, Real Providers, Across Machines
 
 > **Status:** Proposed · 6 December 2026  
-> **Related:** [Stakeholders](../stakeholders.md) · [App developers guide](../manual/app-developers/first-call.md) · [Wallet owners guide](../manual/wallet-owners/run-a-wallet.md) · [Connector packs guide](../operations/connector-packs.md) · [Wallet policies](../manual/wallet-owners/policies.md) · [Python SDK](../../sdk/python/README.md) · [Interoperability research](../research/interoperability-candidates.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [ADR-0014](../decisions/0014-connector-pack-installation.md)
+> **Related:** [Stakeholders](../stakeholders.md) · [App developers guide](../manual/app-developers/first-call.md) · [Wallet owners guide](../manual/wallet-owners/run-a-wallet.md) · [Connector packs guide](../operations/connector-packs.md) · [Wallet policies](../manual/wallet-owners/policies.md) · [Python SDK](../../sdk/python/README.md) · Interoperability research · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [ADR-0014](../decisions/0014-connector-pack-installation.md)
 
 ---
 

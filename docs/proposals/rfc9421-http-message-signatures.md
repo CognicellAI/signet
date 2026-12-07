@@ -1,13 +1,13 @@
 # Proposal: IETF RFC 9421 HTTP Message Signatures & RFC 9530 `Content-Digest` for `/a2a`
 
 > **Status:** Accepted · Implemented 7 December 2026 · [ADR-0015](../decisions/0015-rfc9421-http-message-signatures.md)  
-> **Related:** [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [Delegated-Use Contract](../../delegated-use.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [External Gateway Interop](external-gateway-interop.md) · [Affinidi Interop Report](../research/affinidi-gateway-interop-report.md)
+> **Related:** [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [Delegated-Use Contract](../../delegated-use.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [External Gateway Interop](external-gateway-interop.md) · Affinidi Interop Report
 
 ---
 
 ## 1. Problem: Custom JWT Proof Types Create Friction With Standard Gateways
 
-Today, Signet authenticates every `POST /a2a` call using `Authorization: Bearer <compact_jws>` carrying `typ: "request-proof+jwt"` (or `"ags-request-proof+jwt"`) and a `content_sha256` claim. While compact JWS is easy for bespoke SDKs, live testing against Affinidi Agent Gateway `v1.0.11` (`docs/research/affinidi-gateway-interop-report.md`) highlighted two real ecosystem problems:
+Today, Signet authenticates every `POST /a2a` call using `Authorization: Bearer <compact_jws>` carrying `typ: "request-proof+jwt"` (or `"ags-request-proof+jwt"`) and a `content_sha256` claim. While compact JWS is easy for bespoke SDKs, live testing against Affinidi Agent Gateway `v1.0.11` highlighted two real ecosystem problems:
 
 1. **Not an IANA-registered standard:** `request-proof+jwt` is a custom convention rather than an IANA/IETF RFC, giving third-party gateways little incentive to add native support.
 2. **`Authorization` header collisions:** Many outbound proxies and Transit Points strip, overwrite, or reserve the `Authorization` header for OAuth/workload tokens.

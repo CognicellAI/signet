@@ -49,7 +49,7 @@ The local walkthrough completed in 9 seconds with dependencies and binaries alre
 | LangChain middleware | Adapter unit tests verified concurrent multi-wallet isolation on one worker and rejection of a projected tool-name collision. |
 | Native A2A and runtime wrappers | The `a2a-sdk 1.4.0` probe passed signed discovery, structured streaming invocation and retrieval after approval. Microsoft Agent Framework sent authenticated text and received a structured-input error. Strands 1.69.0's wrapper imports A2A 0.3 types. |
 
-The [quickstart and test commands](../../sdk/python/README.md) reproduce the local acceptance. The [compatibility matrix](../research/interoperability-candidates.md#local-probe-results--6-december-2026) records the tested versions and wrapper limits.
+The [quickstart and test commands](../../sdk/python/README.md) reproduce the local acceptance. The compatibility matrix records the tested versions and wrapper limits.
 
 ### Live Google ADK model run
 

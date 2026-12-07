@@ -3,7 +3,7 @@
 > **Status:** Implemented and verified for Slices 1–2. [Acceptance evidence](../operations/acceptance.md#policy-decision-engine) · [Operator guide](../operations/wallet-policy.md)
 > **Date:** December 2026  
 > **Repository:** `signet`  
-> **Related:** [`AGENTS.md`](../../AGENTS.md) · [ADR-0010 (Accepted)](../decisions/0010-pluggable-pep-pdp-boundary.md) · [PEP/PDP Standards Review](../research/pep-pdp-policy-standards.md) · [Core Engine Architecture](../architecture/core-engine.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [ADR-0012](../decisions/0012-authenticated-operation-discovery.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [Declarative Proxying Proposal](declarative-third-party-capability-proxying.md)
+> **Related:** [`AGENTS.md`](../../AGENTS.md) · [ADR-0010 (Accepted)](../decisions/0010-pluggable-pep-pdp-boundary.md) · PEP/PDP Standards Review · [Core Engine Architecture](../architecture/core-engine.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [ADR-0012](../decisions/0012-authenticated-operation-discovery.md) · [ADR-0013](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [Declarative Proxying Proposal](declarative-third-party-capability-proxying.md)
 
 ---
 

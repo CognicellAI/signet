@@ -4,7 +4,7 @@
 
 ## Context
 
-Every `/a2a` call carried a content-bound compact JWS in `Authorization: Bearer <jws>` with `typ: "request-proof+jwt"`. The format satisfies every security invariant (exact raw-body digest, wallet audience, single-use nonce, 120 s lifetime) but is a Signet convention, not an IETF standard. Live interoperability testing against Affinidi Agent Gateway `v1.0.11` (`docs/research/affinidi-gateway-interop-report.md`) showed two ecosystem consequences:
+Every `/a2a` call carried a content-bound compact JWS in `Authorization: Bearer <jws>` with `typ: "request-proof+jwt"`. The format satisfies every security invariant (exact raw-body digest, wallet audience, single-use nonce, 120 s lifetime) but is a Signet convention, not an IETF standard. Live interoperability testing against Affinidi Agent Gateway `v1.0.11` showed two ecosystem consequences:
 
 1. Gateways are reluctant to implement a non-IANA JWT media type, and
 2. Transit Points reserve or strip the `Authorization` header for their own workload tokens, destroying the proof even when the body is forwarded byte-for-byte.
@@ -27,4 +27,4 @@ Requiring a custom JWT media type made gateway adoption a vendor-specific ask an
 
 ## Verification
 
-`tests/wallet.rs::rfc9421_http_message_signature_profile` covers Ed25519 and P-256 round-trips, body tamper, wrong target DID, nonce replay, dual-auth rejection, duplicate headers, proxy-rewritten covered components, and card advertisement. `identity::rfc9421_tests` pins the §2.5 base layout, both algorithms, and every malformed-header reason code. `sdk/python/tests/test_live_client.py` runs the full approval lifecycle (pair → discover → JIT grant → approve → SSE resume) over RFC 9421 headers with zero `Authorization` header. [Wire contract](../contracts/a2a-v1.md) · [Proposal](../proposals/rfc9421-http-message-signatures.md) · [Gateway interop research](../research/affinidi-gateway-interop-report.md)
+`tests/wallet.rs::rfc9421_http_message_signature_profile` covers Ed25519 and P-256 round-trips, body tamper, wrong target DID, nonce replay, dual-auth rejection, duplicate headers, proxy-rewritten covered components, and card advertisement. `identity::rfc9421_tests` pins the §2.5 base layout, both algorithms, and every malformed-header reason code. `sdk/python/tests/test_live_client.py` runs the full approval lifecycle (pair → discover → JIT grant → approve → SSE resume) over RFC 9421 headers with zero `Authorization` header. [Wire contract](../contracts/a2a-v1.md) · [Proposal](../proposals/rfc9421-http-message-signatures.md) · Gateway interop research

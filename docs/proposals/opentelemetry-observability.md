@@ -3,7 +3,7 @@
 > **Status:** Implemented ([ADR-0008](../decisions/0008-wallet-security-observability.md), `feat/otel-observability`)  
 > **Date:** December 2026  
 > **Repository:** `signet` (`feat/otel-observability`)  
-> **Related:** [`AGENTS.md`](../../AGENTS.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [Core Engine Architecture](../architecture/core-engine.md) · [Security Observability Standards Review](../research/security-observability-standards.md) · [Signet v3 Proposal](../v3-a2a-wallet-agent-proposal.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md)
+> **Related:** [`AGENTS.md`](../../AGENTS.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [Core Engine Architecture](../architecture/core-engine.md) · Security Observability Standards Review · [Signet v3 Proposal](../v3-a2a-wallet-agent-proposal.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md)
 
 ---
 
@@ -47,7 +47,7 @@ Signet reads standard OTel environment variables (with CLI overrides on `signet-
 ### 3.1 Resource & W3C Trace Context (`POST /v1/traces`)
 - **OTel Resource attributes:** `service.name`, `service.version`, `signet.wallet_scid`, plus `service.instance.id` (one UUID v4 generated per process boot, paired with monotonic `seq` on every log record as `(instance_id, seq)` per RFC 5848 `RSID`/`FMN`).
 - **Inbound propagation:** Every request on `POST /a2a` and `/api/v1/*` parses an incoming `traceparent` header (`00-<32-hex-trace-id>-<16-hex-span-id>-<2-hex-flags>`) when valid, or generates a fresh 128-bit `trace_id` and 64-bit `span_id`. Responses (including `401`/`403`/`429` perimeter rejections) echo `traceparent` so upstream callers (FinBrief, agent runtimes, gateways) correlate directly.
-- **OTel SemConv alignment (per [standards review](../research/security-observability-standards.md)):**
+- **OTel SemConv alignment (per standards review):**
   - **JSON-RPC spans (`signet.a2a.request`):** set `rpc.system.name = "jsonrpc"` (Stable), `jsonrpc.protocol.version = "2.0"`, `jsonrpc.request.id` (when non-null), `rpc.status_code` (string, e.g. `"-32602"`, replacing deprecated `rpc.jsonrpc.error_code`), and `rpc.method = "_OTHER"` + bounded `rpc.method_original` for unrecognized methods. Set `error.type` **only** when `outcome != "ok"`.
   - **HTTP ingress attributes:** record `http.request.method`, `http.response.status_code`, `server.address`, `server.port`, `network.peer.address`, and `client.address` at the HTTP layer (not on pure RPC semantics per SemConv #3488).
 - **Root & child spans:**

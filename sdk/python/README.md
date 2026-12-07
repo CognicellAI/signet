@@ -42,7 +42,7 @@ The ADK probe uses a scripted model and two independent wallets. It runs stock A
 
 For LangChain middleware runtimes, install `sdk/python` and `./adapters/langchain` and run `python -m pytest adapters/langchain/tests`.
 
-[Runtime compatibility results](../../docs/research/interoperability-candidates.md) · [Acceptance evidence](../../docs/operations/acceptance.md#sdk-and-runtime-interoperability)
+Runtime compatibility results · [Acceptance evidence](../../docs/operations/acceptance.md#sdk-and-runtime-interoperability)
 
 
 ### Run the ADK probe with a live model
@@ -68,4 +68,4 @@ serializes the request again, it must report the final digest in the
 Run the Google ADK control with `python scripts/gateway-check.py` from the
 repository root after building the fixture and installing the SDK and ADK
 adapter. Add `--gateway <route> --configure` for a gateway run. See the
-[Affinidi Docker test and results](../../docs/research/affinidi-gateway-interop.md).
+Affinidi Docker test and results.
