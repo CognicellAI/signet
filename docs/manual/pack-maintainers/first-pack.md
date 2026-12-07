@@ -1,40 +1,12 @@
 ---
-title: Build and install a signed pack
+title: Build and distribute a connector pack
 ---
-Start with one GitHub issue-read operation from the repository’s OpenAPI fixture. You’ll inventory the source, review one manifest, sign a release and verify it in a separate test wallet. This exercises the pack lifecycle offline.
+A pack maintainer translates a provider’s published interface into operations that wallet owners can authorize. Start with the provider contract, a publisher identity and a wallet suitable for testing. Maintainers can work independently of the Signet engine and the people who operate the destination wallets.
 
-## Inventory and review
+1. **Inventory the provider.** Import its OpenAPI document or query its MCP tool catalog. For authenticated discovery, record the account or scope used to capture the inventory.
+2. **Select and review operations.** Choose the operations you can support. For each, specify the provider call, validated inputs, enforceable target limits and output fields. Keep unsupported entries as drafts with a reason.
+3. **Build and sign the pack.** Give it a stable pack ID and a version. The index records the reviewed manifest digests. Sign it with the publisher identity and tell owners how to verify the expected publisher DID.
+4. **Verify it as a recipient.** Install the release in a test wallet. Check the receipt against the expected publisher, version and digest. Exercise an allowed and a denied invocation with suitable test credentials. Installation alone creates no grants or agent listings.
+5. **Distribute the reviewed release.** Share the signed directory, compatibility information and tests through your distribution channel. Git is one option. The receiving wallet’s owner or operator chooses whether to install it.
 
-From a Signet checkout with Rust and Cargo:
-
-```sh
-cargo build --locked --features import --bin signet-import --bin signet-core
-work=$(mktemp -d)
-imp=target/debug/signet-import
-core=target/debug/signet-core
-"$imp" inventory openapi tests/fixtures/import/github-issue.json --out "$work/inventory.json"
-"$imp" review "$work/inventory.json" --source-id issues/get \
-  --manifest connectors/github/github.issue.read.v1.json --out "$work/reviewed.json"
-```
-
-Open the reviewed manifest. Check the HTTP method and path, which repository and issue fields an owner can constrain, and which provider fields the wallet returns.
-
-## Sign and install
-
-Use throwaway identities for this exercise. Set a passphrase at each wallet prompt and use the publisher’s passphrase when signing.
-
-```sh
-publisher=$("$core" --dir "$work/publisher" init --address https://publisher.example)
-"$imp" publish "$work/reviewed.json" --pack-id github --version 1 \
-  --manifests connectors/github --publisher-wallet "$work/publisher" --out "$work/github"
-"$core" --dir "$work/owner" init --address https://owner.example
-mkdir "$work/history"
-name=$("$core" --dir "$work/owner" history-name "$publisher")
-cp "$work/publisher/did.jsonl" "$work/history/$name"
-"$core" --dir "$work/owner" pack add "$work/github" \
-  --publisher "$publisher" --history-dir "$work/history"
-```
-
-The receipt identifies the pack, version and digest. Installation creates **zero grants and zero agent listings**. The owner decides which provider account to connect and which agents can see and use the issue read. The example trusts a local copy of the publisher history because the example hostnames are placeholders. For a distributed pack, give owners the publisher DID through a channel they trust.
-
-Next, [review a provider’s operations](review.md) or [prepare a release](releases.md).
+See [operation review](review.md) for manifest requirements and [release maintenance](releases.md) for updates. The [optional pack walkthrough](../source-walkthroughs.md#build-a-pack-from-a-sample-specification) builds a signed GitHub issue-read pack from a sample specification.

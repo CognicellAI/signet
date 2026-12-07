@@ -5,10 +5,10 @@ An OpenAPI document or MCP tool catalog tells you what a provider exposes. The p
 
 ## Capture the source
 
-Use `inventory openapi` with a local spec or HTTPS document URL. For an MCP server, identify the credential’s account and scope with a stable label. With `PROVIDER_ACCESS_TOKEN` set locally, run:
+Use `inventory openapi` with a local spec or HTTPS document URL. For an MCP server, identify the credential’s account and scope with a stable label. With the importer available on the command path, the provider URL in `provider_mcp_url` and the catalog credential in `PROVIDER_ACCESS_TOKEN`, run the following command.
 
 ```sh
-target/debug/signet-import inventory mcp "$provider_mcp_url" \
+signet-import inventory mcp "$provider_mcp_url" \
   --auth-context team-a-read --bearer-env PROVIDER_ACCESS_TOKEN --out inventory.json
 ```
 

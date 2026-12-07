@@ -1,15 +1,15 @@
 ---
 title: Ship updates and handle provider changes
 ---
-Keep reviewed pack files in Git under `connectors/<provider>/`. A pack release consists of `pack.json` and its reviewed manifests. The publisher signature lets the owner verify the index and the digests of its members. The publish command writes the directory you choose. Commit the reviewed files and tests to distribute the release.
+Keep the reviewed manifests, pack index and tests together in version control. A pack release consists of `pack.json` and its reviewed manifests. The publisher signature lets the owner verify the index and the digests of its members. The publish command writes the directory you choose. Distribute that directory with its version and expected publisher identity.
 
 ## Re-import before an update
 
-With the work directory from [your first pack](first-pack.md):
+For an OpenAPI provider, set `provider_spec` to the updated specification file or URL. Use the previously reviewed inventory as the baseline.
 
 ```sh
-"$imp" inventory openapi tests/fixtures/import/github-issue.json --out "$work/next.json"
-"$imp" diff "$work/reviewed.json" "$work/next.json" --out "$work/compared.json"
+signet-import inventory openapi "$provider_spec" --out next.json
+signet-import diff reviewed.json next.json --out compared.json
 ```
 
 Compare complete inventories captured with the same source and authorization context. Review added, changed and removed entries. An unchanged reviewed contract can carry its decision forward. A changed source contract or reviewed manifest requires fresh review. Sign the next version and install it in a test wallet before sharing it.

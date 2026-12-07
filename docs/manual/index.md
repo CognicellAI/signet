@@ -4,7 +4,7 @@ title: Signet
 hide_table_of_contents: true
 ---
 
-Signet lets a wallet owner give an outside agent permission to use a credential for a specific purpose. You can run a wallet, build an app that asks one for help, or add a provider other wallets can use. [Follow a request through the ecosystem](start.md).
+Signet lets people and organizations authorize agents to act on their behalf. A wallet might let a support assistant read one issue or let a reporting service retrieve a file for a scheduled job. The owner sets the scope and the wallet enforces it. The wallet, the app and the agent can each be operated by a different party. [Follow a request through the ecosystem](start.md).
 
 <div className="manual-paths">
 <section>
