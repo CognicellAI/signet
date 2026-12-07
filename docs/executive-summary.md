@@ -56,15 +56,18 @@ flowchart LR
   end
 
   subgraph Z3["External Services & Verifiers"]
-    WE["WalletExecuted Adapters\n(Stripe, GitHub, SaaS, REST APIs)"]
-    TE["TargetEnforced Adapters\n(S3 60s SigV4 links, VPs, mandates)"]
+    WE["Provider service\n(REST API or MCP server)"]
+    TE["Target service or verifier\n(Enforces artifact bounds)"]
   end
 
   A -->|"A2A 1.0 JSON-RPC\n(Authorization: Bearer JWS)"| W
   W -.->|"A2A Task (COMPLETED / AUTH_REQUIRED)"| A
   W -->|"Single approved call\n(auth injected at egress)"| WE
-  W -.->|"Short-lived, target-enforced\nartifact minted"| TE
+  W -.->|"Returns a bounded artifact"| A
+  A -->|"Redeems artifact directly"| TE
 ```
+
+Connector maintainers can package reviewed provider operations for reuse. The owner installs a pack, connects an account, and grants a specific agent access to selected operations. [Connector pack lifecycle](architecture/c4-dynamic-connector-pack.md)
 
 ### How Signet Differs From Existing Models
 

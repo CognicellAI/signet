@@ -112,3 +112,11 @@ CREATE TABLE IF NOT EXISTS policies (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (wallet_scid, policy_id)
 );
+
+CREATE TABLE IF NOT EXISTS connector_packs (
+    pack_id TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    publisher_did TEXT,
+    pack_sha256 TEXT NOT NULL,
+    operations TEXT NOT NULL
+);

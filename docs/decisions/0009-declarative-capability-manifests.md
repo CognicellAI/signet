@@ -45,3 +45,5 @@ On 5 December 2026, `cargo test --locked --all-features` passed all 22 tests at 
 **Final acceptance on main.** The OAuth-backed Linear create and approved read returned the same provider-native ID, title, and URL. FinBrief saved the original agent task’s final response. The all-feature suite passed 24 tests and Clippy passed with warnings denied. [Run evidence](../operations/acceptance.md#declarative-connectors-on-main) · [Caller and provider transport decision](0011-a2a-wallet-ingress-and-provider-transports.md)
 
 **Follow-up.** Track limits on fresh attempts per authenticated agent and concurrent provider work per wallet credential. [GitHub issue #1](https://github.com/CognicellAI/signet/issues/1)
+
+[ADR-0014](0014-connector-pack-installation.md) extends installation to reviewed packs. Each member retains the execution contract and grant pin defined here.

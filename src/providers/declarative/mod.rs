@@ -1,5 +1,7 @@
-mod document;
+pub(crate) mod document;
 mod mcp;
+#[cfg(feature = "import")]
+pub use mcp::{open_session, rpc_result};
 mod schema;
 use super::{
     AdapterMeta, BeforeDispatch, CapabilityAdapter, DispatchResult, EgressClient,
@@ -37,7 +39,7 @@ struct Manifest {
     step_up_rules: Vec<Matcher>,
     target_ref_template: String,
     output_schema: Value,
-    output_projection: BTreeMap<String, String>,
+    output_projection: BTreeMap<String, Projection>,
     preflight: Option<Preflight>,
     success_status: Option<u16>,
     tool: Option<String>,
@@ -49,6 +51,81 @@ struct Manifest {
     initialize_session: bool,
     #[serde(default)]
     discard_unlisted_upstream_fields: bool,
+}
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Projection {
+    Field(String),
+    List {
+        pointer: String,
+        max_items: usize,
+        items: BTreeMap<String, String>,
+    },
+}
+
+impl Projection {
+    fn check(&self, schema: &Schema) -> Result<()> {
+        match self {
+            Self::Field(p) => {
+                ptr(p)?;
+            }
+            Self::List {
+                pointer,
+                max_items,
+                items,
+            } => {
+                if !pointer.is_empty() {
+                    ptr(pointer)?;
+                }
+                let item = schema
+                    .items
+                    .as_ref()
+                    .context("list projection requires array output")?;
+                ensure!(
+                    schema.kind == "array"
+                        && (1..=1024).contains(max_items)
+                        && schema.max_items == Some(*max_items)
+                        && item.kind == "object"
+                        && !items.is_empty()
+                        && items.keys().eq(item.properties.keys()),
+                    "invalid list projection"
+                );
+                for path in items.values() {
+                    ptr(path)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&self, raw: &Value) -> Result<Option<Value>> {
+        match self {
+            Self::Field(path) => Ok(raw.pointer(path).cloned()),
+            Self::List {
+                pointer,
+                max_items,
+                items,
+            } => {
+                let rows = raw
+                    .pointer(pointer)
+                    .and_then(Value::as_array)
+                    .context("missing upstream array")?;
+                ensure!(rows.len() <= *max_items, "upstream array exceeds bound");
+                let mut result = Vec::with_capacity(rows.len());
+                for row in rows {
+                    ensure!(row.is_object(), "expected object in upstream array");
+                    let fields = items
+                        .iter()
+                        .filter_map(|(name, path)| {
+                            row.pointer(path).map(|v| (name.clone(), v.clone()))
+                        })
+                        .collect();
+                    result.push(Value::Object(fields));
+                }
+                Ok(Some(Value::Array(result)))
+            }
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +200,12 @@ fn path(pattern: &str, mut arg: impl FnMut(&str) -> Result<String>) -> Result<St
         "invalid API path"
     );
     Ok(p)
+}
+/// Check the same route shape the executor will construct, before an author adds policy.
+#[cfg(feature = "import")]
+pub fn source_path_shape(pattern: &str) -> Result<String> {
+    path(pattern, |_| Ok("segment".into()))?;
+    template(pattern, |_| Ok("{}".into()))
 }
 fn parse_schema(v: &Value) -> Result<Schema> {
     let s: Schema = serde_json::from_value(v.clone())?;
@@ -369,8 +452,8 @@ impl DeclarativeAdapter {
                 && m.output_projection.keys().eq(output.properties.keys()),
             "projection does not cover output schema"
         );
-        for p in m.output_projection.values() {
-            ptr(p)?;
+        for (field, projection) in &m.output_projection {
+            projection.check(&output.properties[field])?;
         }
         if let Some(f) = &m.preflight {
             ensure!(
@@ -423,8 +506,8 @@ impl DeclarativeAdapter {
     fn project(&self, raw: &Value) -> Result<Value> {
         let mut out = Map::new();
         for (k, p) in &self.m.output_projection {
-            if let Some(v) = raw.pointer(p) {
-                out.insert(k.clone(), v.clone());
+            if let Some(v) = p.apply(raw)? {
+                out.insert(k.clone(), v);
             }
         }
         let projected = Value::Object(out);
@@ -765,5 +848,37 @@ impl CapabilityAdapter for DeclarativeAdapter {
             provider_status: Some(status),
             artifact_expires_at: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod array_projection_tests {
+    use super::*;
+    #[test]
+    fn returns_only_reviewed_fields_per_item_and_enforces_bounds() -> Result<()> {
+        let mut m: Value = serde_json::from_str(include_str!(
+            "../../../connectors/github/github.issue.read.v1.json"
+        ))?;
+        m["output_schema"] = json!({"type":"object","additionalProperties":false,"required":["rows"],"properties":{
+            "rows":{"type":"array","maxItems":2,"items":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"integer"}}}}}});
+        m["output_projection"] =
+            json!({"rows":{"pointer":"/results","max_items":2,"items":{"id":"/id"}}});
+        let a = DeclarativeAdapter::parse(&serde_json::to_vec(&m)?)?;
+        assert_eq!(
+            a.project(&json!({"results":[{"id":1,"email":"private"},{"id":2,"email":"private"}]}))?,
+            json!({"rows":[{"id":1},{"id":2}]})
+        );
+        for bad in [
+            json!({}),
+            json!({"results":{}}),
+            json!({"results":[{ "email":"private"}]}),
+            json!({"results":[{"id":"1"}]}),
+            json!({"results":[{"id":1},{"id":2},{"id":3}]}),
+        ] {
+            assert!(a.project(&bad).is_err());
+        }
+        m["output_projection"]["rows"]["max_items"] = json!(3);
+        assert!(DeclarativeAdapter::parse(&serde_json::to_vec(&m)?).is_err());
+        Ok(())
     }
 }

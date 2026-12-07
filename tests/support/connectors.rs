@@ -199,7 +199,7 @@ async fn signed_bridge_approval_budget_preflight_digest_and_transfer() -> Result
     );
     let s = runtime::open(&dest, pass(), None).await?;
     assert_eq!(
-        s.registry.get(COMMENT)?.manifest_digest(),
+        s.registry().get(COMMENT)?.manifest_digest(),
         Some(digest.as_str())
     );
     assert!(s.list_grants().await?[0].revoked);
@@ -214,7 +214,7 @@ async fn signed_bridge_approval_budget_preflight_digest_and_transfer() -> Result
     assert_eq!(grant.manifest_sha256.as_deref(), Some(digest.as_str()));
     resumed
         .store
-        .verify_dispatch_manifest(&grant, resumed.registry.get(COMMENT)?.manifest_digest())
+        .verify_dispatch_manifest(&grant, resumed.registry().get(COMMENT)?.manifest_digest())
         .await?;
     Ok(())
 }
@@ -997,8 +997,9 @@ async fn connector_author_controls_linear_issue_mapping_across_mcp_sessions() ->
         }
     });
     let e = mock(Router::new().route("/mcp", routes)).await?;
-    let create = svc.registry.get("linear.issue.create.v2")?;
-    let read = svc.registry.get("linear.issue.read.v3")?;
+    let registry = svc.registry();
+    let create = registry.get("linear.issue.create.v2")?;
+    let read = registry.get("linear.issue.read.v3")?;
     let args = json!({"team":"example","title":"Sample issue"});
     let result = create
         .execute(svc.custody.as_ref(), &e, "alice", None, &args, &args, 60)

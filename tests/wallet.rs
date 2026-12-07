@@ -2358,3 +2358,6 @@ mod connectors;
 
 #[path = "support/policies.rs"]
 mod policies;
+
+#[path = "support/packs.rs"]
+mod packs;
