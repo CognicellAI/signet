@@ -25,4 +25,4 @@ Paired callers discover eligible operations and schemas at runtime through signe
 
 ## Proposed & experimental extensions
 
-[Connector packs](../experimental/scalable-connector-packs.md) · [Local MCP bridge](../experimental/local-mcp-bridge.md)
+[Connector packs](../proposals/scalable-connector-packs.md) · [Local MCP bridge](../experimental/local-mcp-bridge.md)
