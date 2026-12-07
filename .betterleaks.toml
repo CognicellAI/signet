@@ -1,0 +1,27 @@
+title = "Signet betterleaks secrets-scan config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = """
+Committed deterministic wire-test vectors (disposable signing keys created only
+for fixtures, used as public verification material by scripts/verify-wire.py),
+Rust type references in prose and source, and local build/dependency caches.
+No live credentials are stored in this repository.
+"""
+regexes = [
+  # Rust type/field references, not secret values.
+  '''Zeroizing<String>''',
+  '''ec\.SECP256R1''',
+  # Placeholder userinfo in a negative test asserting credentialed URLs are REJECTED.
+  '''^pass$''',
+]
+paths = [
+  # Deterministic JWS test vectors (public keys + disposable-key signatures).
+  '''^tests/fixtures/(requests-v3|intents-v1|ags-intent-v1)\.json$''',
+  # Local build artifacts and dependency caches (never committed).
+  '''^target/''',
+  '''(^|/)node_modules/''',
+  '''^\.venv/''',
+]
