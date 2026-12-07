@@ -14,7 +14,34 @@ concurrency:
 
 jobs:
   changes:
-    uses: ./.github/workflows/change-scope.yml
+    runs-on: ubuntu-latest
+    outputs:
+      docs-only: ${{ steps.diff.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        name: Check for changes outside documentation
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # HEAD is the tested merge commit on PRs and the new tip on pushes.
+          # Preserve both paths of renames and build if the diff is unavailable.
+          if git diff --quiet --no-renames "$BASE_SHA" HEAD -- . \
+            ':(exclude)README.md' \
+            ':(exclude)CONTRIBUTING.md' \
+            ':(exclude)SECURITY.md' \
+            ':(exclude)delegated-use.md' \
+            ':(exclude)CHANGELOG.md' \
+            ':(exclude)CODE_OF_CONDUCT.md' \
+            ':(glob,exclude)docs/**/*.md' \
+            ':(glob,exclude)docs/**/*.html' \
+            ':(glob,exclude)docs/**/*.png' \
+            ':(glob,exclude)website/**'; then
+            echo "docs-only=true" >> "$GITHUB_OUTPUT"
+          fi
 
   # Keep required jobs visible to branch protection on docs-only changes.
   rust:
