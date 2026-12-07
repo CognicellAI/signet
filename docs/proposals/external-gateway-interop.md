@@ -7,7 +7,7 @@
 
 ## 1. Problem: Signet Has Only Been Proven Behind *Our* Gateway
 
-Every live cross-org proof to date used the Signet-ecosystem stack: KennelAMS + Agentgateway + AGS. `signet-client` deliberately ships an **`A2aTransport` seam** so an agent can sit behind *any* outbound gateway that injects a content-bound proof on egress—but no third-party gateway has ever been exercised. `docs/stakeholders.md` explicitly lists *"Runtime, identity and gateway teams"* as participants who need *"a documented way to … route to the intended wallet."*
+Every live cross-org proof to date used a single-vendor gateway + delegated signer stack. `signet-client` deliberately ships an **`A2aTransport` seam** so an agent can sit behind *any* outbound gateway that injects a content-bound proof on egress—but third-party gateways must also be exercised. `docs/stakeholders.md` explicitly lists *"Runtime, identity and gateway teams"* as participants who need *"a documented way to … route to the intended wallet."*
 
 Until one external gateway is proven, the claim *"the agent can run anywhere; any gateway works"* is architecture, not evidence.
 

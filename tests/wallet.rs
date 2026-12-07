@@ -5,7 +5,8 @@ use axum::{
     extract::State,
     http::StatusCode,
     routing::{get, post},
-};use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde_json::{Value, json};
 use signet_core::{
     a2a,
@@ -16,7 +17,10 @@ use signet_core::{
         RequestProofClaims, SignedConnectRequest,
     },
     owner,
-    policy::{CardVisibility, NewGrant, STATE_AUTH_REQUIRED, STATE_CANCELED, STATE_COMPLETED, STATE_REJECTED, TaskApproval, TaskFilter},
+    policy::{
+        CardVisibility, NewGrant, STATE_AUTH_REQUIRED, STATE_CANCELED, STATE_COMPLETED,
+        STATE_REJECTED, TaskApproval, TaskFilter,
+    },
     providers::{COMMENT, EgressClient, PRESIGN_GET, STRIPE_REFUND},
     runtime::{self, RuntimeConfig, WalletService},
     transfer,
@@ -49,7 +53,9 @@ async fn init_wallet_dir(dir: &Path, address: &str, p256: bool) -> Result<LocalI
     if !dir.exists() {
         builder.create(dir)?;
     }
-    let id = LocalIdentity::create_with_service(address, p256, Some("http://127.0.0.1:8090/a2a"), None).await?;
+    let id =
+        LocalIdentity::create_with_service(address, p256, Some("http://127.0.0.1:8090/a2a"), None)
+            .await?;
     Vault {
         identity: Some(id.clone()),
         ..Default::default()
@@ -133,11 +139,14 @@ async fn browser_connect(
 
     let confirmed = service.confirm_connect(&req_jwt).await?;
     let (hdr, proof_claims) = identity::inspect::<ConnectProofClaims>(&confirmed.connect_proof)?;
-    let wallet_hist = identity::validate_history(
-        &service.store.wallet_did(),
-        &service.current_history(),
+    let wallet_hist =
+        identity::validate_history(&service.store.wallet_did(), &service.current_history())?;
+    identity::verify(
+        &confirmed.connect_proof,
+        &hdr,
+        CONNECT_PROOF_TYP,
+        &wallet_hist,
     )?;
-    identity::verify(&confirmed.connect_proof, &hdr, CONNECT_PROOF_TYP, &wallet_hist)?;
     assert_eq!(proof_claims.challenge, challenge);
     assert_eq!(proof_claims.account_id_hash, account_id_hash);
     assert_eq!(proof_claims.app_origin, app_origin);
@@ -147,7 +156,10 @@ async fn browser_connect(
 async fn spawn_public_a2a(service: Arc<WalletService>) -> Result<SocketAddr> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let router = a2a::router(service, vec![addr.to_string(), format!("localhost:{}", addr.port())]);
+    let router = a2a::router(
+        service,
+        vec![addr.to_string(), format!("localhost:{}", addr.port())],
+    );
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -206,8 +218,15 @@ async fn eddsa_es256_ags_proof_verification_and_rotation() -> Result<()> {
     let ags_did = ags_fixture["issuer"].as_str().unwrap().to_owned();
     let ags_history = ags_fixture["history"].as_str().unwrap().to_owned();
     let ags_hist = identity::validate_history(&ags_did, &ags_history)?;
-    assert!(!ags_hist.pre_rotation, "AGS fixture has advisory empty nextKeyHashes");
-    assert!(ags_hist.auth_keys.contains_key(&format!("{ags_did}#authentication")));
+    assert!(
+        !ags_hist.pre_rotation,
+        "AGS fixture has advisory empty nextKeyHashes"
+    );
+    assert!(
+        ags_hist
+            .auth_keys
+            .contains_key(&format!("{ags_did}#authentication"))
+    );
 
     write_mirror(&mirror, &ed_agent.did, &ed_agent.history)?;
     write_mirror(&mirror, &p256_agent.did, &p256_agent.history)?;
@@ -233,7 +252,8 @@ async fn eddsa_es256_ags_proof_verification_and_rotation() -> Result<()> {
     );
 
     // Tampered body fails content_sha256.
-    let p256_proof = sign_request_proof(&p256_agent, &wallet_id.did, body, AGS_REQUEST_PROOF_TYP).await?;
+    let p256_proof =
+        sign_request_proof(&p256_agent, &wallet_id.did, body, AGS_REQUEST_PROOF_TYP).await?;
     assert!(
         svc.verify_a2a_request(
             &signet_proof(&p256_proof),
@@ -263,11 +283,13 @@ async fn eddsa_es256_ags_proof_verification_and_rotation() -> Result<()> {
             .is_err()
     );
     // Proof signed with the NEW rotated key succeeds immediately.
-    let rot_proof = sign_request_proof(&rotated_agent, &wallet_id.did, body, REQUEST_PROOF_TYP).await?;
+    let rot_proof =
+        sign_request_proof(&rotated_agent, &wallet_id.did, body, REQUEST_PROOF_TYP).await?;
     svc.verify_a2a_request(&signet_proof(&rot_proof), body)
         .await?;
     // Proof signed with the OLD revoked key fails!
-    let stale_proof = sign_request_proof(&ed_agent, &wallet_id.did, body, REQUEST_PROOF_TYP).await?;
+    let stale_proof =
+        sign_request_proof(&ed_agent, &wallet_id.did, body, REQUEST_PROOF_TYP).await?;
     assert!(
         svc.verify_a2a_request(&signet_proof(&stale_proof), body)
             .await
@@ -312,11 +334,7 @@ async fn rfc9421_http_message_signature_profile() -> Result<()> {
     assert_eq!(hdr.alg, "ecdsa-p256-sha256");
 
     // Replaying the exact same nonce fails.
-    assert!(
-        svc.verify_a2a_request(&ed_headers, body)
-            .await
-            .is_err()
-    );
+    assert!(svc.verify_a2a_request(&ed_headers, body).await.is_err());
 
     // Tampered body fails the signed Content-Digest.
     let tampered = runtime::RequestProofHeaders::http_message(
@@ -337,11 +355,7 @@ async fn rfc9421_http_message_signature_profile() -> Result<()> {
             .sign_http_message("did:webvh:QmOther:other.example", body)
             .await?,
     );
-    assert!(
-        svc.verify_a2a_request(&other_headers, body)
-            .await
-            .is_err()
-    );
+    assert!(svc.verify_a2a_request(&other_headers, body).await.is_err());
 
     // Presenting both Authorization and RFC 9421 headers fails closed.
     let mut dual = runtime::RequestProofHeaders::http_message(
@@ -355,11 +369,7 @@ async fn rfc9421_http_message_signature_profile() -> Result<()> {
         &ed_agent.sign_http_message(&wallet_id.did, body).await?,
     );
     duplicated.signature.push(duplicated.signature[0].clone());
-    assert!(
-        svc.verify_a2a_request(&duplicated, body)
-            .await
-            .is_err()
-    );
+    assert!(svc.verify_a2a_request(&duplicated, body).await.is_err());
 
     // A covered component outside the strict profile (proxy-rewritten @authority) fails.
     let rogue_input = format!(
@@ -379,11 +389,7 @@ async fn rfc9421_http_message_signature_profile() -> Result<()> {
         a2a_target_did: vec![wallet_id.did.clone()],
         authorization: Vec::new(),
     };
-    assert!(
-        svc.verify_a2a_request(&rogue, body)
-            .await
-            .is_err()
-    );
+    assert!(svc.verify_a2a_request(&rogue, body).await.is_err());
 
     // The signed agent card advertises both transport profiles.
     let card = svc.build_signed_agent_card().await?;
@@ -411,7 +417,8 @@ async fn browser_connect_csrf_and_unconnected_spam_defense() -> Result<()> {
     let wdir = dir.path().join("wallet");
     let wallet_id = init_wallet_dir(&wdir, "https://alice-wallet.example", false).await?;
 
-    let bob_agent = LocalIdentity::create("https://bob.example/identity/shared-agent", false).await?;
+    let bob_agent =
+        LocalIdentity::create("https://bob.example/identity/shared-agent", false).await?;
     write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
 
     let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
@@ -442,7 +449,15 @@ async fn browser_connect_csrf_and_unconnected_spam_defense() -> Result<()> {
             }
         }
     });
-    let (status, _) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &spam_rpc, REQUEST_PROOF_TYP).await?;
+    let (status, _) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &spam_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(svc.list_tasks(TaskFilter::default()).await?.is_empty());
 
@@ -573,7 +588,13 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
         },
     )
     .await?;
-    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
+    browser_connect(
+        &svc,
+        &bob_agent,
+        "https://app.bob.example",
+        "alice@acme.com",
+    )
+    .await?;
 
     let a2a_addr = spawn_public_a2a(svc.clone()).await?;
     let owner_addr = spawn_owner_api(svc.clone()).await?;
@@ -637,7 +658,12 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     fixture_db.close().await;
 
     // 1. Verify signed Agent Card in default `minimal` mode, then toggle to `full`.
-    let card_min: Value = client.get(format!("{base}/.well-known/agent-card.json")).send().await?.json().await?;
+    let card_min: Value = client
+        .get(format!("{base}/.well-known/agent-card.json"))
+        .send()
+        .await?
+        .json()
+        .await?;
     let wallet_hist = identity::validate_history(&wallet_id.did, &svc.current_history())?;
     identity::verify_agent_card(&card_min, &wallet_hist)?;
     assert_eq!(card_min["skills"].as_array().unwrap().len(), 1);
@@ -651,7 +677,12 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
         .await?;
     assert_eq!(set_full.status(), StatusCode::OK);
 
-    let card_full: Value = client.get(format!("{base}/.well-known/agent-card.json")).send().await?.json().await?;
+    let card_full: Value = client
+        .get(format!("{base}/.well-known/agent-card.json"))
+        .send()
+        .await?
+        .json()
+        .await?;
     identity::verify_agent_card(&card_full, &wallet_hist)?;
     assert!(card_full["skills"].as_array().unwrap().len() >= 4);
 
@@ -683,10 +714,21 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
             }
         }
     });
-    let (st, res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &jit_rpc, REQUEST_PROOF_TYP).await?;
+    let (st, res) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &jit_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     let task_id = res["result"]["task"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(res["result"]["task"]["status"]["state"], STATE_AUTH_REQUIRED);
+    assert_eq!(
+        res["result"]["task"]["status"]["state"],
+        STATE_AUTH_REQUIRED
+    );
 
     // Alice narrows `limit_calls` from 2 -> 1 and approves via Owner Control API.
     let approve_resp = client
@@ -710,7 +752,15 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
 
     // Bob fetches completed task via A2A GetTask and gets real SigV4 presigned URL.
     let get_rpc = json!({ "jsonrpc": "2.0", "id": "get-1", "method": "GetTask", "params": { "id": task_id } });
-    let (st_get, get_res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &get_rpc, REQUEST_PROOF_TYP).await?;
+    let (st_get, get_res) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &get_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st_get, StatusCode::OK);
     assert_eq!(get_res["result"]["status"]["state"], STATE_COMPLETED);
     let url = get_res["result"]["artifacts"][0]["parts"][0]["data"]["presigned_url"]
@@ -752,7 +802,15 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
             }
         }
     });
-    let (st2, _) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &second_rpc, REQUEST_PROOF_TYP).await?;
+    let (st2, _) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &second_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st2, StatusCode::FORBIDDEN);
     assert_eq!(get_res["result"]["metadata"]["grant_id"], grant_id);
     client
@@ -976,7 +1034,15 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
             }
         }
     });
-    let (stw, resw) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &weekly_rpc, REQUEST_PROOF_TYP).await?;
+    let (stw, resw) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &weekly_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(stw, StatusCode::OK);
     assert_eq!(resw["result"]["task"]["status"]["state"], STATE_COMPLETED);
 
@@ -1002,10 +1068,26 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
             }
         }
     });
-    let (_, rg_res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &req_grant_rpc, REQUEST_PROOF_TYP).await?;
+    let (_, rg_res) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &req_grant_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     let cancel_tid = rg_res["result"]["task"]["id"].as_str().unwrap().to_owned();
     let cancel_rpc = json!({ "jsonrpc": "2.0", "id": "c-1", "method": "CancelTask", "params": { "id": cancel_tid } });
-    let (stc, c_res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &cancel_rpc, REQUEST_PROOF_TYP).await?;
+    let (stc, c_res) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &cancel_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(stc, StatusCode::OK);
     assert_eq!(c_res["result"]["status"]["state"], STATE_CANCELED);
     // Exercise expiration and owner denial through independent fresh requests.
@@ -1243,7 +1325,13 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
         },
     )
     .await?;
-    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
+    browser_connect(
+        &svc,
+        &bob_agent,
+        "https://app.bob.example",
+        "alice@acme.com",
+    )
+    .await?;
 
     // Grant allows 5 calls, max 2500 cents per charge, AND cumulative budget_max = 3000 cents across charges!
     let grant = svc
@@ -1290,7 +1378,15 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
             }
         }
     });
-    let (st1, res1) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc1, REQUEST_PROOF_TYP).await?;
+    let (st1, res1) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &rpc1,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st1, StatusCode::OK);
     let art1 = &res1["result"]["task"]["artifacts"][0]["parts"][0]["data"];
     assert_eq!(art1["refund_id"], "re_mock_1");
@@ -1301,9 +1397,20 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
 
     // 2. Lost-response retry with a FRESH jti signature and SAME request_id = "refund-req-1":
     //    Must return the EXACT original task with ZERO second POST to Stripe!
-    let (st1_retry, res1_retry) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc1, REQUEST_PROOF_TYP).await?;
+    let (st1_retry, res1_retry) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &rpc1,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st1_retry, StatusCode::OK);
-    assert_eq!(res1_retry["result"]["task"]["id"], res1["result"]["task"]["id"]);
+    assert_eq!(
+        res1_retry["result"]["task"]["id"],
+        res1["result"]["task"]["id"]
+    );
     assert_eq!(stripe_state.refund_posts.load(Ordering::SeqCst), 1);
 
     // 3. Mutated retry under SAME request_id must fail closed with 409 Conflict (-32009)!
@@ -1328,7 +1435,15 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
             }
         }
     });
-    let (st_mut, res_mut) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc1_mutated, REQUEST_PROOF_TYP).await?;
+    let (st_mut, res_mut) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &rpc1_mutated,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st_mut, StatusCode::CONFLICT);
     assert_eq!(res_mut["error"]["code"], -32010);
 
@@ -1354,7 +1469,15 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
             }
         }
     });
-    let (st2, _) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc2, REQUEST_PROOF_TYP).await?;
+    let (st2, _) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &rpc2,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st2, StatusCode::OK);
     assert_eq!(stripe_state.refund_posts.load(Ordering::SeqCst), 2);
 
@@ -1380,7 +1503,15 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
             }
         }
     });
-    let (st3, _) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc3, REQUEST_PROOF_TYP).await?;
+    let (st3, _) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &rpc3,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st3, StatusCode::FORBIDDEN);
     assert_eq!(stripe_state.refund_posts.load(Ordering::SeqCst), 2);
     Ok(())
@@ -1407,7 +1538,13 @@ async fn target_enforced_expired_artifact_redaction() -> Result<()> {
         },
     )
     .await?;
-    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
+    browser_connect(
+        &svc,
+        &bob_agent,
+        "https://app.bob.example",
+        "alice@acme.com",
+    )
+    .await?;
 
     // Grant expires in 2 seconds -> minted S3 URL expires in 2 seconds!
     let grant = svc
@@ -1450,7 +1587,15 @@ async fn target_enforced_expired_artifact_redaction() -> Result<()> {
             }
         }
     });
-    let (st, res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc, REQUEST_PROOF_TYP).await?;
+    let (st, res) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     let task_id = res["result"]["task"]["id"].as_str().unwrap().to_owned();
     assert!(res["result"]["task"]["artifacts"][0]["parts"][0]["data"]["presigned_url"].is_string());
@@ -1459,13 +1604,30 @@ async fn target_enforced_expired_artifact_redaction() -> Result<()> {
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     // GetTask AND identical request_id retry must BOTH omit `presigned_url` and show `expired: true`!
-    let get_rpc = json!({ "jsonrpc": "2.0", "id": "g1", "method": "GetTask", "params": { "id": task_id } });
-    let (_, get_res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &get_rpc, REQUEST_PROOF_TYP).await?;
+    let get_rpc =
+        json!({ "jsonrpc": "2.0", "id": "g1", "method": "GetTask", "params": { "id": task_id } });
+    let (_, get_res) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &get_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     let art_get = &get_res["result"]["artifacts"][0]["parts"][0]["data"];
     assert_eq!(art_get["expired"], true);
     assert!(art_get.get("presigned_url").is_none());
 
-    let (_, retry_res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &rpc, REQUEST_PROOF_TYP).await?;
+    let (_, retry_res) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     let art_retry = &retry_res["result"]["task"]["artifacts"][0]["parts"][0]["data"];
     assert_eq!(art_retry["expired"], true);
     assert!(art_retry.get("presigned_url").is_none());
@@ -1626,12 +1788,8 @@ decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
     assert!(key.did.contains("new-home.example"));
     assert_eq!(key.scid()?, old_scid);
     // Independent continuity verification (even with old-host.example dead!):
-    let verified_hist = identity::validate_rename_continuity(
-        &old_wallet.did,
-        &old_scid,
-        &key.did,
-        &key.history,
-    )?;
+    let verified_hist =
+        identity::validate_rename_continuity(&old_wallet.did, &old_scid, &key.did, &key.history)?;
     assert_eq!(verified_hist.scid, old_scid);
     let (hdr, claims) = identity::inspect::<Value>(&old_receipt)?;
     assert_eq!(claims["wallet_scid"], verified_hist.scid);
@@ -1669,7 +1827,12 @@ decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
     let client = reqwest::Client::new();
 
     // Signed Agent Card now reflects `new_did` and verifies against `verified_hist`.
-    let card: Value = client.get(format!("{base}/.well-known/agent-card.json")).send().await?.json().await?;
+    let card: Value = client
+        .get(format!("{base}/.well-known/agent-card.json"))
+        .send()
+        .await?
+        .json()
+        .await?;
     identity::verify_agent_card(&card, &verified_hist)?;
     assert_eq!(
         card["capabilities"]["extensions"][0]["params"]["wallet_did"],
@@ -1698,7 +1861,15 @@ decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
             }
         }
     });
-    let (st_old, _) = send_a2a_rpc(&client, &base, &bob_agent, &old_wallet.did, &old_aud_rpc, REQUEST_PROOF_TYP).await?;
+    let (st_old, _) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &old_wallet.did,
+        &old_aud_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st_old, StatusCode::UNAUTHORIZED);
 
     // Active grant succeeds under NEW DID (same wallet_scid!).
@@ -1723,7 +1894,15 @@ decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
             }
         }
     });
-    let (st_ok, res_ok) = send_a2a_rpc(&client, &base, &bob_agent, &new_did, &new_active_rpc, REQUEST_PROOF_TYP).await?;
+    let (st_ok, res_ok) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &new_did,
+        &new_active_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st_ok, StatusCode::OK);
     assert_eq!(res_ok["result"]["task"]["status"]["state"], STATE_COMPLETED);
 
@@ -1749,7 +1928,15 @@ decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
             }
         }
     });
-    let (st_rev, _) = send_a2a_rpc(&client, &base, &bob_agent, &new_did, &new_revoked_rpc, REQUEST_PROOF_TYP).await?;
+    let (st_rev, _) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &new_did,
+        &new_revoked_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st_rev, StatusCode::FORBIDDEN);
     Ok(())
 }
@@ -1795,8 +1982,20 @@ async fn multi_owner_alice_and_carol_concurrency_isolation() -> Result<()> {
         )
         .await?;
 
-    browser_connect(&alice_svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
-    browser_connect(&carol_svc, &bob_agent, "https://app.bob.example", "carol@beta.com").await?;
+    browser_connect(
+        &alice_svc,
+        &bob_agent,
+        "https://app.bob.example",
+        "alice@acme.com",
+    )
+    .await?;
+    browser_connect(
+        &carol_svc,
+        &bob_agent,
+        "https://app.bob.example",
+        "carol@beta.com",
+    )
+    .await?;
 
     let alice_grant = alice_svc
         .create_grant(&NewGrant {
@@ -1878,21 +2077,44 @@ async fn multi_owner_alice_and_carol_concurrency_isolation() -> Result<()> {
     let alice_base = format!("http://{alice_addr}");
     let carol_base = format!("http://{carol_addr}");
     let (res_alice, res_carol, res_cross) = tokio::try_join!(
-        send_a2a_rpc(&client, &alice_base, &bob_agent, &alice_wallet.did, &alice_rpc, AGS_REQUEST_PROOF_TYP),
-        send_a2a_rpc(&client, &carol_base, &bob_agent, &carol_wallet.did, &carol_rpc, AGS_REQUEST_PROOF_TYP),
-        send_a2a_rpc(&client, &carol_base, &bob_agent, &alice_wallet.did, &alice_rpc, AGS_REQUEST_PROOF_TYP),
+        send_a2a_rpc(
+            &client,
+            &alice_base,
+            &bob_agent,
+            &alice_wallet.did,
+            &alice_rpc,
+            AGS_REQUEST_PROOF_TYP
+        ),
+        send_a2a_rpc(
+            &client,
+            &carol_base,
+            &bob_agent,
+            &carol_wallet.did,
+            &carol_rpc,
+            AGS_REQUEST_PROOF_TYP
+        ),
+        send_a2a_rpc(
+            &client,
+            &carol_base,
+            &bob_agent,
+            &alice_wallet.did,
+            &alice_rpc,
+            AGS_REQUEST_PROOF_TYP
+        ),
     )?;
 
     assert_eq!(res_alice.0, StatusCode::OK);
     assert_eq!(res_carol.0, StatusCode::OK);
     assert_eq!(res_cross.0, StatusCode::UNAUTHORIZED);
 
-    let alice_url = res_alice.1["result"]["task"]["artifacts"][0]["parts"][0]["data"]["presigned_url"]
-        .as_str()
-        .unwrap();
-    let carol_url = res_carol.1["result"]["task"]["artifacts"][0]["parts"][0]["data"]["presigned_url"]
-        .as_str()
-        .unwrap();
+    let alice_url =
+        res_alice.1["result"]["task"]["artifacts"][0]["parts"][0]["data"]["presigned_url"]
+            .as_str()
+            .unwrap();
+    let carol_url =
+        res_carol.1["result"]["task"]["artifacts"][0]["parts"][0]["data"]["presigned_url"]
+            .as_str()
+            .unwrap();
     assert!(alice_url.contains("alice-vault/q4.txt"));
     assert!(carol_url.contains("carol-vault/q4.txt"));
     assert!(!alice_url.contains("carol-vault"));
@@ -1903,12 +2125,8 @@ async fn multi_owner_alice_and_carol_concurrency_isolation() -> Result<()> {
 #[tokio::test]
 async fn a2a_cli_v1_interoperability() -> Result<()> {
     // Exercise the official external `a2a` CLI (`v0.3.1` / A2A 1.0 JSON-RPC) if installed.
-    let a2a_bin = if Path::new("/Users/dubh3124/.local/bin/a2a").exists() {
-        "/Users/dubh3124/.local/bin/a2a"
-    } else {
-        "a2a"
-    };
-    if Command::new(a2a_bin).arg("--version").output().is_err() {
+    let a2a_bin = std::env::var("SIGNET_A2A_BIN").unwrap_or_else(|_| "a2a".to_owned());
+    if Command::new(&a2a_bin).arg("--version").output().is_err() {
         return Ok(());
     }
 
@@ -1921,21 +2139,35 @@ async fn a2a_cli_v1_interoperability() -> Result<()> {
     write_mirror(&mirror, &bob_agent.did, &bob_agent.history)?;
 
     let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
-    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
+    browser_connect(
+        &svc,
+        &bob_agent,
+        "https://app.bob.example",
+        "alice@acme.com",
+    )
+    .await?;
     let a2a_addr = spawn_public_a2a(svc.clone()).await?;
-    svc.update_settings(Some(&format!("http://{a2a_addr}")), Some(CardVisibility::Full))
-        .await?;
+    svc.update_settings(
+        Some(&format!("http://{a2a_addr}")),
+        Some(CardVisibility::Full),
+    )
+    .await?;
     let base = format!("http://{a2a_addr}");
 
     // 1. `a2a card get` (run blocking subprocess off Tokio's async thread)
     let base_for_card = base.clone();
+    let a2a_bin_card = a2a_bin.clone();
     let card_out = tokio::task::spawn_blocking(move || {
-        Command::new(a2a_bin)
+        Command::new(&a2a_bin_card)
             .args(["card", "get", &base_for_card, "-o", "json"])
             .output()
     })
     .await??;
-    assert!(card_out.status.success(), "a2a card get failed: {}", String::from_utf8_lossy(&card_out.stderr));
+    assert!(
+        card_out.status.success(),
+        "a2a card get failed: {}",
+        String::from_utf8_lossy(&card_out.stderr)
+    );
     let card: Value = serde_json::from_slice(&card_out.stdout)?;
     assert_eq!(card["supportedInterfaces"][0]["protocolVersion"], "1.0");
 
@@ -1972,9 +2204,10 @@ async fn a2a_cli_v1_interoperability() -> Result<()> {
                 let wallet_did = wallet_did.clone();
                 let bob_clone = bob_clone.clone();
                 async move {
-                    let proof = sign_request_proof(&bob_clone, &wallet_did, &body, REQUEST_PROOF_TYP)
-                        .await
-                        .unwrap();
+                    let proof =
+                        sign_request_proof(&bob_clone, &wallet_did, &body, REQUEST_PROOF_TYP)
+                            .await
+                            .unwrap();
                     let resp = reqwest::Client::new()
                         .post(target_url)
                         .header("Content-Type", "application/a2a+json")
@@ -2005,9 +2238,18 @@ async fn a2a_cli_v1_interoperability() -> Result<()> {
     .to_string();
 
     // 2. `a2a send --data-part ...`
+    let a2a_bin_send = a2a_bin.clone();
     let send_out = tokio::task::spawn_blocking(move || {
-        Command::new(a2a_bin)
-            .args(["-a", &proxy_base, "-o", "json", "send", "--data-part", &data_arg])
+        Command::new(&a2a_bin_send)
+            .args([
+                "-a",
+                &proxy_base,
+                "-o",
+                "json",
+                "send",
+                "--data-part",
+                &data_arg,
+            ])
             .output()
     })
     .await??;
@@ -2023,8 +2265,9 @@ async fn a2a_cli_v1_interoperability() -> Result<()> {
     // 3. `a2a task get <id>`
     let proxy_base2 = format!("http://{proxy_addr}");
     let tid2 = cli_task_id.clone();
+    let a2a_bin_get = a2a_bin.clone();
     let get_out = tokio::task::spawn_blocking(move || {
-        Command::new(a2a_bin)
+        Command::new(&a2a_bin_get)
             .args(["-a", &proxy_base2, "-o", "json", "task", "get", &tid2])
             .output()
     })
@@ -2037,8 +2280,9 @@ async fn a2a_cli_v1_interoperability() -> Result<()> {
     // 4. `a2a task cancel <id>`
     let proxy_base3 = format!("http://{proxy_addr}");
     let tid3 = cli_task_id.clone();
+    let get_cancel = a2a_bin;
     let cancel_out = tokio::task::spawn_blocking(move || {
-        Command::new(a2a_bin)
+        Command::new(&get_cancel)
             .args(["-a", &proxy_base3, "-o", "json", "task", "cancel", &tid3])
             .output()
     })
@@ -2072,8 +2316,20 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
         },
     )
     .await?;
-    browser_connect(&svc, &bob_agent, "https://app.bob.example", "alice@acme.com").await?;
-    browser_connect(&svc, &other_agent, "https://app.other.example", "alice@acme.com").await?;
+    browser_connect(
+        &svc,
+        &bob_agent,
+        "https://app.bob.example",
+        "alice@acme.com",
+    )
+    .await?;
+    browser_connect(
+        &svc,
+        &other_agent,
+        "https://app.other.example",
+        "alice@acme.com",
+    )
+    .await?;
 
     let a2a_addr = spawn_public_a2a(svc.clone()).await?;
     let base = format!("http://{a2a_addr}");
@@ -2101,10 +2357,21 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
             }
         }
     });
-    let (st, res) = send_a2a_rpc(&client, &base, &bob_agent, &wallet_id.did, &jit_rpc, REQUEST_PROOF_TYP).await?;
+    let (st, res) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &wallet_id.did,
+        &jit_rpc,
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     let task_id = res["result"]["task"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(res["result"]["task"]["status"]["state"], STATE_AUTH_REQUIRED);
+    assert_eq!(
+        res["result"]["task"]["status"]["state"],
+        STATE_AUTH_REQUIRED
+    );
 
     // 2. Another connected agent cannot subscribe to Bob's task (403 Forbidden).
     let sub_rpc = json!({
@@ -2114,7 +2381,8 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
         "params": { "id": task_id }
     });
     let sub_raw = serde_json::to_vec(&sub_rpc)?;
-    let other_proof = sign_request_proof(&other_agent, &wallet_id.did, &sub_raw, REQUEST_PROOF_TYP).await?;
+    let other_proof =
+        sign_request_proof(&other_agent, &wallet_id.did, &sub_raw, REQUEST_PROOF_TYP).await?;
     let other_resp = client
         .post(format!("{base}/a2a"))
         .header("Content-Type", "application/a2a+json")
@@ -2125,7 +2393,8 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
     assert_eq!(other_resp.status(), StatusCode::FORBIDDEN);
 
     // 3. Bob opens SubscribeToTask SSE stream.
-    let bob_proof = sign_request_proof(&bob_agent, &wallet_id.did, &sub_raw, REQUEST_PROOF_TYP).await?;
+    let bob_proof =
+        sign_request_proof(&bob_agent, &wallet_id.did, &sub_raw, REQUEST_PROOF_TYP).await?;
     let mut sse_resp = client
         .post(format!("{base}/a2a"))
         .header("Content-Type", "application/a2a+json")
@@ -2139,13 +2408,24 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(ct.starts_with("text/event-stream"), "unexpected content-type: {ct}");
+    assert!(
+        ct.starts_with("text/event-stream"),
+        "unexpected content-type: {ct}"
+    );
 
     // Read initial Task object (`StreamResponse.task` per A2A 1.0 §3.1.6, state = TASK_STATE_AUTH_REQUIRED).
-    let first_chunk = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk()).await??.unwrap();
+    let first_chunk = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
+        .await??
+        .unwrap();
     let first_text = String::from_utf8(first_chunk.to_vec())?;
-    assert!(first_text.contains("\"task\""), "expected initial StreamResponse.task, got: {first_text}");
-    assert!(first_text.contains("TASK_STATE_AUTH_REQUIRED"), "got: {first_text}");
+    assert!(
+        first_text.contains("\"task\""),
+        "expected initial StreamResponse.task, got: {first_text}"
+    );
+    assert!(
+        first_text.contains("TASK_STATE_AUTH_REQUIRED"),
+        "got: {first_text}"
+    );
 
     // 4. Alice approves in the background; SSE stream must emit artifactUpdate + COMPLETED statusUpdate and close.
     let svc_clone = svc.clone();
@@ -2179,12 +2459,22 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
     .await?;
     read_res?;
 
-    assert!(collected.contains("artifactUpdate"), "missing artifactUpdate: {collected}");
-    assert!(collected.contains("presigned_url"), "missing presigned_url: {collected}");
-    assert!(collected.contains("TASK_STATE_COMPLETED"), "missing COMPLETED: {collected}");
+    assert!(
+        collected.contains("artifactUpdate"),
+        "missing artifactUpdate: {collected}"
+    );
+    assert!(
+        collected.contains("presigned_url"),
+        "missing presigned_url: {collected}"
+    );
+    assert!(
+        collected.contains("TASK_STATE_COMPLETED"),
+        "missing COMPLETED: {collected}"
+    );
 
     // 5. A2A 1.0 §3.1.6 & §9.4.6: Subscribing to a terminal task MUST return UnsupportedOperationError (-32004).
-    let bob_proof2 = sign_request_proof(&bob_agent, &wallet_id.did, &sub_raw, REQUEST_PROOF_TYP).await?;
+    let bob_proof2 =
+        sign_request_proof(&bob_agent, &wallet_id.did, &sub_raw, REQUEST_PROOF_TYP).await?;
     let done_resp = client
         .post(format!("{base}/a2a"))
         .header("Content-Type", "application/a2a+json")
@@ -2247,7 +2537,8 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
         }
     });
     let stream_raw = serde_json::to_vec(&stream_rpc)?;
-    let stream_proof = sign_request_proof(&bob_agent, &wallet_id.did, &stream_raw, REQUEST_PROOF_TYP).await?;
+    let stream_proof =
+        sign_request_proof(&bob_agent, &wallet_id.did, &stream_raw, REQUEST_PROOF_TYP).await?;
     let mut stream_resp = client
         .post(format!("{base}/a2a"))
         .header("Content-Type", "application/a2a+json")
@@ -2258,7 +2549,9 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
         .await?;
     assert_eq!(stream_resp.status(), StatusCode::OK);
     let mut stream_text = String::new();
-    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(3), stream_resp.chunk()).await?? {
+    while let Some(chunk) =
+        tokio::time::timeout(Duration::from_secs(3), stream_resp.chunk()).await??
+    {
         stream_text.push_str(&String::from_utf8_lossy(&chunk));
     }
     assert!(stream_text.contains("\"task\"") && stream_text.contains("TASK_STATE_COMPLETED"));
@@ -2310,7 +2603,10 @@ async fn bearer_auth_peer_onboarding_separation_and_message_id_fallback() -> Res
         exp: t + 60,
     };
     let onboarding_jws = bob_agent
-        .sign(AGS_REQUEST_PROOF_TYP, &serde_json::to_value(&onboarding_claims)?)
+        .sign(
+            AGS_REQUEST_PROOF_TYP,
+            &serde_json::to_value(&onboarding_claims)?,
+        )
         .await?;
     let connect_req = SignedConnectRequest {
         proof_jws: onboarding_jws,
@@ -2401,7 +2697,8 @@ async fn bearer_auth_peer_onboarding_separation_and_message_id_fallback() -> Res
     assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
 
     // 3b. Valid `purpose: "request-integrity"` with `Authorization: Bearer` succeeds.
-    let good_jws = sign_request_proof(&bob_agent, &wallet_id.did, &raw, AGS_REQUEST_PROOF_TYP).await?;
+    let good_jws =
+        sign_request_proof(&bob_agent, &wallet_id.did, &raw, AGS_REQUEST_PROOF_TYP).await?;
     let ok_resp = client
         .post(format!("{base}/a2a"))
         .header("Content-Type", "application/a2a+json")
@@ -2411,11 +2708,15 @@ async fn bearer_auth_peer_onboarding_separation_and_message_id_fallback() -> Res
         .await?;
     assert_eq!(ok_resp.status(), StatusCode::OK);
     let ok_json: Value = ok_resp.json().await?;
-    assert_eq!(ok_json["result"]["task"]["status"]["state"], STATE_COMPLETED);
+    assert_eq!(
+        ok_json["result"]["task"]["status"]["state"],
+        STATE_COMPLETED
+    );
     let task_id = ok_json["result"]["task"]["id"].as_str().unwrap().to_owned();
 
     // 3c. Retry with identical `messageId` and payload returns same task with 0 extra grant uses.
-    let retry_jws = sign_request_proof(&bob_agent, &wallet_id.did, &raw, AGS_REQUEST_PROOF_TYP).await?;
+    let retry_jws =
+        sign_request_proof(&bob_agent, &wallet_id.did, &raw, AGS_REQUEST_PROOF_TYP).await?;
     let retry_resp = client
         .post(format!("{base}/a2a"))
         .header("Content-Type", "application/a2a+json")
@@ -2427,7 +2728,10 @@ async fn bearer_auth_peer_onboarding_separation_and_message_id_fallback() -> Res
     let retry_json: Value = retry_resp.json().await?;
     assert_eq!(retry_json["result"]["task"]["id"], task_id);
     let grants = svc.list_grants().await?;
-    assert_eq!(grants.iter().find(|g| g.id == grant.id).unwrap().used_calls, 1);
+    assert_eq!(
+        grants.iter().find(|g| g.id == grant.id).unwrap().used_calls,
+        1
+    );
 
     // 3d. Mutating payload under the same `messageId` returns 409 Conflict (-32010).
     let mutated_rpc = json!({
@@ -2451,7 +2755,8 @@ async fn bearer_auth_peer_onboarding_separation_and_message_id_fallback() -> Res
         }
     });
     let mut_raw = serde_json::to_vec(&mutated_rpc)?;
-    let mut_jws = sign_request_proof(&bob_agent, &wallet_id.did, &mut_raw, AGS_REQUEST_PROOF_TYP).await?;
+    let mut_jws =
+        sign_request_proof(&bob_agent, &wallet_id.did, &mut_raw, AGS_REQUEST_PROOF_TYP).await?;
     let mut_resp = client
         .post(format!("{base}/a2a"))
         .header("Content-Type", "application/a2a+json")

@@ -78,12 +78,12 @@ The agent signs each transmission. An identical business request ID recovers the
 
 ## Acceptance evidence
 
-On December 5, 2026, Bob's staging KennelAMS DID agent sent two governed A2A calls in context `fdcb3d75-a299-4495-9103-d114e762cc26`. Alice's disposable wallet held the GitHub credential and separate single-use grants. For the write, the installed input schema also pinned the exact test comment text.
+On December 5, 2026, a gateway-backed DID agent sent two governed A2A calls against Alice's disposable wallet holding a GitHub credential and separate single-use grants. For the write, the installed input schema also pinned the exact test comment text.
 
-| Operation | KennelAMS task | Signet task | Independent GitHub check |
+| Operation | Peer task | Signet task | Independent GitHub check |
 |---|---|---|---|
-| Issue read | `6936c52b-f343-5335-af04-8827166f072e` | `tsk_8s72B0N25kxZkQMURIIP6A` | The issue state matched the wallet projection, `open`. |
-| Issue comment | `cfc59976-612d-5709-8699-7e7702bd1d9a` | `tsk_PvyvTvCOi61KqV7WYYZTqw` | Comment `7438245970` matched the authorized body, author and issue. Cleanup deleted that comment and a subsequent GET returned 404. |
+| Issue read | Verified | `tsk_8s72B0N25kxZkQMURIIP6A` | The issue state matched the wallet projection, `open`. |
+| Issue comment | Verified | `tsk_PvyvTvCOi61KqV7WYYZTqw` | Comment matched the authorized body, author and issue. Cleanup deleted that comment and a subsequent GET returned 404. |
 
 The GitHub run used a GitHub CLI bearer credential supplied to the wallet. OAuth discovery, callback validation and refresh rotation were exercised with a loopback test issuer. The test restored staging signing and recipient permissions, revoked the disposable management credential, and removed the disposable tunnel.
 

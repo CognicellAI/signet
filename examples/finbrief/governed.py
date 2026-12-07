@@ -1,4 +1,4 @@
-"""FinBrief's client for a Kennel agent with a task-bound outbound peer."""
+"""FinBrief's client for a remote A2A peer agent with a task-bound outbound peer."""
 import json
 import time
 
@@ -10,7 +10,7 @@ DENIALS = {"grant_revoked", "grant_expired", "grant_quota_exhausted", "access_de
 
 
 def agent_rpc(config, method, params, *, declare=False, timeout=20):
-    agent = config["kennel"]
+    agent = config["peer_agent"]
     headers = {"A2A-Extensions": EXTENSION} if declare else {}
     return call(agent["url"], method, params, lambda _: "Bearer " + bearer(agent), headers, timeout=timeout)
 

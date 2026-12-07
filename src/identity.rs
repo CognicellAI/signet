@@ -783,7 +783,10 @@ pub fn parse_content_digest_value(
     if !algo.trim().eq_ignore_ascii_case("sha-256") {
         return sig_err("malformed_content_digest", "only sha-256 is accepted");
     }
-    let encoded = rest.trim().strip_prefix(':').and_then(|r| r.strip_suffix(':'));
+    let encoded = rest
+        .trim()
+        .strip_prefix(':')
+        .and_then(|r| r.strip_suffix(':'));
     let Some(encoded) = encoded else {
         return sig_err(
             "malformed_content_digest",
@@ -794,11 +797,9 @@ pub fn parse_content_digest_value(
         reason: "malformed_content_digest",
         message: "digest is not valid base64".into(),
     })?;
-    bytes.try_into().map_err(|_| {
-        HttpSignatureError {
-            reason: "malformed_content_digest",
-            message: "sha-256 digest must be 32 bytes".into(),
-        }
+    bytes.try_into().map_err(|_| HttpSignatureError {
+        reason: "malformed_content_digest",
+        message: "sha-256 digest must be 32 bytes".into(),
     })
 }
 
@@ -1027,7 +1028,11 @@ impl LocalIdentity {
     /// Sign the strict RFC 9421 + RFC 9530 `/a2a` profile over the exact POST body bytes.
     /// The wallet DID is bound through the signed `a2a-target-did` component, and the
     /// body through the signed `Content-Digest` byte sequence.
-    pub async fn sign_http_message(&self, wallet: &str, raw_body: &[u8]) -> Result<HttpMessageProof> {
+    pub async fn sign_http_message(
+        &self,
+        wallet: &str,
+        raw_body: &[u8],
+    ) -> Result<HttpMessageProof> {
         use didwebvh_rs::prelude::Signer;
         let alg = match self.alg()? {
             "EdDSA" => "ed25519",
@@ -1227,7 +1232,10 @@ mod rfc9421_tests {
         )
     }
 
-    fn parse_pair(input: &str, signature: &str) -> std::result::Result<ParsedMessageSignature, HttpSignatureError> {
+    fn parse_pair(
+        input: &str,
+        signature: &str,
+    ) -> std::result::Result<ParsedMessageSignature, HttpSignatureError> {
         parse_http_message_signature(input, signature)
     }
 
@@ -1266,9 +1274,16 @@ mod rfc9421_tests {
                 .await
                 .unwrap();
             let body = b"roundtrip body";
-            let proof = id.sign_http_message("did:webvh:Qm:wallet.example", body).await.unwrap();
-            let parsed = parse_http_message_signature(&proof.signature_input, &proof.signature).unwrap();
-            assert_eq!(parsed.alg, if p256 { "ecdsa-p256-sha256" } else { "ed25519" });
+            let proof = id
+                .sign_http_message("did:webvh:Qm:wallet.example", body)
+                .await
+                .unwrap();
+            let parsed =
+                parse_http_message_signature(&proof.signature_input, &proof.signature).unwrap();
+            assert_eq!(
+                parsed.alg,
+                if p256 { "ecdsa-p256-sha256" } else { "ed25519" }
+            );
             assert_eq!(parsed.kid, format!("{}#authentication", id.did));
             assert_eq!(parsed.tag, REQUEST_INTEGRITY_PURPOSE);
             let digest = parse_content_digest_value(&proof.content_digest).unwrap();
@@ -1316,14 +1331,18 @@ mod rfc9421_tests {
         }
         let two_signatures = format!("{good_sig}, {good_sig}");
         assert_eq!(
-            parse_pair(&format!("sig1={good}"), &two_signatures).unwrap_err().reason,
+            parse_pair(&format!("sig1={good}"), &two_signatures)
+                .unwrap_err()
+                .reason,
             "malformed_signature"
         );
 
         // The profile requires a Structured Fields string for the algorithm.
         let token_alg = good.replace(r#"alg="ed25519""#, "alg=ed25519");
         assert_eq!(
-            parse_pair(&format!("sig1={token_alg}"), &good_sig).unwrap_err().reason,
+            parse_pair(&format!("sig1={token_alg}"), &good_sig)
+                .unwrap_err()
+                .reason,
             "malformed_signature_input"
         );
 
@@ -1373,7 +1392,10 @@ mod rfc9421_tests {
         // Wrong tag.
         assert_eq!(
             parse_pair(
-                &format!("sig1={}", good.replace("tag=\"request-integrity\"", "tag=\"webbot-auth\"")),
+                &format!(
+                    "sig1={}",
+                    good.replace("tag=\"request-integrity\"", "tag=\"webbot-auth\"")
+                ),
                 &good_sig
             )
             .unwrap_err()
@@ -1384,7 +1406,21 @@ mod rfc9421_tests {
         // Short nonce.
         assert_eq!(
             parse_pair(
-                &format!("sig1={}", good.replace(&format!("nonce=\"{}\"", good.split("nonce=\"").nth(1).unwrap().split('"').next().unwrap()), "nonce=\"short\"")),
+                &format!(
+                    "sig1={}",
+                    good.replace(
+                        &format!(
+                            "nonce=\"{}\"",
+                            good.split("nonce=\"")
+                                .nth(1)
+                                .unwrap()
+                                .split('"')
+                                .next()
+                                .unwrap()
+                        ),
+                        "nonce=\"short\""
+                    )
+                ),
                 &good_sig
             )
             .unwrap_err()
@@ -1395,7 +1431,10 @@ mod rfc9421_tests {
         // Unsupported algorithm.
         assert_eq!(
             parse_pair(
-                &format!("sig1={}", good.replace("alg=\"ed25519\"", "alg=\"rsa-v1_5-sha256\"")),
+                &format!(
+                    "sig1={}",
+                    good.replace("alg=\"ed25519\"", "alg=\"rsa-v1_5-sha256\"")
+                ),
                 &good_sig
             )
             .unwrap_err()
@@ -1429,15 +1468,21 @@ mod rfc9421_tests {
     #[test]
     fn rejects_malformed_content_digest() {
         assert_eq!(
-            parse_content_digest_value("sha-512=:AAAA:").unwrap_err().reason,
+            parse_content_digest_value("sha-512=:AAAA:")
+                .unwrap_err()
+                .reason,
             "malformed_content_digest"
         );
         assert_eq!(
-            parse_content_digest_value("sha-256=:not-base64!:").unwrap_err().reason,
+            parse_content_digest_value("sha-256=:not-base64!:")
+                .unwrap_err()
+                .reason,
             "malformed_content_digest"
         );
         assert_eq!(
-            parse_content_digest_value("sha-256=:AAAA:").unwrap_err().reason,
+            parse_content_digest_value("sha-256=:AAAA:")
+                .unwrap_err()
+                .reason,
             "malformed_content_digest"
         );
         assert_eq!(

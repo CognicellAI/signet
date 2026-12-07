@@ -1,0 +1,26 @@
+name: Feature or Connector Request
+description: Propose a new capability, adapter, or connector pack enhancement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to enable, and which trust boundary / actor benefits?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed approach
+      description: >
+        Describe the proposed behavior and how it preserves Signet's invariants
+        (zero LLM in trust path, pluggable seams, lightweight binary, did:webvh portability).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any alternative designs or workarounds you considered.

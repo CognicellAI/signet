@@ -2,11 +2,11 @@
 
 > **Historical note (`v3-a2a`):** This 1 December 2026 review evaluated the archived v1 proposal and led to v2’s hybrid execution proxy and subsequently to **Signet v3** ([v3 A2A Wallet Agent Proposal](v3-a2a-wallet-agent-proposal.md) · [ADR-0007](decisions/0007-a2a-wallet-agent-architecture.md)), which replaced opaque Mode A/B labels with the universal `CapabilityAdapter` seam (`WalletExecuted` / `TargetEnforced`) and moved the primary wire protocol to strict A2A 1.0 JSON-RPC.
 
-**Architecture and product review · 1 December 2026 · Evaluation of the archived v1 proposal and contract, incorporating `did:webvh`, OpenVTC VTA tradeoffs, and hardware/BYOW constraints.** [Archived v1 proposal](../archive/v1/README.md) · [Archived v1 contract](../archive/v1/delegated-use.md) · [Current Signet README](../README.md)
+**Architecture and product review · 1 December 2026 · Evaluation of the initial v1 proposal and contract, incorporating `did:webvh`, OpenVTC VTA tradeoffs, and hardware/BYOW constraints.** [Current Signet README](../README.md)
 
 ## Executive summary
 
-The initial Signet proposal ([`archive/v1`](../archive/v1/README.md)) was a disciplined early architecture draft—unusually honest about trust boundaries, revocation races, and provider enforcement limits. Its core separation of concerns (wallet custody/policy vs. execution vs. agent host identity) and its use of end-to-end signed intent rather than hop-by-hop HTTP auth are cryptographically sound.
+The initial Signet v1 proposal was a disciplined early architecture draft—unusually honest about trust boundaries, revocation races, and provider enforcement limits. Its core separation of concerns (wallet custody/policy vs. execution vs. agent host identity) and its use of end-to-end signed intent rather than hop-by-hop HTTP auth are cryptographically sound.
 
 However, evaluated from first principles, **v1 contained a foundational structural contradiction**: it was architected around an **untrusted third-party connector** receiving **single-operation, provider-enforced capabilities**, yet ~95% of real-world APIs (SaaS OAuth, API keys, databases) cannot mint single-operation attenuated capabilities. It also incurred an unnecessary per-call wallet challenge round-trip, lacked a prompt-injection threat model, and coupled the baseline deployment tightly to a server-side multi-container stack that conflicts with a long-term **hardware, embedded, and Bring-Your-Own-Wallet (BYOW)** trajectory.
 
@@ -26,7 +26,7 @@ Stripped of specific technologies, delegated credential use is governed by five 
 
 ## What v1 got right
 
-- **Honesty about broad credentials:** [`archive/v1/delegated-use.md`](../archive/v1/delegated-use.md) explicitly refused to release broad static secrets or broad bearer tokens to independent connectors when the grant is narrower.
+- **Honesty about broad credentials:** The initial v1 contract explicitly refused to release broad static secrets or broad bearer tokens to independent connectors when the grant is narrower.
 - **End-to-end signed intent over hop-by-hop HTTP auth:** Signing an immutable envelope bound to wallet audience, executor principal, operation, arguments, and expiry is cryptographically sound—and makes the envelope naturally transport-agnostic (HTTPS, local IPC/USB/BLE, or untrusted outbound relay).
 - **Dual-party authorization:** Authenticating the originating agent and executing connector independently closes intent-redirection and rogue-connector attacks where external connectors are used.
 - **Distributed-systems rigor:** Separating *permission granted*, *authorization issued*, and *provider outcome*; serializing grant evaluation against revocation; persisting decisions before custody calls; and defining negative conformance tests.

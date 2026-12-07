@@ -10,12 +10,12 @@ from unittest.mock import patch
 
 
 runner = runpy.run_path(
-    str(Path(__file__).resolve().parents[1] / "scripts/accept-kennel.py")
+    str(Path(__file__).resolve().parents[1] / "scripts/accept-a2a-peer.py")
 )
 response_texts = runner["response_texts"]
 
 
-class KennelAcceptanceTests(unittest.TestCase):
+class PeerAcceptanceTests(unittest.TestCase):
     def test_streamed_url_in_one_artifact(self):
         task = {
             "artifacts": [{"parts": [{"text": "https://store."}, {"text": "example/object"}]}],
@@ -41,7 +41,7 @@ class KennelAcceptanceTests(unittest.TestCase):
         self.assertEqual(list(response_texts({"message": message})), ["one two"])
 
 
-class KennelRecipeTests(unittest.TestCase):
+class PeerRecipeTests(unittest.TestCase):
     def run_denial_check(self, reply, port=18080):
         args = Namespace(agent_url="https://agent.example/a2a", gateway_port=port,
                          object_url="http://127.0.0.1:9000/bucket/key", bucket="bucket",

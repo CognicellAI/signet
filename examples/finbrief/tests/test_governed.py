@@ -15,7 +15,7 @@ class GovernedReview(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.config = {"database": self.tmp.name + "/jobs.db", "accounts": {"alice": {}, "carol": {}},
-                       "kennel": {}, "week_seconds": 60}
+                       "peer_agent": {}, "week_seconds": 60}
         with patch("jobs.threading.Thread.start"):
             self.jobs = Jobs(self.config)
         self.jobs.connect("alice", "https://alice.example/a2a", "did:webvh:alice")
@@ -79,7 +79,7 @@ class GovernedReview(unittest.TestCase):
 
     @patch("protocol.call", return_value={"message": {"parts": [{"text": "Receivables"}]}})
     def test_analysis_delivery_id_is_stable_and_fits_the_staging_contract(self, rpc):
-        agent = {"kennel": {"url": "https://agent.example/a2a"}}
+        agent = {"peer_agent": {"url": "https://agent.example/a2a"}}
         for _ in range(2):
             analyze(agent, b"account,variance_usd", "x" * 32, self.jobs.get("alice")["analysis_context"])
         ids = [c.args[2]["message"]["messageId"] for c in rpc.call_args_list]
