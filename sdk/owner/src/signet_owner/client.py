@@ -1,0 +1,228 @@
+"""Async client for the loopback Owner Control API."""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+from . import models as m
+
+
+class OwnerError(Exception):
+    def __init__(self, status: int, reason: str):
+        self.status = status
+        self.reason = reason
+        super().__init__(reason)
+
+
+class InstallConflict(OwnerError):
+    """The connector pack conflicts with the installed registry."""
+
+
+class PolicyDenied(OwnerError):
+    """A task was rejected by the wallet's policy."""
+
+
+def segment(value: str) -> str:
+    if not value or value in {".", ".."} or any(ord(c) < 32 for c in value):
+        raise ValueError("Invalid path identifier")
+    return quote(value, safe="")
+
+
+class OwnerClient:
+    def __init__(
+        self, token: str | None = None, *, wallet_dir: Path | None = None,
+        base_url: str = "http://127.0.0.1:8091", transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        url = urlsplit(base_url)
+        if (
+            url.scheme != "http" or url.hostname not in {"localhost", "127.0.0.1", "::1"}
+            or url.username is not None or url.password is not None or url.path.strip("/")
+            or url.query or url.fragment
+        ):
+            raise ValueError("Owner API must use a loopback HTTP origin")
+        if (token is None) == (wallet_dir is None):
+            raise ValueError("Provide an owner token or wallet directory")
+        self._origin = base_url.rstrip("/")
+        self._token_value = token
+        self._wallet_dir = wallet_dir
+        self._http = httpx.AsyncClient(
+            base_url=self._origin, follow_redirects=False, trust_env=False, transport=transport,
+        )
+
+    async def __aenter__(self) -> "OwnerClient":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    def _headers(self) -> dict[str, str]:
+        token = self._token_value
+        if self._wallet_dir is not None:
+            try:
+                token = (self._wallet_dir / "owner.token").read_text().strip()
+            except OSError:
+                raise OwnerError(503, "Owner token is unavailable") from None
+        if not token or not token.isascii() or any(c.isspace() for c in token):
+            raise OwnerError(503, "Owner token is invalid")
+        return {"Authorization": f"Bearer {token}"}
+
+    @staticmethod
+    async def _check(response: httpx.Response) -> None:
+        if response.is_success:
+            return
+        await response.aread()
+        try:
+            reason = response.json().get("error")
+        except (ValueError, AttributeError):
+            reason = None
+        if not isinstance(reason, str):
+            reason = f"Owner API returned HTTP {response.status_code}"
+        error = InstallConflict if response.status_code == 409 and response.url.path == "/api/v1/packs" else OwnerError
+        raise error(response.status_code, reason)
+
+    async def _request(
+        self, method: str, path: str, *, body: m.Document | None = None,
+        params: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        response = await self._http.request(
+            method, f"/api/v1/{path}", headers=self._headers(), json=body, params=params,
+        )
+        await self._check(response)
+        return response
+
+    async def _json(self, method: str, path: str, **kwargs: Any) -> Any:
+        return (await self._request(method, path, **kwargs)).json()
+
+    async def wallet(self) -> m.Wallet:
+        return await self._json("GET", "wallet")
+
+    async def update_settings(self, settings: m.Settings) -> m.WalletSettings:
+        return await self._json("PUT", "settings", body=settings)
+
+    async def packs(self) -> list[m.PackReceipt]:
+        return (await self._json("GET", "packs"))["packs"]
+
+    async def install_pack(self, pack: m.PackInstall) -> m.PackReceipt:
+        return await self._json("POST", "packs", body=pack)
+
+    async def policies(self) -> list[m.Policy]:
+        return (await self._json("GET", "policies"))["policies"]
+
+    async def put_policy(self, policy: m.Policy) -> m.Policy:
+        return await self._json("POST", "policies", body=policy)
+
+    async def delete_policy(self, policy_id: str) -> None:
+        await self._request("DELETE", f"policies/{segment(policy_id)}")
+
+    async def simulate_policy(self, input_document: m.Document, source: str | None = None) -> m.Document:
+        body = {"input": input_document}
+        if source is not None:
+            body["policy_source"] = source
+        return await self._json("POST", "policies/simulate", body=body)
+
+    async def accounts(self) -> list[m.Account]:
+        return (await self._json("GET", "accounts"))["accounts"]
+
+    async def add_account(self, handle: str, credential: m.Document) -> m.Account:
+        return await self._json("POST", "accounts", body={"handle": handle, "credential": credential})
+
+    async def delete_account(self, handle: str) -> None:
+        await self._request("DELETE", f"accounts/{segment(handle)}")
+
+    async def start_oauth(self, setup: m.OAuthSetup) -> str:
+        return (await self._json("POST", "oauth/start", body=setup))["authorization_url"]
+
+    async def agents(self) -> list[m.Agent]:
+        return (await self._json("GET", "agents"))["agents"]
+
+    async def disconnect_agent(self, did: str) -> None:
+        await self._request("POST", f"agents/{segment(did)}/disconnect")
+
+    async def inspect_connect(self, request: m.ConnectRequest) -> m.ConnectInspection:
+        return await self._json("POST", "connect/inspect", body=request)
+
+    async def connect(self, request: m.ConnectRequest) -> m.ConnectResult:
+        return await self._json("POST", "connect/confirm", body=request)
+
+    async def listings(self, did: str) -> list[str]:
+        return (await self._json("GET", f"agents/{segment(did)}/operation-listings"))["operations"]
+
+    async def put_listings(self, did: str, operations: list[str]) -> list[str]:
+        return (await self._json(
+            "PUT", f"agents/{segment(did)}/operation-listings", body={"operations": operations},
+        ))["operations"]
+
+    async def grants(self) -> list[m.Grant]:
+        return (await self._json("GET", "grants"))["grants"]
+
+    async def create_grant(self, grant: m.NewGrant) -> m.Grant:
+        return await self._json("POST", "grants", body=grant)
+
+    async def revoke(self, grant_id: str) -> None:
+        await self._request("POST", f"grants/{segment(grant_id)}/revoke")
+
+    async def tasks(self, *, state: str | None = None, iss: str | None = None) -> list[m.Task]:
+        params = {key: value for key, value in {"state": state, "iss": iss}.items() if value is not None}
+        return (await self._json("GET", "tasks", params=params))["tasks"]
+
+    async def approve(self, task_id: str, approval: m.Approval | None = None) -> m.Document:
+        result = await self._json("POST", f"tasks/{segment(task_id)}/approve", body=approval or {})
+        task = result.get("task", result)
+        status = task.get("status", {})
+        if status.get("state") == "TASK_STATE_REJECTED":
+            parts = (status.get("message") or {}).get("parts") or []
+            reason = parts[0].get("text", "task rejected by policy") if parts else "task rejected by policy"
+            raise PolicyDenied(200, reason)
+        return result
+
+    async def deny(self, task_id: str) -> m.Document:
+        return await self._json("POST", f"tasks/{segment(task_id)}/deny")
+
+    async def recent_events(self, category: str | None = None) -> list[m.AuditEvent]:
+        params = {"category": category} if category is not None else None
+        return (await self._json("GET", "events/recent", params=params))["events"]
+
+    async def metrics(self) -> str:
+        return (await self._request("GET", "metrics")).text
+
+    async def events(self) -> AsyncIterator[m.WalletEvent | m.Reconciliation]:
+        """Reconcile after opening each stream so notifications during the snapshot are buffered."""
+        delay = 0.25
+        timeout = httpx.Timeout(40, connect=5)
+        while True:
+            try:
+                async with self._http.stream(
+                    "GET", "/api/v1/events", headers=self._headers() | {"Accept": "text/event-stream"},
+                    timeout=timeout,
+                ) as response:
+                    await self._check(response)
+                    if not response.headers.get("content-type", "").startswith("text/event-stream"):
+                        raise OwnerError(502, "Owner API returned an invalid event stream")
+                    tasks, recent = await asyncio.gather(self.tasks(), self.recent_events())
+                    yield {"kind": "reconcile", "tasks": tasks, "recent_events": recent}
+                    delay = 0.25
+                    data: list[str] = []
+                    async for line in response.aiter_lines():
+                        if line == "" and data:
+                            event = json.loads("\n".join(data))
+                            data.clear()
+                            yield event
+                        elif line.startswith("data:"):
+                            data.append(line[5:].removeprefix(" "))
+            except httpx.TransportError:
+                pass
+            except OwnerError as error:
+                # A disk-backed token can briefly disappear or rotate during wallet restart.
+                retryable = error.status >= 500 or error.status == 401 and self._wallet_dir is not None
+                if not retryable:
+                    raise
+            await asyncio.sleep(delay)
+            delay = min(5, delay * 2)

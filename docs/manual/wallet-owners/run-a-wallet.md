@@ -5,6 +5,8 @@ A wallet owner decides who may use a credential. A wallet operator runs the serv
 
 ![Signet wallet containers and local stores: Signet core separates SQLite policy state from the age-encrypted vault and owner-only manifest files.](../../architecture/c4-containers.png)
 
+Use the [Owner Companion](owner-companion.md) for browser and terminal controls on the wallet host. The API examples below also work directly with a running wallet.
+
 ## Storage layout and encryption
 
 Every Signet wallet directory (`--dir DIRECTORY`) requires owner-only permissions (`0700` on Unix) and stores five artifacts:

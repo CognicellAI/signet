@@ -1,0 +1,302 @@
+"""Server-rendered owner controls. Wallet-supplied values are escaped at rendering."""
+
+import asyncio
+import json
+import time
+from html import escape
+from typing import Any
+from urllib.parse import quote
+
+from .client import OwnerClient
+from .review import PENDING, review_task
+
+PAGES = {
+    "wallet": "Wallet", "approvals": "Approvals", "connect": "Connect",
+    "accounts": "Accounts", "packs": "Connector packs", "agents": "Agents",
+    "grants": "Grants", "policies": "Policies", "migration": "Backup and migration",
+}
+
+
+def e(value: Any) -> str:
+    return escape(str(value), quote=True)
+
+
+def page(title: str, content: str, selected: str = "", *, signed_in: bool = True) -> str:
+    nav = "".join(
+        f'<a href="/{key}" {"aria-current=page" if key == selected else ""}>{label}</a>'
+        for key, label in PAGES.items()
+    ) if signed_in else ""
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{e(title)} · Signet</title><link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script></head><body>
+<header><a class="brand" href="/wallet">Signet <span>Owner Companion</span></a><nav aria-label="Owner controls">{nav}</nav></header>
+<main><h1>{e(title)}</h1>{content}</main></body></html>"""
+
+
+def form(action: str, csrf: str, content: str, submit: str, *, scope: str = "") -> str:
+    return (
+        f'<form method="post" action="/actions/{action}">'
+        f'<input type="hidden" name="csrf" value="{e(csrf)}">{scope}{content}'
+        f'<button type="submit">{e(submit)}</button></form>'
+    )
+
+
+def hidden(name: str, value: str) -> str:
+    return f'<input type="hidden" name="{e(name)}" value="{e(value)}">'
+
+
+def field(name: str, label: str, value: Any = "", *, kind: str = "text", required: bool = False) -> str:
+    return (
+        f'<label>{e(label)}<input name="{e(name)}" type="{e(kind)}" value="{e(value)}" '
+        f'{"required" if required else ""}></label>'
+    )
+
+
+def textarea(name: str, label: str, value: str = "", *, required: bool = False) -> str:
+    return f'<label>{e(label)}<textarea name="{e(name)}" spellcheck="false" {"required" if required else ""}>{e(value)}</textarea></label>'
+
+
+def checkbox(name: str, label: str, checked: bool = False) -> str:
+    return f'<label class="check"><input type="checkbox" name="{e(name)}" {"checked" if checked else ""}>{e(label)}</label>'
+
+
+def select(name: str, label: str, choices: list[str], current: str = "") -> str:
+    options = "".join(f'<option value="{e(value)}" {"selected" if value == current else ""}>{e(value)}</option>' for value in choices)
+    return f'<label>{e(label)}<select name="{e(name)}">{options}</select></label>'
+
+
+def details(rows: list[tuple[str, Any]]) -> str:
+    return '<dl>' + "".join(f'<dt>{e(key)}</dt><dd>{e(value)}</dd>' for key, value in rows) + '</dl>'
+
+
+def destructive(action: str, csrf: str, identifier: str, label: str) -> str:
+    return (
+        f'<details><summary>{e(label)}</summary>'
+        + form(action, csrf, field("confirmation", f"Type {identifier} to confirm", required=True),
+               label, scope=hidden("identifier", identifier))
+        + "</details>"
+    )
+
+
+async def wallet_page(client: OwnerClient, csrf: str, did: str) -> str:
+    wallet, events = await asyncio.gather(client.wallet(), client.recent_events())
+    info = details([
+        ("Wallet DID", wallet["wallet_did"]), ("SCID", wallet["wallet_scid"]),
+        ("A2A base URL", wallet["public_base_url"]), ("Installed operations", len(wallet["operations"])),
+    ])
+    rows = "".join(
+        f'<li><time>{e(row.get("occurred_utc", ""))}</time> {e(row["event_type"])} '
+        f'{e(row.get("reason_code") or row["outcome"])}</li>'
+        for row in reversed(events)
+    )
+    return f'{info}<h2>Recent wallet activity</h2><p id="live-status" data-live role="status"></p><div id="live-content"><ol>{rows or "<li>No recent events</li>"}</ol></div>'
+
+
+async def approvals_page(client: OwnerClient, csrf: str, did: str) -> str:
+    tasks, agents, accounts, grants, events = await asyncio.gather(
+        client.tasks(), client.agents(), client.accounts(), client.grants(), client.recent_events("task"),
+    )
+    by_did = {agent["did"]: agent for agent in agents}
+    by_grant = {grant["id"]: grant for grant in grants}
+    by_task = {row.get("task_id"): row for row in events if row.get("target_ref")}
+    pending = []
+    history = []
+    for task in tasks:
+        task_id = task["id"]
+        if task["state"] != PENDING:
+            history.append(f'<li>{e(task.get("op") or task["action"])} · {e(task["state"])} · <code>{e(task_id)}</code></li>')
+            continue
+        grant = by_grant.get(task.get("grant_id"))
+        review = review_task(task, by_did.get(task["iss"]), grant, by_task.get(task_id))
+        scope = hidden("identifier", task_id)
+        handles = [account["handle"] for account in accounts if task.get("op") in account["operations"]]
+        credential = select("credential_handle", "Provider credential", ["", *handles]) if grant is None else ""
+        bounds = (
+            field("limit_calls", "Call limit", kind="number")
+            + field("budget_max", "Budget maximum", kind="number")
+            + field("expires_in", "Expiry in seconds", kind="number")
+        )
+        approve = form("approve", csrf, credential, "Approve as requested", scope=scope)
+        narrow = form("narrow", csrf, credential + bounds, "Approve narrower limits", scope=scope)
+        deny = form("deny", csrf, "", "Deny", scope=scope)
+        pending.append(
+            f'<article><h2>{e(task.get("op") or task["action"])}</h2>{details(review)}'
+            f'{approve}<details><summary>Narrow request</summary>{narrow}</details>{deny}</article>'
+        )
+    return (
+        '<p id="live-status" data-live role="status"></p><div id="live-content">'
+        + ("".join(pending) or "<p>No requests are awaiting your decision.</p>")
+        + f'<h2>Task history</h2><ol>{"".join(history) or "<li>No decisions yet</li>"}</ol></div>'
+    )
+
+
+async def connect_page(client: OwnerClient, csrf: str, did: str) -> str:
+    return (
+        "<p>Paste the signed Connect envelope supplied by the app. Review the verified app and account before confirming.</p>"
+        + form("inspect", csrf, textarea("envelope", "Signed Connect envelope", required=True), "Inspect request")
+    )
+
+
+async def accounts_page(client: OwnerClient, csrf: str, did: str) -> str:
+    accounts = await client.accounts()
+    cards = "".join(
+        f'<article><h2>{e(account["handle"])}</h2><p>{e(account["provider"])}</p>'
+        f'<p>{e(", ".join(account["operations"]))}</p><p>Removal revokes this account’s linked grants.</p>'
+        f'{destructive("delete-account", csrf, account["handle"], "Remove account")}</article>'
+        for account in accounts
+    )
+    oauth = "".join(field(key, label, required=True) for key, label in (
+        ("handle", "Account handle"), ("provider", "Provider"), ("issuer", "Issuer HTTPS URL"),
+        ("resource", "Resource HTTPS URL"), ("client_id", "OAuth client ID"),
+    ))
+    oauth += (
+        select("client_auth_method", "Client authentication", ["none", "client_secret_post", "client_secret_basic"])
+        + field("client_secret", "OAuth client secret", kind="password")
+        + field("scopes", "Scopes separated by spaces")
+        + checkbox("oauth20_token_redirect_uri", "Include redirect URI in token exchange")
+    )
+    return (
+        cards + '<h2>Connect OAuth account</h2>' + form("oauth", csrf, oauth, "Start OAuth")
+        + '<details><summary>Seal a provider credential</summary>'
+        + form("add-account", csrf, field("handle", "Account handle", required=True)
+               + textarea("credential", "Provider credential JSON", required=True), "Seal credential") + '</details>'
+    )
+
+
+async def packs_page(client: OwnerClient, csrf: str, did: str) -> str:
+    packs, wallet = await asyncio.gather(client.packs(), client.wallet())
+    names = {name for pack in packs for name in pack.get("operations", [])}
+    cards = "".join(
+        f'<article><h2>{e(pack["pack_id"])}</h2>' + details([
+            ("Version", pack["version"]), ("Publisher", pack["publisher_did"] or "Unsigned"),
+            ("Digest", pack["pack_sha256"]), ("Operations", ", ".join(pack.get("operations", []))),
+        ]) + "</article>"
+        for pack in packs
+    )
+    return (
+        f'<p>{len(names)} operations in installed packs. The wallet can accept up to '
+        f'{max(0, 128 - len(names))} more declarative manifests, depending on standalone installations. '
+        f'It currently reports {len(wallet["operations"])} total operations and allows 32 operations per pack.</p>' + cards
+        + form("install-pack", csrf, '<label>Load pack bundle from file<input type="file" id="pack-file" accept=".json,application/json"></label>'
+               + textarea("bundle", "Pack bundle JSON", required=True)
+               + field("expected_publisher", "Expected publisher DID")
+               + checkbox("allow_unsigned", "Allow unsigned local pack"), "Install pack")
+    )
+
+
+def safe_description(value: Any) -> bool:
+    return isinstance(value, str) and len(value) <= 256 and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value)
+
+
+def safe_schema(value: Any) -> bool:
+    plain = {"type", "additionalProperties", "required", "asciiClass", "minLength", "maxLength",
+             "minimum", "maximum", "minItems", "maxItems"}
+    return isinstance(value, dict) and all(
+        key in plain
+        or key == "description" and safe_description(child)
+        or key == "properties" and isinstance(child, dict) and all(safe_schema(item) for item in child.values())
+        or key == "items" and safe_schema(child)
+        for key, child in value.items()
+    )
+
+
+async def agents_page(client: OwnerClient, csrf: str, did: str) -> str:
+    agents, wallet = await asyncio.gather(client.agents(), client.wallet())
+    cards = []
+    for agent in agents:
+        agent_did = agent["did"]
+        identity = details([
+            ("DID", agent_did), ("App origin", agent["app_origin"] or "Unavailable"),
+            ("Connected", "Yes" if agent["connected"] else "No"),
+        ])
+        actions = ""
+        if agent["connected"]:
+            actions = (
+                f'<p><a href="/agents?did={quote(agent_did, safe="")}">Edit discovery listings</a></p>'
+                + destructive("disconnect", csrf, agent_did, "Disconnect agent")
+            )
+        if agent["connected"] and agent_did == did:
+            current = await client.listings(did)
+            eligible = {op["operation"] for op in wallet["operations"] if safe_description(op["description"]) and safe_schema(op["input_schema"])}
+            picks = "".join(f'<label class="check"><input type="checkbox" name="operation" value="{e(op)}"'
+                            f' {"checked" if op in current else ""}>{e(op)}</label>' for op in sorted(eligible | set(current)))
+            actions += form("listings", csrf, picks or "<p>No eligible operations.</p>",
+                            "Save listings", scope=hidden("identifier", did))
+        cards.append(f'<article><h2>{e(agent["account_label"] or "Agent")}</h2>{identity}{actions}</article>')
+    return "".join(cards) or "<p>No agents have paired with this wallet.</p>"
+
+
+async def grants_page(client: OwnerClient, csrf: str, did: str) -> str:
+    cards = []
+    for grant in await client.grants():
+        maximum = grant.get("budget_max")
+        status = "Revoked" if grant["revoked"] else "Expired" if grant["expires_at"] <= time.time() else "Active"
+        budget = f'{grant["budget_spent"]} / {maximum}' if maximum is not None else "No budget cap"
+        usage = details([
+            ("Agent DID", grant["agent_did"]), ("Provider credential", grant["credential_handle"]),
+            ("Calls used", f'{grant["used_calls"]} / {grant["limit_calls"]}'),
+            ("Budget used", budget), ("Expires", grant["expires_utc"]), ("Status", status),
+        ])
+        bar = f'<progress aria-label="Calls used" value="{e(grant["used_calls"])}" max="{e(max(1, grant["limit_calls"]))}"></progress>'
+        if maximum is not None:
+            bar += f'<progress aria-label="Budget used" value="{e(grant["budget_spent"])}" max="{e(max(1, maximum))}"></progress>'
+        actions = "" if grant["revoked"] else destructive("revoke", csrf, grant["id"], "Revoke grant")
+        cards.append(f'<article><h2>{e(grant["op"])}</h2><code>{e(grant["id"])}</code>{usage}{bar}{actions}</article>')
+    return "".join(cards) or "<p>No grants have been issued.</p>"
+
+
+def policy_editor(csrf: str, row: dict[str, Any] | None = None, sample: str = "") -> str:
+    row = row or {}
+    editor = (
+        field("policy_id", "Policy ID", row.get("policy_id", ""))
+        + textarea("source", "Rego source", row.get("source", ""))
+        + checkbox("enabled", "Enabled", row.get("enabled", True))
+        + '<details><summary>Dry-run policy</summary>'
+        + textarea("input", "Sample PDP input JSON", sample)
+        + '<button type="submit" formaction="/actions/simulate">Simulate</button></details>'
+    )
+    return form("save-policy", csrf, editor, "Save policy")
+
+
+async def policies_page(client: OwnerClient, csrf: str, did: str) -> str:
+    policies, wallet = await asyncio.gather(client.policies(), client.wallet())
+    authorization = wallet["authorization"]
+    authzen = authorization.get("authzen") or {}
+    configured = (
+        textarea("wallet_labels", "Wallet labels JSON", json.dumps(authorization["wallet_labels"], indent=2))
+        + textarea("agent_labels", "Agent labels JSON", json.dumps(authorization["agent_labels"], indent=2))
+        + select("pdp_mode", "Policy engine", ["rego", "authzen"], "authzen" if authzen else "rego")
+        + field("pdp_url", "AuthZEN endpoint", authzen.get("pdp_url", ""))
+        + checkbox("pdp_discover", "Discover AuthZEN configuration", authzen.get("discover", False))
+        + field("pdp_credential_handle", "AuthZEN credential handle", authzen.get("credential_handle") or "")
+        + checkbox("pdp_wallet_extensions", "Send wallet extensions", authzen.get("wallet_extensions", False))
+    )
+    cards = "".join(
+        f'<article><h2>{e(row["policy_id"])}</h2>{policy_editor(csrf, row)}'
+        f'{destructive("delete-policy", csrf, row["policy_id"], "Delete policy")}</article>'
+        for row in policies
+    )
+    return (
+        cards + "<h2>New Rego policy</h2>" + policy_editor(csrf)
+        + "<h2>Policy settings</h2>" + form("settings", csrf, configured, "Save settings")
+    )
+
+
+async def migration_page(client: OwnerClient, csrf: str, did: str) -> str:
+    return """<p>Stop the wallet first. Run the command for your move in a terminal with access to the wallet directory.
+The wallet prompts for its passphrase. A planned handoff fences the old source.</p>
+<h2>Back up a stopped wallet</h2><pre>signet-core --dir ./wallet export ./backup.signet
+signet-core --dir ./wallet-new restore ./backup.signet</pre>
+<h2>Hand off to another host</h2><pre>signet-core --dir ./wallet export ./handoff.signet --handoff
+signet-core --dir ./wallet-new restore ./handoff.signet --resume-handoff
+signet-core --dir ./wallet-new migrate-service --service-url https://new-box.example/a2a --rotate-key</pre>
+<h2>Rename the DID domain</h2><pre>signet-core --dir ./wallet-new migrate-domain --new-address https://new-home.example --service-url https://new-home.example/a2a --rotate-key</pre>
+<p>Publish the updated DID log before sending requests to the destination. Verify active and revoked grants there.</p>"""
+
+
+RENDER = {
+    "wallet": wallet_page, "approvals": approvals_page, "connect": connect_page, "accounts": accounts_page,
+    "packs": packs_page, "agents": agents_page, "grants": grants_page, "policies": policies_page,
+    "migration": migration_page,
+}
