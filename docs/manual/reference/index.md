@@ -1,30 +1,29 @@
 ---
-title: Commands, interfaces and identifiers
+title: Reference overview
 ---
-| If you need to… | Use |
+Use these pages to look up exact commands, endpoints, wire schemas, and manifest rules:
+
+| Reference | Covers |
 | --- | --- |
-| Initialize, run or transfer a wallet | `signet-core --dir DIRECTORY` with `init`, `serve`, `export` or `restore`. See [wallet operations](../wallet-owners/run-a-wallet.md). |
-| Inspect identity and reach an agent | The wallet’s public Agent Card at `/.well-known/agent-card.json`, its DID history and the declared A2A endpoint. |
-| Discover, invoke or check a task | Signed A2A calls to `/a2a` including `GetExtendedAgentCard`, `SendMessage` and `GetTask`. See [discovery](../app-developers/discovery.md). |
-| Manage owner decisions | The authenticated loopback `/api/v1` surface on port 8091. It covers accounts, listings, grants, pending tasks and packs. See [accounts and access](../wallet-owners/accounts-and-access.md). |
-| Inspect wallet activity | Owner events via `/api/v1/events`, recent events via `/api/v1/events/recent` and metrics via `/api/v1/metrics`. Use an OTel collector for longer retention. |
-| Build and verify a provider pack | `signet-import inventory`, `review`, `diff` and `publish`, then `signet-core pack add`. See [the maintainer guide](../pack-maintainers/first-pack.md). |
+| [CLI commands](cli.md) | `signet-core` wallet, signing, pack, backup, and migration commands; `signet-import` inventory, review, diff, and publish commands. |
+| [Owner Control API](owner-api.md) | Authenticated loopback `:8091/api/v1/*` routes, OAuth 2.1 PKCE setup, Rego/AuthZEN configuration, grants, approvals, packs, and SSE/OTel endpoints. |
+| [A2A 1.0 wire contract](a2a-wire.md) | Public `:8090` discovery endpoints, `Authorization: Bearer <request-proof+jwt>`, JSON-RPC methods, `Task` states, and error codes. |
+| [Manifest and pack schema](manifest-and-pack.md) | Declarative HTTP/MCP manifest fields, `pack.json` format, bounded list projections, and discovery eligibility. |
 
-## Owner control API
+## Identifiers at a glance
 
-Owner clients reach these authenticated routes through the wallet deployment. The loopback address refers to the wallet service’s own network environment.
+| Identifier | Format / Role | Where it comes from |
+| --- | --- | --- |
+| `wallet_did` | `did:webvh:<SCID>:<host>[:path]` | Wallet identity (`signet-core init`); changes on domain rename (`migrate-domain`). |
+| `wallet_scid` | Immutable self-certifying identifier | Derived at `did:webvh` genesis; anchors grants, policies, and manifests across domain moves. |
+| `agent_did` | `did:webvh:...` | External agent's verifiable identity (`iss` in `request-proof+jwt`). |
+| `op` | Versioned operation ID (e.g. `github.issue.read.v1`) | Installed manifest or built-in capability (`s3.presign.get.v1`). |
+| `manifest_sha256` | 64-char hex SHA-256 of canonical manifest JSON | Pinned on `manifests` and `grants`; verified at evaluation and dispatch. |
+| `grant_id` | `grt_...` | Created when an owner approves a task or calls `POST /api/v1/grants`. |
+| `request_id` | Caller-chosen ID (`1..=128` `[A-Za-z0-9-_.]`) | Business idempotency key unique per `(iss, request_id)` (falls back to `message.messageId`). |
+| `jti` | Unique nonce (`16..=128` `[A-Za-z0-9-_]`) | Single-use wire anti-replay ID inside each `request-proof+jwt`. |
+| `task_id` | `tsk_...` | Wallet task ID returned by `SendMessage` and polled via `GetTask` / `SubscribeToTask`. |
+| `policy_id` / `pack_id` | ASCII slug (`1..=64` / `1..=256`) | Owner-assigned identifier for a stored Rego module or installed connector pack. |
+| `target_ref` | Allowlisted resource string (e.g. `github:issue:acme/repo#42`) | Rendered from `target_ref_template` for audit events without leaking raw args. |
 
-| Action | Route under `/api/v1` |
-| --- | --- |
-| Start provider OAuth and inspect connected accounts | `POST /oauth/start`, then `GET /accounts` after the registered callback completes |
-| Review and confirm an agent introduction | `POST /connect/inspect`, then `POST /connect/confirm` |
-| Set the agent’s explicit operation listing | `PUT /agents/{did}/operation-listings` |
-| Review pending tasks and approve or deny one | `GET /tasks`, then `POST /tasks/{id}/approve` or `POST /tasks/{id}/deny` |
-| Revoke a grant or disconnect an agent | `POST /grants/{id}/revoke` or `POST /agents/{did}/disconnect` |
-| Install a signed pack on a running wallet | `POST /packs` with the bundle and expected publisher DID |
-
-## Which ID do I need?
-
-A **wallet DID** identifies the wallet. An **agent DID** identifies the caller. An **operation ID** names a versioned action. A **grant ID** identifies the owner's authorization. A **request ID** identifies one intended invocation, including retries. A **wallet task ID** retrieves its status or result. A **provider resource ID** identifies the issue, file or other object the operation acts on. Knowing that last ID grants no access by itself.
-
-See [optional source walkthroughs](../source-walkthroughs.md) for runnable examples of these interfaces.
+See [Optional source walkthroughs](../source-walkthroughs.md) for runnable local examples.

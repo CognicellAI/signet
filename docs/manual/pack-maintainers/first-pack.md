@@ -1,12 +1,21 @@
 ---
 title: Build and distribute a connector pack
 ---
-A pack maintainer translates a provider’s published interface into operations that wallet owners can authorize. Start with the provider contract, a publisher identity and a wallet suitable for testing. Maintainers can work independently of the Signet engine and the people who operate the destination wallets.
+A pack maintainer translates a provider's published API or MCP catalog into reviewed, bounded operations that wallet owners can install without editing JSON or writing Rust. Maintainers work independently of Signet's core engine and the people operating destination wallets.
 
-1. **Inventory the provider.** Import its OpenAPI document or query its MCP tool catalog. For authenticated discovery, record the account or scope used to capture the inventory.
-2. **Select and review operations.** Choose the operations you can support. For each, specify the provider call, validated inputs, enforceable target limits and output fields. Keep unsupported entries as drafts with a reason.
-3. **Build and sign the pack.** Give it a stable pack ID and a version. The index records the reviewed manifest digests. Sign it with the publisher identity and tell owners how to verify the expected publisher DID.
-4. **Verify it as a recipient.** Install the release in a test wallet. Check the receipt against the expected publisher, version and digest. Exercise an allowed and a denied invocation with suitable test credentials. Installation alone creates no grants or agent listings.
-5. **Distribute the reviewed release.** Share the signed directory, compatibility information and tests through your distribution channel. Git is one option. The receiving wallet’s owner or operator chooses whether to install it.
+![Connector pack authoring, installation, and first use: signet-import reads a catalog, the maintainer curates and signs a pack, the owner installs it with zero grants, and the paired agent discovers and invokes it.](../../architecture/c4-dynamic-connector-pack.png)
 
-See [operation review](review.md) for manifest requirements and [release maintenance](releases.md) for updates. The [optional pack walkthrough](../source-walkthroughs.md#build-a-pack-from-a-sample-specification) builds a signed GitHub issue-read pack from a sample specification.
+## End-to-end maintainer workflow
+
+1. **Inventory the provider (`signet-import inventory`).**
+   Import an OpenAPI 3.0–3.2 document (local file or HTTPS URL) or an authenticated, paginated MCP Streamable HTTP catalog (`tools/list`). Unsupported operations stay in the inventory as drafts with an explicit `unsupported_reason`, and interrupted pagination marks the inventory `complete: false` so partial scans cannot trigger false removals.
+2. **Curate and test each manifest (`signet-import review`).**
+   Complete each selected manifest with `grant_target_schema`, `target_matchers`, `budget_field`, `target_ref_template`, and PII-safe `output_projection`. Test an allowed call, a denied target, extra private upstream fields, and missing required fields. See [Review a provider's operations](review.md).
+3. **Publish a versioned, signed pack (`signet-import publish`).**
+   Generate `pack.json` and member `<op>.json` files, signed with your publisher `did:webvh` wallet (or unsigned for local testing). Publish the expected publisher DID alongside the pack.
+4. **Verify installation as an owner (`signet-core pack add`).**
+   Install the pack in a test wallet (`--publisher <did>` or `--allow-unsigned`), confirm the receipt and zero-grant default, connect a test credential, list `discovery-safe` operations, and run one allowed and one denied invocation.
+5. **Re-import and diff on provider updates (`signet-import diff`).**
+   Compare new complete inventories against your reviewed baseline to detect added, changed, and removed provider operations while preserving existing owner grant pins. See [Ship updates and handle provider changes](releases.md).
+
+Try the [optional pack walkthrough](../source-walkthroughs.md#build-a-pack-from-a-sample-specification) to build and install a signed GitHub issue-read pack locally.

@@ -1,17 +1,23 @@
 ---
 title: Troubleshoot a wallet request
 ---
-Start with the wallet DID, agent DID, request ID and wallet task ID if one exists. For a multi-user app, confirm the wallet belongs to the user who started the task.
+Start with the `wallet_did`, `agent_did`, `request_id`, and `task_id` (if created). For multi-user apps, confirm the binding in app state belongs to the user who initiated the request.
 
-| What you see | What to check |
+## Common failures & error codes
+
+| Symptom / Error | Likely Cause & What to Check |
 | --- | --- |
-| Agent can reach a wallet but cannot verify it | Check the configured DID, current public history, advertised endpoint and signature. A move may have changed where the client should connect. |
-| Agent sees an empty catalog | Confirm pairing and the wallet owner’s operation listing for this agent. Check that the installed operation is eligible for discovery. |
-| Operation is visible but execution is denied | Compare the target, credential, expiry, remaining uses and applicable policy with the request. A catalog entry only makes the operation requestable. |
-| Task is waiting on authorization | The wallet owner reviews the pending task. The caller can subscribe or poll the existing task ID and resume its own saved task. |
-| Provider login succeeded but a request fails | Check which account and scopes were authorized and which credential the grant uses. Provider consent and wallet authorization are separate checks. |
-| A write has an unknown outcome | Check provider evidence through an authorized channel. The wallet may have spent the grant use. Blindly submitting a new request could repeat the mutation. |
-| Wallet completed but the chat has no answer | Look for the app’s continuation, its fetch of the completed task and delivery to the original user. |
-| Signed pack install fails | Check the expected publisher, manifest digest, version and availability of the publisher’s DID history. With an offline history directory configured, supply the publisher history there. |
+| `401 / -32001` (`invalid or expired request proof`) | Check `Authorization: Bearer <jws>` (exact raw HTTP POST bytes hashed into `content_sha256`), `aud == current wallet_did`, `purpose == "request-integrity"`, `exp - iat <= 120s`, clock skew (`±30s`), and unique `jti`. |
+| `403 / -32001` (`access denied`) | Agent is not paired (`connect/confirm`), was disconnected, or `Host` header is missing from `--allowed-host`. |
+| `403 / -32001` (`grant_revoked`, `grant_expired`, `grant_quota_exhausted`, `grant_budget_exceeded`, `pinned_kid_mismatch`, `manifest_drift`) | Grant is inactive/exhausted, the caller rotated to an unpinned `kid`, or the installed manifest digest does not match the grant's `manifest_sha256`. |
+| `403 / -32001` (`pdp_timeout`, `authzen_evaluation_failed`, `rego_evaluation_failed`, `pdp_obligation_exceeded`, or custom `reason_code`) | A wallet Rego rule or remote AuthZEN PDP denied the call, timed out (>2s), returned an undefined decision or unknown obligation, or a `max_limit_calls` / `max_budget_amount` ceiling was reached. Check `GET /api/v1/events/recent?category=policy`. |
+| `409 / -32010` (`request_id reused with different content`) | A new `args` or `op` was sent under an already-used `request_id`. Keep `request_id` identical only for exact retries; allocate a fresh `request_id` for new requests. |
+| `400 / -32602` (`SendMessage requires a structured JSON DataPart`) | A chat wrapper sent a `TextPart` instead of Signet's JSON `DataPart` (`{"data": {...}}`), or passed an out-of-range/fractional float (`1.5`) for an `integer` field. |
+| `400 / -32004` on `SubscribeToTask` | Task is already terminal (`COMPLETED`, `FAILED`, `CANCELED`, `REJECTED`). Call `GetTask` instead. |
+| `429 / -32029` | IP rate limit (120 req/10s), denial cooldown, or `> 5` pending `TASK_STATE_AUTH_REQUIRED` tasks for this agent. |
+| Agent sees an empty catalog on `GetExtendedAgentCard` | Confirm pairing, check `GET /api/v1/agents/{did}/operation-listings`, and verify the operation is `discovery_safe` (`input_schema` has no literal `enum`s and description `<= 256` chars). |
+| `TASK_STATE_FAILED` with `outcome_unknown` | The request reached the upstream provider, then errored/timed out or failed output schema validation. Signet kept the call/budget reservation—reconcile at the provider before sending a new `request_id`. |
+| Artifact returns `{"expired": true}` | A `TargetEnforced` link passed `artifact_expires_at`. Signet never silently re-mints on `GetTask`; submit a new `request_id`. |
+| Signed pack install fails (`400` / `409`) | Verify `--publisher` / `expected_publisher` matches `pack.json`, `version` is not a downgrade, `--history-dir` has `<sha256(did)>.jsonl` (if configured), and total manifests `<= 128`. |
 
-To follow one request across systems, use the wallet’s events or collector traces and compare task and request IDs. A link-issuance trace proves the wallet issued the link. To determine whether anyone redeemed it, consult the storage provider’s access records.
+To trace one request end-to-end, correlate `trace_id`, `task_id`, `request_id`, and `decision_id` in `GET /api/v1/events/recent` or your OTLP collector. A link-issuance trace proves the wallet minted a link; check the storage provider's logs to see whether it was redeemed.

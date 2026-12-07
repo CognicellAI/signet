@@ -45,6 +45,14 @@
 .markdown h1 { font-size: clamp(2.2rem, 4vw, 3rem); line-height: 1.1; }
 .markdown h2 { font-size: 1.5rem; }
 .markdown p { max-width: 72ch; }
+.markdown img {
+  display: block;
+  margin: 1.25rem 0;
+  border: 1px solid var(--doc-rule);
+  border-radius: var(--ifm-global-radius);
+  background: #f5f5f5;
+}
+.markdown table { display: table; width: 100%; }
 .manual-paths { margin: 1.75rem 0; border-block: 1px solid var(--doc-rule); }
 .manual-paths > section {
   padding: 1.15rem 1.25rem;
@@ -56,4 +64,4 @@
 .manual-paths h2 { margin: 0 0 .4rem; }
 .manual-paths h2 a { color: var(--doc-action); }
 .manual-paths p { margin: 0; }
-.footer { padding-block: 1.25rem; }
+.footer { padding-block: 1.5rem; }

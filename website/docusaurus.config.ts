@@ -25,8 +25,36 @@ export default {
         {type: 'doc', docId: 'start', label: 'Start here', position: 'left'},
         {type: 'doc', docId: 'reference/index', label: 'Reference', position: 'left'},
         {type: 'doc', docId: 'troubleshooting', label: 'Troubleshooting', position: 'left'},
+        {href: 'https://github.com/CognicellAI/signet', label: 'GitHub', position: 'right'},
       ],
     },
-    footer: {copyright: 'Signet'},
+    footer: {
+      links: [
+        {
+          title: 'Guides',
+          items: [
+            {label: 'Wallet owners', to: '/wallet-owners/first-grant/'},
+            {label: 'App developers', to: '/app-developers/first-call/'},
+            {label: 'Pack maintainers', to: '/pack-maintainers/first-pack/'},
+          ],
+        },
+        {
+          title: 'Reference',
+          items: [
+            {label: 'CLI commands', to: '/reference/cli/'},
+            {label: 'Owner Control API', to: '/reference/owner-api/'},
+            {label: 'A2A 1.0 wire contract', to: '/reference/a2a-wire/'},
+          ],
+        },
+        {
+          title: 'Project',
+          items: [
+            {label: 'GitHub', href: 'https://github.com/CognicellAI/signet'},
+            {label: 'Source walkthroughs', to: '/source-walkthroughs/'},
+          ],
+        },
+      ],
+      copyright: 'Signet · CognicellAI',
+    },
   },
 } satisfies Config;
