@@ -548,7 +548,12 @@ pub fn sample_input(wallet_scid: &str, settings: &PolicySettings, op: &str) -> R
     let registry = CapabilityRegistry::default_registry();
     let (provider, boundary, target_ref, grant_target, budget_amount) =
         if let Ok(adapter) = registry.get(op) {
-            let grant_target = adapter.invocation_target(&args)?;
+            let grant_target = if op == COMMENT {
+                // The comment body is an invocation argument rather than part of the grant target.
+                json!({"owner":args["owner"],"repo":args["repo"],"issue":args["issue"]})
+            } else {
+                adapter.invocation_target(&args)?
+            };
             let decision = adapter.evaluate_grant(&grant_target, &args)?;
             (
                 adapter.provider_kind(),

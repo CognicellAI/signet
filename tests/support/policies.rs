@@ -826,6 +826,13 @@ async fn policy_cli_round_trip_never_unlocks_wallet() -> Result<()> {
         );
         Ok(serde_json::from_slice(&output.stdout)?)
     };
+    let stripe_sample = run(&["policy", "sample", "--op", STRIPE_REFUND])?;
+    assert_eq!(stripe_sample["resource"]["budget_amount"], 500);
+    let s3_sample = run(&["policy", "sample", "--op", PRESIGN_GET])?;
+    assert_eq!(
+        s3_sample["action"]["enforcement_boundary"]["type"],
+        "target_enforced"
+    );
     let mut input = run(&["policy", "sample", "--op", COMMENT])?;
     assert_eq!(input["action"]["op"], COMMENT);
     assert_eq!(
@@ -874,13 +881,11 @@ async fn owner_simulation_is_guarded_read_only_and_skips_authzen() -> Result<()>
     )
     .await?;
     let revision = || async {
-        Ok::<_, sqlx::Error>(
-            sqlx::query_scalar::<_, String>(
-                "SELECT value FROM settings WHERE key='authorization_revision'",
-            )
-            .fetch_one(&db)
-            .await?,
+        sqlx::query_scalar::<_, String>(
+            "SELECT value FROM settings WHERE key='authorization_revision'",
         )
+        .fetch_one(&db)
+        .await
     };
     let before = revision().await?;
     let metrics = || {
