@@ -209,6 +209,8 @@ owner -X POST -d '{"credential_handle":"tunnel-demo","limit_calls":1}' \
 
 On the caller machine run `field task "$task_id" | jq 'del(.artifact.presigned_url)'`. Expect `TASK_STATE_COMPLETED`, `method: GET` and a TTL no greater than 60 seconds. The URL demonstrates signing only. Continue with [GitHub](github-issues.md), [Linear](linear-issues.md), or [Stripe Test Mode](stripe-refunds.md) to exercise a provider.
 
+For a gateway in the caller’s path, see the [Google ADK and Affinidi Docker test](https://github.com/CognicellAI/signet/blob/main/docs/research/affinidi-gateway-interop.md) for the direct control, route configuration, and proof-authentication result.
+
 ## Teardown
 
 Stop the wallet and Cloudflare or Caddy with Ctrl+C. For Tailscale, run `tailscale funnel 8090 off` and check `tailscale funnel status`. Remove any test-only DNS or static history publication you created. Remove the disposable wallet and caller directories after you finish the exercises. Confirm Agent Card access fails from the caller machine.
