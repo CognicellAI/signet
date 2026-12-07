@@ -2,7 +2,8 @@ import type {Config} from '@docusaurus/types';
 import type {Options} from '@docusaurus/preset-classic';
 
 export default {
-  title: 'Signet Manual',
+  title: 'Signet',
+  favicon: 'img/cognicellai-logo.svg',
   tagline: 'Use a wallet, integrate an agent, or maintain a connector pack.',
   url: 'https://cognicellai.github.io',
   baseUrl: '/signet/',
@@ -16,15 +17,16 @@ export default {
     theme: {customCss: './src/css/manual.css'},
   } satisfies Options]],
   themeConfig: {
-    colorMode: {defaultMode: 'light', respectPrefersColorScheme: true},
+    colorMode: {defaultMode: 'dark', respectPrefersColorScheme: false},
     navbar: {
-      title: 'Signet Manual',
+      title: 'Signet',
+      logo: {alt: '', src: 'img/cognicellai-logo.svg', width: 40, height: 40},
       items: [
         {type: 'doc', docId: 'start', label: 'Start here', position: 'left'},
         {type: 'doc', docId: 'reference/index', label: 'Reference', position: 'left'},
         {type: 'doc', docId: 'troubleshooting', label: 'Troubleshooting', position: 'left'},
       ],
     },
-    footer: {copyright: 'Signet Manual'},
+    footer: {copyright: 'Signet'},
   },
 } satisfies Config;
