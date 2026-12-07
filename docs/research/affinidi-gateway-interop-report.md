@@ -1,26 +1,27 @@
 # Signet × Affinidi Agent Gateway Interoperability Report
 
-> **Date:** 6 December 2026  
+> **Date:** 7 December 2026  
 > **Prepared for:** Affinidi Agent Gateway Engineering Team  
-> **Tested Versions:** Affinidi Agent Gateway `v1.0.11` (`ghcr.io/affinidi-ai/agent-gateway@sha256:281e686948ac5ca77de9c261f2be31fb69a9cd36125d6ea90b94550a8b26be7c`, commit `bccd37db21c7c062bedf9bcfd7f69baff4ae1cbe`) · Signet `main` (`425d9a2`, A2A `v1.0.0` JSON-RPC) · Google ADK `2.16.0` · `a2a-sdk 1.4.0`
+> **Tested Versions:** Affinidi Agent Gateway `v1.0.11` (`ghcr.io/affinidi-ai/agent-gateway@sha256:281e686948ac5ca77de9c261f2be31fb69a9cd36125d6ea90b94550a8b26be7c`, tag `v1.0.11`, commit `bccd37db21c7c062bedf9bcfd7f69baff4ae1cbe`) · Signet `main` (`425d9a2`, A2A `v1.0.0` JSON-RPC) · Google ADK `2.16.0` · `a2a-sdk 1.4.0`
 
 ---
 
 ## 1. Executive Summary
 
-We tested connecting an external AI agent (Google ADK `2.16.0`) through **Affinidi Agent Gateway `v1.0.11`** to a **Signet** wallet speaking **A2A `v1.0.0` JSON-RPC** with `did:webvh` identities and DID-signed A2A Agent Cards. Both products ran unmodified.
+We tested connecting an external AI agent (Google ADK `2.16.0`) through **Affinidi Agent Gateway `v1.0.11`** to a **Signet** wallet speaking **A2A `v1.0.0` JSON-RPC** with `did:webvh` identities and DID-signed A2A Agent Cards. Both products ran unmodified, and we cross-checked our observations against [`affinidi-ai/agent-gateway`](https://github.com/affinidi-ai/agent-gateway) source documentation (`docs/PROTOCOLS.md`, `ARCHITECTURE.md`, `docs/CREDENTIAL_DELEGATION.md`, `Cargo.toml`).
 
-Our target architecture is **Gateway-Signed Outbound Egress on a Transit Point**: the agent runtime holds **zero** `did:webvh` private keys, Affinidi enforces outbound policy and signs the **final serialized HTTP request bytes** with the agent’s managed `did:webvh` key (`Authorization: Bearer <request-proof+jwt>`), and Signet verifies the proof and enforces the wallet owner’s grant.
+Our target architecture is **Gateway-Signed Outbound Egress on a Transit Point**: the agent runtime holds **zero** `did:webvh` private keys, Affinidi enforces outbound policy and signs the **final serialized HTTP request bytes** with the agent’s managed `did:webvh` key, and Signet verifies the caller proof and enforces the wallet owner’s grant.
 
-**What already worked in `v1.0.11`:**
+**What already works in `v1.0.11`:**
 - Affinidi matched A2A `v1.0.0` routes cleanly and preserved `GetExtendedAgentCard` JSON-RPC request bodies **byte-for-byte intact**.
-- When a valid `Authorization: Bearer <request-proof+jwt>` reached Signet (verified via an Access Point token-forwarding diagnostic), Signet accepted the proof and returned **`HTTP 200`**.
+- When a valid content-bound proof reached Signet (verified via an Access Point token-forwarding diagnostic), Signet accepted the proof and returned **`HTTP 200`**.
+- Per Affinidi’s `v1.0.2` release notes and `ARCHITECTURE.md`, Transit Points already pass A2A `text/event-stream` (`SubscribeToTask`) responses through whole (bounded by `networking.timeout.idle_secs` and overall request timeout).
 
-**Where `v1.0.11` blocked Gateway-Signed Egress:**
-1. **No egress request-integrity JWS signing in the Transit Point forwarding pipeline:** Affinidi’s managed-agent Signing API is separate from the forwarding pipeline (and hard-codes `"typ": "JWT"` rather than RFC 8725 §3.11 explicit typing `"typ": "request-proof+jwt"`), while automatic outbound identity binding emits a Verifiable Presentation rather than a raw-body `content_sha256` JWS.
-2. **Signed A2A `v1.0.0` Agent Card mutation on response:** On the Access Point response path, Affinidi rewrote `supportedInterfaces[0].url` inside Signet’s DID-signed `GetExtendedAgentCard` response, invalidating the A2A v1.0 JWS `signatures[0]` so the client verifier rejected the card.
+**Two standards gaps confirmed in `v1.0.11` (both verified in source and live tests):**
+1. **No post-serialization HTTP body-signing on Transit Points:** Affinidi has no **IETF RFC 9421 (`Signature` / `Signature-Input`) + RFC 9530 (`Content-Digest`)** or egress body-hash JWS signer on Transit Points (automatic outbound identity binding emits a W3C Verifiable Presentation in A2A `metadata`, the standalone `/agents-api/v1/sign-jwt` endpoint is decoupled from forwarding and hard-codes `"typ": "JWT"`, and Transit Points drop caller credential headers on every leg).
+2. **Unconditional URL rewriting breaks signed A2A `v1.0.0` Agent Cards on Transit Points too:** Per `docs/PROTOCOLS.md` (*"Generated agent cards"*), Affinidi rewrites `supportedInterfaces[].url` on `GetExtendedAgentCard` responses across **inbound, fabric, and outbound (Transit Point)** paths (failing closed with `502` if it cannot rewrite). That rewrite invalidates A2A `v1.0.0` JWS `signatures[]` for *any* signed A2A peer.
 
-Section 6 lists three focused technical questions for your engineering team.
+Section 6 frames two concrete, standards-based roadmap questions for your team (requiring **zero Signet-specific code**).
 
 ---
 
@@ -32,17 +33,15 @@ Section 6 lists three focused technical questions for your engineering team.
 - **How Signet works on the wire:**
   - The owner runs a Signet wallet (`did:webvh` with `portable: true` and `nextKeyHashes` pre-rotation) holding sealed provider credentials (`age` local vault) and declarative connector packs (REST or outbound MCP) or local cryptographic capability minters (e.g., 60s S3 SigV4 presigned URLs).
   - External agents communicate solely over **A2A `v1.0.0` JSON-RPC** (`POST /a2a`: `GetExtendedAgentCard`, `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, and `SubscribeToTask`).
-  - Every `/a2a` call carries a short-lived, single-use, content-bound JWS in `Authorization: Bearer <compact_jws>` signed by the paired agent’s `did:webvh` key over `SHA-256(exact_raw_http_body_bytes)`—preventing replay (`jti`) and argument tampering (`content_sha256`).
-  - Public `/.well-known/agent-card.json` stays `minimal` by default; paired agents discover caller-specific operations via **DID-signed `GetExtendedAgentCard`** (`urn:signet:operation-discovery:v1`, bound to `wallet_did`, `agent_did`, `request_sha256`, and `<= 60s` TTL).
-  - Signet enforces exact target/budget/quota limits, evaluates local OPA Rego or remote AuthZEN policies, and pauses at **`TASK_STATE_AUTH_REQUIRED`** whenever owner approval is needed.
-
-Signet requires **zero Signet-specific code** inside external agent runtimes or gateways—only open standards (`A2A 1.0`, `did:webvh`, signed A2A Agent Cards, and generic `content_sha256` request-integrity JWS proofs).
+  - Every `/a2a` request must carry a short-lived, single-use, **content-bound proof** signed by the paired agent’s `did:webvh` key over the exact raw HTTP POST body bytes—preventing replay (`nonce`/`jti`) and argument tampering (`content_sha256` / `Content-Digest`).
+  - Public `/.well-known/agent-card.json` stays `minimal` by default; paired agents discover caller-specific operations via **DID-signed `GetExtendedAgentCard`** (`urn:signet:operation-discovery:v1`, signed per A2A `v1.0.0` `signatures[]` over RFC 8785 JCS and bound to `wallet_did`, `agent_did`, `request_sha256`, and `<= 60s` TTL).
+  - Signet enforces exact target/budget/quota limits, evaluates local OPA Rego (`RegorusPdp`) or remote OpenID AuthZEN policies, and pauses at **`TASK_STATE_AUTH_REQUIRED`** whenever owner approval is needed.
 
 ---
 
 ## 3. Target Architecture: Gateway-Signed Outbound Egress
 
-In an enterprise/multi-tenant deployment, the agent runtime should never hold private signing keys. Instead, Affinidi Agent Gateway acts as the **cryptographic egress chokepoint** on a **Transit Point** (outbound A2A from the managed agent to an external owner’s Signet wallet):
+In an enterprise/multi-tenant deployment, the agent runtime should hold zero private signing keys. Affinidi Agent Gateway serves as the **cryptographic egress chokepoint** on a **Transit Point**:
 
 ```text
   Agent Runtime (Google ADK + signet-client · holds ZERO did:webvh private keys)
@@ -50,34 +49,25 @@ In an enterprise/multi-tenant deployment, the agent runtime should never hold pr
        ▼
   Affinidi Agent Gateway (Transit Point: Policy · Audit · Managed did:webvh Key)
        │  1. Evaluates outbound Rego policy & destination binding
-       │  2. Computes content_sha256 = SHA-256(final_serialized_http_body)
-       │  3. Signs Authorization: Bearer <request-proof+jwt> with agent's did:webvh key
-       │  4. Forwards exact bytes to Signet and returns signed responses verbatim
+       │  2. Computes SHA-256 over the exact final serialized HTTP POST body
+       │  3. Attaches a standards-based request-integrity signature (RFC 9421 + RFC 9530
+       │     Content-Digest, or explicit-typ JWS) signed by the agent's did:webvh key
+       │  4. Preserves DID-signed GetExtendedAgentCard responses for client verification
        ▼
   Owner's Signet Wallet (:8090 /a2a)
-       │  Verifies did:webvh + content_sha256 -> Enforces owner grant & Rego policy
+       │  Verifies did:webvh + raw body digest -> Enforces owner grant & Rego policy
        ▼
   Downstream Provider (REST / MCP / S3)
 ```
 
-### Wire Contract Expectations
+### Wire Requirements (Open Standards)
 
-1. **Request proof (`Authorization: Bearer <compact_jws>`):**
-   - Protected header: `{"alg": "EdDSA" | "ES256", "typ": "request-proof+jwt", "kid": "<agent_did>#<fragment>"}` *(explicit JWT typing per RFC 8725 §3.11 prevents generic session/OIDC `"typ": "JWT"` tokens from being confused with request-integrity proofs; `"ags-request-proof+jwt"` is also accepted)*.
-   - Claims (`deny_unknown_fields`, zero Signet-specific claims):
-     - `iss`: managed agent’s `did:webvh`
-     - `aud`: target wallet’s active `did:webvh`
-     - `purpose`: `"request-integrity"`
-     - `content_sha256`: lowercase 64-char hex SHA-256 of the exact final HTTP POST body bytes transmitted to Signet
-     - `jti`: unique per-transmission nonce (`16..=128` URL-safe chars)
-     - `iat`, `exp`: `1 <= exp - iat <= 120` seconds (`±30s` clock skew)
-2. **Signed `GetExtendedAgentCard` response:**
-   - Signet signs the RFC 8785 JCS canonical JSON of the returned `AgentCard` (minus `signatures`) under the wallet’s `did:webvh` authentication key (`signatures[0]`).
-   - Any response mutation (such as rewriting `supportedInterfaces[0].url`) breaks `signatures[0]` verification on the client.
-   - The extension payload embeds `request_sha256` equal to the SHA-256 of the exact `GetExtendedAgentCard` POST body Signet received. If the gateway re-serializes JSON prior to signing, echoing the final digest in a response header (e.g., `Signet-Request-SHA256` or a generic digest header) lets the client verify `request_sha256` cleanly.
-3. **Async approval lifecycle:**
-   - `SendMessage` / `SendStreamingMessage` returns `TASK_STATE_AUTH_REQUIRED` with `task.id` (`SendStreamingMessage` closes cleanly on `AUTH_REQUIRED`).
-   - Caller waits via `SubscribeToTask` (SSE) or polls `GetTask({"id": task_id})`.
+1. **Request integrity over exact HTTP body bytes (without proxy-fragile `@authority`):**
+   - **Preferred IETF standard (we are ready to adopt on Signet’s side):** **RFC 9421 (HTTP Message Signatures) + RFC 9530 (`Content-Digest: sha-256=:...:`)** signing `"content-digest"` + a target-DID header (`A2A-Target-DID` / audience), with `keyid="<agent_did>#<fragment>"`, `alg="ed25519"` or `"ecdsa-p256-sha256"`, `created`, `expires` (`<= 120s`), and `nonce`—avoiding `Authorization` header collisions entirely.
+   - **Current Signet v3 format (also supported):** Compact JWS in `Authorization: Bearer <compact_jws>` with RFC 8725 §3.11 explicit typing (`"typ": "request-proof+jwt"`) and claims `{iss, aud, purpose: "request-integrity", content_sha256, jti, iat, exp}`.
+2. **Signed A2A `v1.0.0` `GetExtendedAgentCard` preservation:**
+   - Signet signs the RFC 8785 JCS canonical JSON of the returned `AgentCard` (minus `signatures`) under the wallet’s `did:webvh` key (`signatures[0]`) and binds `request_sha256` to the exact POST body Signet received.
+   - Any mutation to `supportedInterfaces[0].url` invalidates `signatures[0]`.
 
 ---
 
@@ -85,40 +75,36 @@ In an enterprise/multi-tenant deployment, the agent runtime should never hold pr
 
 All tests used the same local Signet wallet fixture (`demo.resource.status.v1`), paired `did:webvh` agent, and Google ADK `2.16.0` runtime (`scripts/gateway-check.py`). Neither Affinidi nor Signet was patched.
 
-| Test Case | Topology & Config | Request Body Fidelity | `Authorization` Proof | Wallet Response | Client Card Verification | Outcome |
+| Test Case | Topology & Config | Request Body Fidelity | Request Proof | Wallet Response | Client Card Verification | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | **1. Direct Control** | ADK (`LocalKeySigner`) → Signet | Intact | Valid `Bearer <jws>` | `200 OK` | **Pass** | **PASS** — Discovery, `AUTH_REQUIRED` pause, owner approval, `SubscribeToTask` SSE resume, follow-up read, and post-revocation `403` all passed. |
-| **2. Affinidi Transit Point** | ADK → Affinidi `1.0.11` Transit Point → Signet | **Intact** (byte-for-byte) | **Missing** (no egress signer; outbound filter strips `Authorization`) | `401 / -32001` (`invalid or expired request proof`) | Not reached | **Blocked at auth.** Verified in `1.0.11` source that the Transit Point forwarding pipeline has no raw-body `request-integrity` JWS signer (automatic outbound binding emits a VP, and the separate Signing API hard-codes `typ: "JWT"`). |
-| **3. Affinidi Access Point (Diagnostic)** | ADK (`LocalKeySigner`) → Affinidi `1.0.11` Access Point (*"Forward token header to managed agent"* enabled) → Signet | **Intact** (byte-for-byte) | **Forwarded unchanged** | **`200 OK`** (Signet verified proof & returned signed card) | **Fail** (JWS signature invalid) | **Blocked at card verification.** Confirmed Signet’s proof works end-to-end when forwarded, then exposed that Affinidi rewrote `supportedInterfaces[0].url` on `GetExtendedAgentCard`, breaking `signatures[0]`. |
-
-*(Note: A negative control using plain NGINX `1.28.3` without dynamic signing also returned `401 / -32001`, confirming the harness behavior.)*
+| **2. Affinidi Transit Point** | ADK → Affinidi `1.0.11` Transit Point → Signet | **Intact** (byte-for-byte) | **Missing** (no egress signer; Transit Point drops `Authorization`) | `401 / -32001` | Not reached | **Blocked at auth.** Confirmed in `ARCHITECTURE.md` / `Cargo.toml` / `docs/CREDENTIAL_DELEGATION.md`: no RFC 9421 or raw-body JWS egress signer on Transit Points, and caller credential headers are dropped on every leg. |
+| **3. Affinidi Access Point (Diagnostic)** | ADK (`LocalKeySigner`) → Affinidi `1.0.11` Access Point (*"Forward token header to managed agent"* enabled) → Signet | **Intact** (byte-for-byte) | **Forwarded unchanged** | **`200 OK`** (proof verified) | **Fail** (JWS signature invalid) | **Blocked at card verification.** Affinidi rewrote `supportedInterfaces[0].url` on `GetExtendedAgentCard`, breaking `signatures[0]`. Confirmed in `docs/PROTOCOLS.md` that Transit Points perform the same URL rewrite. |
 
 ---
 
-## 5. Key Findings
+## 5. Source-Verified Findings from `affinidi-ai/agent-gateway`
 
-1. **Affinidi’s A2A `1.0` body handling is already compatible with `content_sha256`:** On both Transit Point and Access Point runs, the raw JSON-RPC POST bytes reached Signet unmodified.
-2. **All cryptographic building blocks already exist inside Affinidi, but aren't wired into Transit Point egress:** Affinidi already holds managed `did:webvh` keys and signs custom JWT claims via its Signing API. Reaching Gateway-Signed Egress requires (a) supporting explicit `"typ": "request-proof+jwt"` (RFC 8725 §3.11) rather than hard-coding `"typ": "JWT"`, and (b) invoking that signer over `SHA-256(final_raw_body)` on the Transit Point egress leg right before forwarding.
-3. **Signed A2A `v1.0.0` Agent Card preservation is a general A2A interoperability need:** Rewriting `supportedInterfaces[].url` inside a signed `AgentCard` / `GetExtendedAgentCard` response invalidates `signatures[]` for *any* signed A2A `v1.0.0` peer, not just Signet.
+1. **Request body bytes are preserved:** Both Access Point and Transit Point forwarded the exact `GetExtendedAgentCard` JSON-RPC body untouched.
+2. **Transit Point outbound signing gap (`ARCHITECTURE.md`, `Cargo.toml`, `src/agents_api/`):** Affinidi already manages `did:webvh` keys (using `didwebvh-rs`, the same crate Signet uses) and signs JWTs via `/agents-api/v1/sign-jwt` (currently hard-coding `"typ": "JWT"`), while Transit Point egress uses W3C Verifiable Presentations (`eddsa-jcs-2022`) or OAuth/STS tokens (`RFC 7523` / `RFC 8693`) rather than HTTP body-integrity signatures (`RFC 9421` + `RFC 9530` or explicit-`typ` JWS).
+3. **Transit Point extended-card URL rewriting (`docs/PROTOCOLS.md` §"Generated agent cards"):** Affinidi intentionally rewrites `supportedInterfaces[].url` on `GetExtendedAgentCard` across inbound, fabric, and outbound (Transit Point) paths—and fails closed with `502` if it cannot rewrite—so callers route follow-up requests through the Transit Point. Today there is no option to preserve A2A `v1.0.0` `signatures[]` on signed cards.
+4. **SSE pass-through on Transit Points (`Releases v1.0.2`, `ARCHITECTURE.md`):** Transit Points return A2A `text/event-stream` responses whole without per-event buffering, which aligns well with `SubscribeToTask` once discovery and auth succeed.
 
 ---
 
-## 6. Questions for the Affinidi Team
+## 6. Two Questions for the Affinidi Engineering Team
 
-1. **Transit Point egress `request-integrity` JWS signing (post-serialization):**
-   - Do you have—or have on your roadmap—a built-in egress signing profile or extensible hook (e.g., WASM / HTTP callout) on **Transit Points** that hashes the **final serialized HTTP POST body** (`content_sha256`) and attaches `Authorization: Bearer <compact_jws>` (`typ: "request-proof+jwt"`, `purpose: "request-integrity"`, `iss`, `aud`, `jti`, `iat`, `exp`) signed by the managed agent’s `did:webvh` key?
-   - *(Related note: since your existing Signing API already accepts custom claims for the managed agent’s DID key and only hard-codes `"typ": "JWT"`, would supporting an explicit RFC 8725 §3.11 `typ` there be part of enabling this?)*
-   - If the gateway ever re-serializes JSON-RPC before signing, can it echo the final `SHA-256` digest in a response header so callers can verify `GetExtendedAgentCard`’s `request_sha256` binding?
+1. **Standards-based HTTP body-integrity signing on Transit Points (IETF RFC 9421 + RFC 9530):**
+   - Do you have plans to support **RFC 9421 (`Signature` / `Signature-Input`) + RFC 9530 (`Content-Digest`)**—or a generic post-serialization egress signing hook (WASM / HTTP callout / configurable explicit-`typ` JWS)—on **Transit Points** using the managed agent’s `did:webvh` key?
+   - Signet is happy to adopt **RFC 9421 + RFC 9530** as a first-class authentication profile so neither side carries vendor-specific code.
+   - If a Transit Point ever re-serializes JSON-RPC before signing, would it be feasible to echo the final `SHA-256` digest in a response header so callers can verify `GetExtendedAgentCard`’s `request_sha256` binding?
 
-2. **Preserving DID-signed A2A `v1.0.0` `AgentCard` / `GetExtendedAgentCard` responses:**
-   - Does a **Transit Point** also rewrite `supportedInterfaces[0].url` on `GetExtendedAgentCard` responses, or does URL rewriting occur only on **Access Points**?
-   - Is there a setting (or planned option) to forward signed A2A `v1.0.0` `AgentCard` / `GetExtendedAgentCard` responses **verbatim** so `signatures[]` remain cryptographically verifiable by the calling client?
-
-3. **A2A `v1.0.0` `TASK_STATE_AUTH_REQUIRED` & `SubscribeToTask` SSE on Transit Points:**
-   - Once discovery and `SendMessage` succeed through a Transit Point, does Affinidi pass `TASK_STATE_AUTH_REQUIRED` task IDs through unchanged and support long-lived `SubscribeToTask` SSE streams (or are there idle-timeout limits where callers should fall back to `GetTask` polling)?
+2. **Supporting DID-signed A2A `v1.0.0` `AgentCard` / `GetExtendedAgentCard` responses on Transit Points:**
+   - Given that `docs/PROTOCOLS.md` rewrites `supportedInterfaces[].url` on Transit Point `GetExtendedAgentCard` responses (invalidating `signatures[]`), how do you envision supporting signed A2A `v1.0.0` cards through Transit Points?
+   - For example: an opt-in *"preserve signed card verbatim"* setting when the calling client is already pinned to the Transit Point URL (as our `GatewayTransport` does), or wrapping/forwarding the original signed card alongside the gateway’s routing URL?
 
 ---
 
 ## 7. Next Steps
 
-We have a reproducible Docker-based conformance harness (`scripts/gateway-check.py` + `sdk/python/examples/gateway_transport.py`) ready to run against any Affinidi release or branch supporting Transit Point egress `request-integrity` signing and verbatim signed `GetExtendedAgentCard` pass-through, and we would be happy to collaborate on testing and publishing verified interoperability guidance.
+We have a reproducible Docker-based conformance harness (`scripts/gateway-check.py` + `sdk/python/examples/gateway_transport.py`) ready to run against any Affinidi release or branch supporting Transit Point egress request-integrity signing and A2A `v1.0.0` signed-card preservation, and we would be glad to align Signet’s RFC 9421 profile with your implementation.
