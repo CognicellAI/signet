@@ -55,3 +55,17 @@ python sdk/python/examples/adk_live_probe.py
 ```
 
 The probe uses GLM 5.3 Flash via OpenRouter. It binds the local wallet destination to the ADK session and sends a plain-language question. ADK loads operations from the wallet's signed catalog. The probe checks GLM's tool choice, prompts for one approval covering two reads, and verifies a second signed invocation from a follow-up question. Use `--yes` to approve the disposable fixture automatically. The probe prints OpenRouter response IDs, signed wallet methods, provider results, and the model's answers. [Live run evidence](../../docs/operations/acceptance.md#live-google-adk-model-run)
+
+### Exercise a proof-signing gateway
+
+The [gateway transport example](examples/gateway_transport.py) binds a fixed
+gateway route to a verified wallet. Configure workload authentication on its
+HTTP client. The gateway must issue the request proof over its final outbound
+body and preserve the wallet's signed discovery card. If the gateway
+serializes the request again, it must report the final digest in the
+`Signet-Request-SHA256` response header used by the example.
+
+Run the Google ADK control with `python scripts/gateway-check.py` from the
+repository root after building the fixture and installing the SDK and ADK
+adapter. Add `--gateway <route> --configure` for a gateway run. See the
+[Affinidi Docker test and results](../../docs/research/affinidi-gateway-interop.md).
