@@ -101,4 +101,4 @@ uv run --script scripts/verify-wire.py
 python3 examples/finbrief/run.py --binary target/release/signet-core --mock-agent
 ```
 
-Use the [FinBrief guide](../../examples/finbrief/README.md) to run the same workflow with a real AGS signer and KennelAMS agent.
+Use the [FinBrief guide](../../examples/finbrief/README.md) to run the same workflow with a delegated HTTP signer and remote A2A peer agent.

@@ -31,7 +31,7 @@ For pass-through operations, authors preserve provider field names, types, and v
 
 ## Acceptance evidence
 
-On 5 December 2026, `cargo test --locked --all-features` passed all 22 tests at `8bd5ebf` (3 telemetry, 3 importer, 16 integration). All-target, all-feature Clippy passed with warnings denied. Independent wire verification passed the Ed25519, P-256, and AGS request-proof fixtures. [Wire verifier](../../scripts/verify-wire.py)
+On 5 December 2026, `cargo test --locked --all-features` passed all 22 tests at `8bd5ebf` (3 telemetry, 3 importer, 16 integration). All-target, all-feature Clippy passed with warnings denied. Independent wire verification passed the Ed25519, P-256, and delegated-signer request-proof fixtures. [Wire verifier](../../scripts/verify-wire.py)
 
 | Slice | Evidence |
 |---|---|
@@ -40,7 +40,7 @@ On 5 December 2026, `cargo test --locked --all-features` passed all 22 tests at 
 | Outbound MCP | A stateless MCP fixture exercised catalog selection, structured output projection, tool errors, rejected resource links and catalog notifications, and the explicit JSON text fallback. [Importer tests](../../src/bin/signet-import.rs) · [Connector integration tests](../../tests/support/connectors.rs) |
 | Headless OAuth | A loopback issuer exercised owner-authenticated initiation, PKCE, issuer and state validation, callback redaction, and singleflight token refresh. [Connector integration tests](../../tests/support/connectors.rs) |
 
-**Live provider evidence.** Bob’s staging KennelAMS DID agent used Alice’s disposable wallet and separate one-use grants to read a GitHub issue and post a comment. GitHub confirmed the projected issue state and the comment’s author, body, and destination. Cleanup deleted the comment and verified a subsequent 404. This run used bearer authentication. [Recorded task IDs and provider checks](../../connectors/README.md#acceptance-evidence)
+**Live provider evidence.** A gateway-backed DID agent used Alice’s disposable wallet and separate one-use grants to read a GitHub issue and post a comment. GitHub confirmed the projected issue state and the comment’s author, body, and destination. Cleanup deleted the comment and verified a subsequent 404. This run used bearer authentication. [Recorded task IDs and provider checks](../../connectors/README.md#acceptance-evidence)
 
 **Final acceptance on main.** The OAuth-backed Linear create and approved read returned the same provider-native ID, title, and URL. FinBrief saved the original agent task’s final response. The all-feature suite passed 24 tests and Clippy passed with warnings denied. [Run evidence](../operations/acceptance.md#declarative-connectors-on-main) · [Caller and provider transport decision](0011-a2a-wallet-ingress-and-provider-transports.md)
 

@@ -1,8 +1,8 @@
 # Google ADK & Signet Wallet interoperability research
 
-Research snapshot for 2026-12-06. Primary-source evaluation of whether **Google ADK (`google-adk`)** can communicate with **Signet Wallet (`signet-core`)** over A2A 1.0, and whether a third-party signer like **Affinidi / Agent Governance System (AGS)** is required.
+Research snapshot for 2026-12-06. Primary-source evaluation of whether **Google ADK (`google-adk`)** can communicate with **Signet Wallet (`signet-core`)** over A2A 1.0, and whether an external delegated HTTP signer / gateway is required.
 
-> **Repository revision note:** The active working tree is checked out at `13c82b6` (`feat/governed-outbound-a2a`). All Signet primary sources below were inspected on **`main` (`d1fb7c5`)** via `git show main:<path>`. Where `main` (`d1fb7c5`) differs materially from `13c82b6`—most notably `GetExtendedAgentCard` (`src/discovery.rs`), `InspectDiscoveryPeer` / `VerifyDiscovery` (`src/main.rs`), and the Cognition discovery middleware (`adapters/cognition/signet_peer/__init__.py`), which exist on `main` and are absent on `13c82b6`—those differences are explicitly noted.
+> **Repository note:** References `GetExtendedAgentCard` (`src/discovery.rs`), `InspectDiscoveryPeer` / `VerifyDiscovery` (`src/main.rs`), and the LangChain discovery middleware (`adapters/langchain/signet_peer/__init__.py`).
 
 ---
 
@@ -25,14 +25,14 @@ Research snapshot for 2026-12-06. Primary-source evaluation of whether **Google 
    Wrapping a thin Signet A2A 1.0 `httpx` JSON-RPC client inside an ADK `BaseToolset` + `LongRunningFunctionTool` (or `FunctionTool` + `BasePlugin` per `main:docs/proposals/authenticated-a2a-operation-discovery.md:117`) solves every mismatch:
    - Preserves exact JSON integers (`json.dumps(..., separators=(",", ":"))`), binds `content_sha256` over exact raw wire bytes right before `httpx` dispatch, verifies `did:webvh` + signed public/extended cards, disables streaming (`SendMessage` + `GetTask` polling), projects discovered `urn:signet:operation-discovery:v1` schemas into typed ADK tools, and maps `TASK_STATE_AUTH_REQUIRED` cleanly onto ADK's `LongRunningFunctionTool` pause/resume lifecycle.
 
-### Question 2: Do we need a 3rd-party signer like AGS?
+### Question 2: Do we need a 3rd-party delegated HTTP signer?
 
-**No.** AGS is an optional governance/custody deployment choice, not a protocol requirement. Signet authenticates callers via standard `did:webvh` + compact JWS (`request-proof+jwt` or `ags-request-proof+jwt`, `EdDSA` or `ES256`) and has **zero Signet-specific coupling to AGS** (`main:src/identity.rs`, `main:docs/v3-a2a-wallet-agent-proposal.md`). As proven by FinBrief's `--mock-agent` mode (`main:examples/finbrief/run.py`, `protocol.py`), Signet works end-to-end without AGS.
+**No.** An external delegated signer / gateway is an optional governance/custody deployment choice, not a protocol requirement. Signet authenticates callers via standard `did:webvh` + RFC 9421 or compact JWS (`request-proof+jwt` or `ags-request-proof+jwt`, `EdDSA` or `ES256`) and has **zero coupling to any specific signer** (`src/identity.rs`, `docs/v3-a2a-wallet-agent-proposal.md`). As proven by FinBrief's `--mock-agent` mode (`examples/finbrief/run.py`, `protocol.py`), Signet works end-to-end with local keys.
 
 For a Python/ADK runtime, there are **three concrete signing options**:
-1. **Pure-Python native `did:webvh` + Ed25519/P-256 JWS signer (recommended for standalone Python/ADK agents):** Uses `cryptography` (already a required dependency of `google-adk`) to mint `request-proof+jwt` in-process (<1 ms, zero subprocess locks, async-safe), paired with a published `did.jsonl`.
+1. **Pure-Python native `did:webvh` + Ed25519/P-256 signer (recommended for standalone Python/ADK agents):** Uses `cryptography` (already a required dependency of `google-adk`) to mint proofs in-process (<1 ms, zero subprocess locks, async-safe), paired with a published `did.jsonl`.
 2. **`signet-core` CLI sidecar (`init` / `sign-request` / `verify-wallet` / `verify-discovery`):** Zero custom crypto code in Python, exact parity with Signet's `didwebvh-rs` validator, but requires an exclusive directory file lock (`transfer::lock`) and subprocess spawn per HTTP call.
-3. **3rd-party HTTP signer / gateway (AGS):** Needed only when the deployment requires central organizational custody of agent `did:webvh` private keys, enterprise OAuth-to-DID policy enforcement, and outbound kill switches (`block_outbound_a2a`).
+3. **3rd-party HTTP signer / gateway:** Needed only when the deployment requires central organizational custody of agent `did:webvh` private keys, enterprise OAuth-to-DID policy enforcement, and outbound kill switches.
 
 ---
 
@@ -52,7 +52,7 @@ From `main:docs/contracts/a2a-v1.md` (§1) and `main:src/a2a.rs`:
 | `POST /a2a` limits | **64 KiB** body cap (`DefaultBodyLimit::max(64 * 1024)`), **40s** `REQUEST_TIMEOUT` in `public_guard`, 64 concurrent requests, 120 req/10s/IP | `main:src/a2a.rs:41-43,207,918-919` |
 | Supported JSON-RPC 2.0 methods | `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`, and `GetExtendedAgentCard` | `main:src/a2a.rs:487-495,513-762` |
 
-> **Branch note (`main` `d1fb7c5` vs `13c82b6`):** `GetExtendedAgentCard` (`src/a2a.rs:514-577`, `src/discovery.rs`), `InspectDiscoveryPeer` / `VerifyDiscovery` (`src/main.rs:153-168,183-230`), and `adapters/cognition/signet_peer/__init__.py` exist on `main` (`d1fb7c5`) and are not present in `13c82b6`.
+> **Note:** `GetExtendedAgentCard` (`src/a2a.rs`, `src/discovery.rs`), `InspectDiscoveryPeer` / `VerifyDiscovery` (`src/main.rs`), and `adapters/langchain/signet_peer/__init__.py` are implemented on `main`.
 
 ### 2.2 Message parts, payload schema, and task states
 
@@ -72,7 +72,7 @@ From `main:docs/contracts/a2a-v1.md` (§1) and `main:src/a2a.rs`:
 
 - **Header scheme (`Authorization: SignetProof <jws>` vs `Bearer <jws>`):**
   - `main:docs/contracts/a2a-v1.md` (§2–§3) documents `Authorization: SignetProof <compact_jws>`.
-  - In code, **both `main` (`src/runtime.rs:704-731,1177-1188`) and `13c82b6` (`src/runtime.rs:363-378,546-558`)** advertise *both* `bearer` (`scheme: "Bearer"`) and `signetProof` (`scheme: "SignetProof"`) in `AgentCard.securitySchemes` / `securityRequirements`, and `verify_a2a_inner` accepts both `Bearer ` and `SignetProof ` prefixes. (`main:docs/research/interoperability-candidates.md:5` explicitly notes this; new standalone clients should prefer `SignetProof` per the normative contract while recognizing gateways like AGS send `Bearer`.)
+  - Both `bearer` (`scheme: "Bearer"`) and `signetProof` (`scheme: "SignetProof"`) were tested (`signet-client` now standardizes on RFC 9421 + RFC 9530 by default, with `Bearer <request-proof+jwt>` for HTTP delegated signers).
 - **JWS Header (`main:src/identity.rs:86-92,420-444`):**
   - Strict `#[serde(deny_unknown_fields)]`: `{ "alg": "EdDSA" | "ES256", "typ": "request-proof+jwt" | "ags-request-proof+jwt", "kid": "<iss>#<fragment>" }`.
   - `kid` must resolve to an active `Multikey` under `authentication` or `assertionMethod` in the caller's validated `did:webvh` `did.jsonl` history (`src/identity.rs:277-301,420-444`).
@@ -90,17 +90,17 @@ From `main:docs/contracts/a2a-v1.md` (§1) and `main:src/a2a.rs`:
 
 ---
 
-## 3. How FinBrief works with vs. without AGS (and what native Python needs)
+## 3. How FinBrief works with vs. without a Delegated HTTP Signer
 
-| Dimension | FinBrief `--mock-agent` (No AGS) | FinBrief `--live-config` (With AGS + KennelAMS) | Pure-Python Native Signer (No AGS, No CLI Subprocess) |
+| Dimension | FinBrief `--mock-agent` (Local Keys) | FinBrief `--live-config` (Delegated Signer + Peer Agent) | Pure-Python Native Signer (No External Signer, No CLI Subprocess) |
 | --- | --- | --- | --- |
-| **Primary sources** | `main:examples/finbrief/run.py:100-105`, `protocol.py:93-144` | `main:examples/finbrief/run.py:95-99`, `protocol.py:87-93,127-132`, `governed.py`, `tests/ags_connect.py` | `main:src/identity.rs:66-165,404-491,533-680` |
-| **Identity custody** | `signet-core init` creates a `did:webvh` `LocalIdentity` in `wallet.age` + `did.jsonl`. | AGS holds the agent's `did:webvh` keys; FinBrief holds OAuth `client_credentials` secrets (`bearer(ags)` and `bearer(kennel)`). | App/agent holds an Ed25519 (or P-256) private key + serves/provides its `did:webvh` `did.jsonl`. |
-| **Connect proof (`peer-onboarding` / `request-integrity`)** | Spawns `signet-core sign-request` over `payload_json` bytes (`typ: "request-proof+jwt"`). | Calls `POST <ags.url>` (`.../identity-proofs`) with `purpose: "peer-onboarding"`, `recipient`, `content_sha256`, `nonce` (`typ: "ags-request-proof+jwt"`). | Signs compact JWS in-process with `cryptography` (`typ: "request-proof+jwt"`, `purpose: "request-integrity"` or `"peer-onboarding"`). |
-| **Runtime `/a2a` call path** | Direct `POST <wallet>/a2a` with `Authorization: SignetProof <jws>`. Uses `MOCK_SIGNER_LOCK` around `signet-core sign-request` because `src/main.rs:380` acquires an exclusive `transfer::lock` on `--dir`. | FinBrief calls KennelAMS (`governed.py`) with OAuth `Bearer` + `A2A-Extensions: .../outbound-peer/v1`; Agentgateway + outbound `ags-enforcement` hashes the JSON-RPC body, fetches a `request-integrity` proof from `ags-management`, and sends `Authorization: Bearer <ags-request-proof+jwt>` to Signet. | Direct `POST <wallet>/a2a` from ADK via `httpx` hook, signing `request-proof+jwt` in-memory (<1 ms, lock-free, async-safe). |
-| **Discovery & card verification** | Pipes `agent-card.json` + `did.jsonl` to `signet-core verify-wallet` (`protocol.py:101-111`). | FinBrief verifies wallet card/callback with `signet-core verify-wallet`; Cognition's `WalletActions` (`adapters/cognition/signet_peer/__init__.py:18-38,111-134`) shells out to `signet-core inspect-discovery-peer` and `verify-discovery`. | Either verify `signatures[0]` + `canonical_json_bytes` (`json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=False)`) + `did.jsonl` in Python, or call `signet-core` only for one-time `did:webvh` genesis/verification. |
+| **Primary sources** | `examples/finbrief/run.py`, `protocol.py` | `examples/finbrief/run.py`, `protocol.py`, `governed.py`, `tests/delegated_connect.py` | `src/identity.rs` |
+| **Identity custody** | `signet-core init` creates a `did:webvh` `LocalIdentity` in `wallet.age` + `did.jsonl`. | Delegated signer holds the agent's `did:webvh` keys; FinBrief holds OAuth `client_credentials` secrets (`bearer(signer)` and `bearer(peer_agent)`). | App/agent holds an Ed25519 (or P-256) private key + serves/provides its `did:webvh` `did.jsonl`. |
+| **Connect proof (`peer-onboarding` / `request-integrity`)** | Spawns `signet-core sign-request` over `payload_json` bytes (`typ: "request-proof+jwt"`). | Calls `POST <signer.url>` with `purpose: "peer-onboarding"`, `recipient`, `content_sha256`, `nonce`. | Signs compact JWS in-process with `cryptography` (`typ: "request-proof+jwt"`, `purpose: "request-integrity"` or `"peer-onboarding"`). |
+| **Runtime `/a2a` call path** | Direct `POST <wallet>/a2a` with `Authorization: SignetProof <jws>`. Uses `MOCK_SIGNER_LOCK` around `signet-core sign-request` because `src/main.rs` acquires an exclusive `transfer::lock` on `--dir`. | FinBrief calls the hosted peer agent (`governed.py`) with OAuth `Bearer` + `A2A-Extensions: .../outbound-peer/v1`; outbound gateway hashes the JSON-RPC body, fetches a `request-integrity` proof, and forwards to Signet. | Direct `POST <wallet>/a2a` from ADK via `httpx` hook, signing in-memory (<1 ms, lock-free, async-safe). |
+| **Discovery & card verification** | Pipes `agent-card.json` + `did.jsonl` to `signet-core verify-wallet` (`protocol.py`). | FinBrief verifies wallet card/callback with `signet-core verify-wallet`; LangChain's `WalletActions` (`adapters/langchain/signet_peer/__init__.py`) shells out to `signet-core inspect-discovery-peer` and `verify-discovery`. | Either verify `signatures[0]` + `canonical_json_bytes` (`json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=False)`) + `did.jsonl` in Python, or call `signet-core` only for one-time `did:webvh` genesis/verification. |
 
-**What a Python runtime needs to drop AGS and `signet-core` subprocesses completely:**
+**What a Python runtime needs to drop external signers and `signet-core` subprocesses completely:**
 1. **Per-request JWS signing (trivial in Python):** `cryptography` (`>=42`) is already a mandatory dependency of `google-adk` (`google/adk-python/pyproject.toml`). An Ed25519 private key signs `b64url(header) + "." + b64url(claims)` in ~10 lines of Python with zero new dependencies.
 2. **`did:webvh` log management & verification (non-trivial if replacing `signet-core` completely):** Signet requires the caller's `did:webvh` `did.jsonl` to be valid (`didwebvh-rs = "=0.7.0"` `DataIntegrityProof`, `SCID` binding, `Multikey` `z6Mk...`/`zDn...` encoding) and reachable over HTTPS (or mirrored locally via `--history-dir` in dev). A pragmatic split is to generate/rotate the agent's `did:webvh` log once (via `signet-core init` or a Python `did:webvh` library) and load the raw Ed25519 key in Python for zero-subprocess hot-path signing.
 
@@ -146,13 +146,13 @@ Inspected from `google/adk-python` (`pyproject.toml`, `constraints-3.11.txt`, `s
 | **DID & signed card / `GetExtendedAgentCard`** | Missing (`_resolve_agent_card` skips `signatures[0]` & extended card) | **Native** in `BaseToolset.get_tools` (`disable_invocation_cache=True`) or `BasePlugin.before_model_callback` |
 | **Model-invisible `(wallet_url, wallet_did)` binding** | Hard to isolate if parent LLM controls transfer text | **Native** via `ToolContext.state` / `ReadonlyContext.state` (app-written, never tool args) |
 | **`TASK_STATE_AUTH_REQUIRED` pause & `GetTask` resume** | Incompatible (`SendMessage` + `taskId` + `TextPart`) | **Native**: `LongRunningFunctionTool` pauses ADK runner with `task_id`; client polls `GetTask` and resumes with `FunctionResponse` |
-| **Per-operation typed tool calling (`peer_<op>`)** | Not supported without custom `context_builder` + `RequestInterceptor` | **Native** (mirrors `main:adapters/cognition/signet_peer/__init__.py`) |
+| **Per-operation typed tool calling (`peer_<op>`)** | Not supported without custom `context_builder` + `RequestInterceptor` | **Native** (mirrors `adapters/langchain/signet_peer/__init__.py`) |
 
 ---
 
 ## 5. Recommended Google ADK prototype architecture
 
-Follow the same 4-role separation documented in `main:docs/proposals/authenticated-a2a-operation-discovery.md` (§2, §5.1–§5.2) and `main:adapters/cognition/signet_peer/__init__.py`:
+Follow the same 4-role separation documented in `docs/proposals/authenticated-a2a-operation-discovery.md` (§2, §5.1–§5.2) and `adapters/langchain/signet_peer/__init__.py`:
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -176,7 +176,7 @@ Follow the same 4-role separation documented in `main:docs/proposals/authenticat
 │ SignetA2aClient (httpx.AsyncClient + in-process SignetSigner)           │
 │  • Serializes JSON-RPC 2.0 compact UTF-8 (preserving Python int types)  │
 │  • Hashes exact request bytes -> content_sha256                         │
-│  • Signs request-proof+jwt with Ed25519 (cryptography) or calls AGS     │
+│  • Signs request-proof+jwt with Ed25519 (cryptography) or HTTP signer  │
 │  • Sends POST /a2a with A2A-Version: 1.0 + Authorization: SignetProof   │
 └───────────────────────────────┬─────────────────────────────────────────┘
                                 ▼
@@ -185,7 +185,7 @@ Follow the same 4-role separation documented in `main:docs/proposals/authenticat
 
 ### Concrete implementation choices for the prototype
 
-1. **Signer seam (`SignetProofSigner` protocol):** Start with an **in-process Ed25519 `cryptography` signer** backed by a `did:webvh` identity initialized once via `signet-core init` (no runtime `signet-core` subprocesses, no AGS dependency). Keep an `AgsProofSigner` implementation behind the same `async def sign(wallet_did: str, raw_body: bytes) -> str` interface so enterprise deployments can swap in AGS without touching ADK tools.
+1. **Signer seam (`ProofSigner` protocol):** Start with an **in-process Ed25519 `cryptography` signer** backed by a `did:webvh` identity initialized once via `signet-core init` (no runtime `signet-core` subprocesses, no external signer dependency). Keep an `HttpProofSigner` implementation behind the same interface so enterprise deployments can swap in a remote HTTP signer without touching ADK tools.
 2. **Transport:** Use `httpx.AsyncClient` directly for A2A 1.0 JSON-RPC (`SendMessage`, `GetTask`, `GetExtendedAgentCard`) with `streaming=False` so integers stay JSON integers (`i64`) and `content_sha256` hashes exact final bytes. (Alternatively, if `a2a-sdk` 1.x is required for policy/compliance reasons, apply an `httpx` request hook *and* ensure `SendMessageRequest` payloads avoid `google.protobuf.Struct` int-to-float coercion—e.g. via a custom `ClientTransport` registered on `ClientFactory.register("JSONRPC", ...)`.)
 3. **Approval pause/resume:** Wrap each projected `peer_<op_slug>` tool as a `LongRunningFunctionTool` (`google.adk.tools.LongRunningFunctionTool`). On `TASK_STATE_COMPLETED`, return the verified artifact payload directly; on `TASK_STATE_AUTH_REQUIRED`, return `{"status": "auth_required", "task_id": ..., "message": ...}` to pause the ADK invocation cleanly while the host polls Signet `GetTask` and resumes ADK with a `FunctionResponse` (matching `adk.dev/tools-custom/function-tools/#long-run-tool`).
 
@@ -193,7 +193,7 @@ Follow the same 4-role separation documented in `main:docs/proposals/authenticat
 
 ## Primary sources cited
 
-- **Signet (`main` `d1fb7c5`):** `docs/contracts/a2a-v1.md`, `src/a2a.rs`, `src/runtime.rs`, `src/identity.rs`, `src/discovery.rs`, `src/policy.rs`, `src/main.rs`, `Cargo.toml`, `examples/finbrief/{README.md,run.py,protocol.py,governed.py,tests/ags_connect.py}`, `adapters/cognition/signet_peer/__init__.py`, `docs/research/interoperability-candidates.md`, `docs/v3-a2a-wallet-agent-proposal.md`, `docs/proposals/authenticated-a2a-operation-discovery.md`, `docs/proposals/governed-outbound-a2a-architecture.md`.
+- **Signet:** `docs/contracts/a2a-v1.md`, `src/a2a.rs`, `src/runtime.rs`, `src/identity.rs`, `src/discovery.rs`, `src/policy.rs`, `src/main.rs`, `Cargo.toml`, `examples/finbrief/{README.md,run.py,protocol.py,governed.py,tests/delegated_connect.py}`, `adapters/langchain/signet_peer/__init__.py`, `docs/research/interoperability-candidates.md`, `docs/v3-a2a-wallet-agent-proposal.md`, `docs/proposals/authenticated-a2a-operation-discovery.md`, `docs/proposals/governed-outbound-a2a-architecture.md`.
 - **Google ADK (`google/adk-python` `main`, PyPI `google-adk==2.16.0`):** [`pyproject.toml`](https://github.com/google/adk-python/blob/main/pyproject.toml), [`constraints-3.11.txt`](https://github.com/google/adk-python/blob/main/constraints-3.11.txt), [`src/google/adk/a2a/_compat.py`](https://github.com/google/adk-python/blob/main/src/google/adk/a2a/_compat.py), [`src/google/adk/a2a/agent/_remote_a2a_agent.py`](https://github.com/google/adk-python/blob/main/src/google/adk/a2a/agent/_remote_a2a_agent.py), [`src/google/adk/a2a/agent/utils.py`](https://github.com/google/adk-python/blob/main/src/google/adk/a2a/agent/utils.py), [`src/google/adk/a2a/converters/part_converter.py`](https://github.com/google/adk-python/blob/main/src/google/adk/a2a/converters/part_converter.py), [`src/google/adk/a2a/converters/to_adk_event.py`](https://github.com/google/adk-python/blob/main/src/google/adk/a2a/converters/to_adk_event.py), [`src/google/adk/tools/long_running_tool.py`](https://github.com/google/adk-python/blob/main/src/google/adk/tools/long_running_tool.py), [`src/google/adk/tools/base_toolset.py`](https://github.com/google/adk-python/blob/main/src/google/adk/tools/base_toolset.py), [`src/google/adk/plugins/base_plugin.py`](https://github.com/google/adk-python/blob/main/src/google/adk/plugins/base_plugin.py), [`docs/guides/a2a/agent/config/index.md`](https://github.com/google/adk-python/blob/main/docs/guides/a2a/agent/config/index.md), [ADK Docs: Consuming a remote agent via A2A](https://adk.dev/a2a/quickstart-consuming/), [ADK Docs: Function tools & LongRunningFunctionTool](https://adk.dev/tools-custom/function-tools/).
 - **A2A Python SDK (`a2aproject/a2a-python` `main`, PyPI `a2a-sdk==1.4.0`):** [`src/a2a/client/client.py`](https://github.com/a2aproject/a2a-python/blob/main/src/a2a/client/client.py), [`src/a2a/client/client_factory.py`](https://github.com/a2aproject/a2a-python/blob/main/src/a2a/client/client_factory.py), [`src/a2a/client/card_resolver.py`](https://github.com/a2aproject/a2a-python/blob/main/src/a2a/client/card_resolver.py), [`src/a2a/client/transports/jsonrpc.py`](https://github.com/a2aproject/a2a-python/blob/main/src/a2a/client/transports/jsonrpc.py), [`src/a2a/client/transports/http_helpers.py`](https://github.com/a2aproject/a2a-python/blob/main/src/a2a/client/transports/http_helpers.py), [`src/a2a/utils/constants.py`](https://github.com/a2aproject/a2a-python/blob/main/src/a2a/utils/constants.py).
 - **HTTPX (`encode/httpx`):** [`httpx/_auth.py`](https://github.com/encode/httpx/blob/master/httpx/_auth.py), [`httpx/_client.py`](https://github.com/encode/httpx/blob/master/httpx/_client.py).

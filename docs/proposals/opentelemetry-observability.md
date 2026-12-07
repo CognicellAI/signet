@@ -9,7 +9,7 @@
 
 ## 1. Executive Summary & Design Principles
 
-Signet is an owner-controlled, lightweight single-binary (`~9.0 MB`, `<10 MB` best-effort target) `did:webvh` Wallet Agent. When running in compliance-sensitive or multi-agent environments (such as FinBrief + KennelAMS + AGS), owners and security investigators need complete **connection stories** and **5-Ws forensic accountability** (Who, What, When, Where, Why) across onboarding, grants, invocations, perimeter rejections, and `did:webvh` portability—without turning `policy.sqlite` into a long-term audit database.
+Signet is an owner-controlled, lightweight single-binary (`~9.0 MB`, `<10 MB` best-effort target) `did:webvh` Wallet Agent. When running in compliance-sensitive or multi-agent environments (such as FinBrief behind an outbound gateway and delegated signer), owners and security investigators need complete **connection stories** and **5-Ws forensic accountability** (Who, What, When, Where, Why) across onboarding, grants, invocations, perimeter rejections, and `did:webvh` portability—without turning `policy.sqlite` into a long-term audit database.
 
 Signet acts as a **stateless, standard OpenTelemetry (OTel) signal producer** paired with bounded in-memory ring buffers for the live Wallet UI, leaving long-term retention, indexing, and WORM archiving to downstream OTel/SIEM backends:
 
@@ -46,7 +46,7 @@ Signet reads standard OTel environment variables (with CLI overrides on `signet-
 
 ### 3.1 Resource & W3C Trace Context (`POST /v1/traces`)
 - **OTel Resource attributes:** `service.name`, `service.version`, `signet.wallet_scid`, plus `service.instance.id` (one UUID v4 generated per process boot, paired with monotonic `seq` on every log record as `(instance_id, seq)` per RFC 5848 `RSID`/`FMN`).
-- **Inbound propagation:** Every request on `POST /a2a` and `/api/v1/*` parses an incoming `traceparent` header (`00-<32-hex-trace-id>-<16-hex-span-id>-<2-hex-flags>`) when valid, or generates a fresh 128-bit `trace_id` and 64-bit `span_id`. Responses (including `401`/`403`/`429` perimeter rejections) echo `traceparent` so upstream callers (FinBrief, Cognition, AGS) correlate directly.
+- **Inbound propagation:** Every request on `POST /a2a` and `/api/v1/*` parses an incoming `traceparent` header (`00-<32-hex-trace-id>-<16-hex-span-id>-<2-hex-flags>`) when valid, or generates a fresh 128-bit `trace_id` and 64-bit `span_id`. Responses (including `401`/`403`/`429` perimeter rejections) echo `traceparent` so upstream callers (FinBrief, agent runtimes, gateways) correlate directly.
 - **OTel SemConv alignment (per [standards review](../research/security-observability-standards.md)):**
   - **JSON-RPC spans (`signet.a2a.request`):** set `rpc.system.name = "jsonrpc"` (Stable), `jsonrpc.protocol.version = "2.0"`, `jsonrpc.request.id` (when non-null), `rpc.status_code` (string, e.g. `"-32602"`, replacing deprecated `rpc.jsonrpc.error_code`), and `rpc.method = "_OTHER"` + bounded `rpc.method_original` for unrecognized methods. Set `error.type` **only** when `outcome != "ok"`.
   - **HTTP ingress attributes:** record `http.request.method`, `http.response.status_code`, `server.address`, `server.port`, `network.peer.address`, and `client.address` at the HTTP layer (not on pure RPC semantics per SemConv #3488).

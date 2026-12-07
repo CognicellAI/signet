@@ -3,6 +3,13 @@ name = "signet-core"
 default-run = "signet-core"
 version = "0.2.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Owner-controlled A2A 1.0 Wallet Agent and portable did:webvh credential vault"
+repository = "https://github.com/CognicellAI/signet"
+homepage = "https://cognicellai.github.io/signet/"
+readme = "README.md"
+keywords = ["a2a", "did", "wallet", "agent", "authorization"]
+categories = ["cryptography", "authentication", "web-programming"]
 publish = false
 
 [dependencies]

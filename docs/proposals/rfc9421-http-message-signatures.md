@@ -9,14 +9,14 @@
 
 Today, Signet authenticates every `POST /a2a` call using `Authorization: Bearer <compact_jws>` carrying `typ: "request-proof+jwt"` (or `"ags-request-proof+jwt"`) and a `content_sha256` claim. While compact JWS is easy for bespoke SDKs, live testing against Affinidi Agent Gateway `v1.0.11` (`docs/research/affinidi-gateway-interop-report.md`) highlighted two real ecosystem problems:
 
-1. **Not an IANA-registered standard:** `request-proof+jwt` is a Signet/AGS convention rather than an IETF RFC, giving third-party gateways little incentive to add native support.
+1. **Not an IANA-registered standard:** `request-proof+jwt` is a custom convention rather than an IANA/IETF RFC, giving third-party gateways little incentive to add native support.
 2. **`Authorization` header collisions:** Many outbound proxies and Transit Points strip, overwrite, or reserve the `Authorization` header for OAuth/workload tokens.
 
 Meanwhile, the IETF already publishes the exact standard for signing HTTP request bodies and metadata: **RFC 9421 (HTTP Message Signatures)** paired with **RFC 9530 (`Content-Digest`)** and **RFC 8941 (Structured Fields)**.
 
 ## 2. Decision: Adopt RFC 9421 + RFC 9530 as Signet’s Primary HTTP Proof Profile
 
-Support **RFC 9421 + RFC 9530** on `POST /a2a` alongside existing `Authorization: Bearer <request-proof+jwt>` (kept for AGS and backward compatibility during transition), producing the **exact same internal `VerifiedProof`** so `PolicyStore`, `PolicyDecisionPoint`, `CapabilityAdapter`, `GetExtendedAgentCard`, and `TelemetrySink` require **zero architectural changes**.
+Support **RFC 9421 + RFC 9530** on `POST /a2a` alongside existing `Authorization: Bearer <request-proof+jwt>` (kept for backward compatibility with existing delegated signers), producing the **exact same internal `VerifiedProof`** so `PolicyStore`, `PolicyDecisionPoint`, `CapabilityAdapter`, `GetExtendedAgentCard`, and `TelemetrySink` require **zero architectural changes**.
 
 ### 2.1 Wire Profile (`POST /a2a`)
 
@@ -59,7 +59,7 @@ The exact ASCII byte string signed and verified is:
 ### 2.4 What Remains Compact JWS (Already Standard)
 - **Signed A2A `AgentCard` / `GetExtendedAgentCard`:** A2A `v1.0.0` specifies JWS `signatures[]` over RFC 8785 JCS.
 - **Browser-mediated Connect (`SignedConnectRequest` / `connect_proof`):** Redirected JSON envelopes, not direct HTTP calls (RFC 7515 compact JWS).
-- **`Authorization: Bearer <request-proof+jwt>` / `ags-request-proof+jwt`:** Kept as a supported proof profile on `/a2a` so existing AGS / KennelAMS integrations continue working seamlessly until upgraded.
+- **`Authorization: Bearer <request-proof+jwt>` / `ags-request-proof+jwt`:** Kept as a supported proof profile on `/a2a` so existing delegated-signer integrations continue working seamlessly until upgraded.
 
 ### 2.5 Agent Card Discovery Advertisement
 Update `sign_card` (`src/runtime.rs`, shared by public `/.well-known/agent-card.json` and `GetExtendedAgentCard`) under `urn:signet:protocol:v1` to advertise both profiles:

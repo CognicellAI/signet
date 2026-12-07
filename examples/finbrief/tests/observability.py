@@ -129,7 +129,7 @@ def capture(binary, live_config, setup, week_seconds):
                     secrets.extend([obj["access_key"], obj["secret_key"]])
             if live_config:
                 config = json.loads(Path(live_config).read_text())
-                for service in ("ags", "kennel"):
+                for service in ("signer", "peer_agent"):
                     settings = config[service]
                     for key in ("client_secret_file", "bearer_file"):
                         if key in settings:

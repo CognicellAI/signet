@@ -404,8 +404,9 @@ pub fn sigv4_presign_get(
         .join("&");
 
     let canonical_headers = format!("host:{host_header}\n");
-    let canonical_request =
-        format!("GET\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\nhost\nUNSIGNED-PAYLOAD");
+    let canonical_request = format!(
+        "GET\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\nhost\nUNSIGNED-PAYLOAD"
+    );
 
     let hashed_req = hex::encode(Sha256::digest(canonical_request.as_bytes()));
     let string_to_sign = format!(
@@ -413,7 +414,10 @@ pub fn sigv4_presign_get(
         now.format("%Y%m%dT%H%M%SZ")
     );
 
-    let k_date = hmac_sha256(format!("AWS4{secret_key}").as_bytes(), date_stamp.as_bytes())?;
+    let k_date = hmac_sha256(
+        format!("AWS4{secret_key}").as_bytes(),
+        date_stamp.as_bytes(),
+    )?;
     let k_region = hmac_sha256(&k_date, region.as_bytes())?;
     let k_service = hmac_sha256(&k_region, b"s3")?;
     let k_signing = hmac_sha256(&k_service, b"aws4_request")?;
@@ -421,6 +425,8 @@ pub fn sigv4_presign_get(
 
     let mut out = base;
     out.set_path(&canonical_uri);
-    out.set_query(Some(&format!("{canonical_query}&X-Amz-Signature={signature}")));
+    out.set_query(Some(&format!(
+        "{canonical_query}&X-Amz-Signature={signature}"
+    )));
     Ok(out.to_string())
 }

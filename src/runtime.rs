@@ -1179,8 +1179,12 @@ impl WalletService {
         proof_headers: &RequestProofHeaders,
         raw_body: &[u8],
     ) -> Result<(Header, RequestProofClaims)> {
-        self.verify_a2a_request_traced(proof_headers, raw_body, &TraceContext::from_traceparent(None))
-            .await
+        self.verify_a2a_request_traced(
+            proof_headers,
+            raw_body,
+            &TraceContext::from_traceparent(None),
+        )
+        .await
     }
 
     pub async fn verify_a2a_request_traced(
@@ -1286,19 +1290,13 @@ impl WalletService {
         .iter()
         .any(|values| values.len() > 1)
         {
-            return Err((
-                anyhow!("duplicate proof header"),
-                "duplicate_header",
-                None,
-            ));
+            return Err((anyhow!("duplicate proof header"), "duplicate_header", None));
         }
         let bearer = authorization.first().map(String::as_str);
         let has_http_signature = !signature.is_empty() || !signature_input.is_empty();
         match (bearer, has_http_signature) {
             (Some(_), true) => Err((
-                anyhow!(
-                    "request carries both Authorization and RFC 9421 signature headers"
-                ),
+                anyhow!("request carries both Authorization and RFC 9421 signature headers"),
                 "dual_authentication",
                 None,
             )),
@@ -1338,10 +1336,18 @@ impl WalletService {
         (anyhow::Error, &'static str, Option<String>),
     > {
         let sig_input_raw = signature_input.ok_or_else(|| {
-            (anyhow!("missing Signature-Input header"), "malformed_signature_input", None)
+            (
+                anyhow!("missing Signature-Input header"),
+                "malformed_signature_input",
+                None,
+            )
         })?;
         let sig_raw = signature.ok_or_else(|| {
-            (anyhow!("missing Signature header"), "malformed_signature", None)
+            (
+                anyhow!("missing Signature header"),
+                "malformed_signature",
+                None,
+            )
         })?;
         let parsed = identity::parse_http_message_signature(sig_input_raw, sig_raw)
             .map_err(|e| (anyhow!("{e}"), e.reason, None))?;
@@ -1354,9 +1360,8 @@ impl WalletService {
                 issuer.clone(),
             )
         })?;
-        let digest = identity::parse_content_digest_value(digest_value).map_err(|e| {
-            (anyhow!("{e}"), e.reason, issuer.clone())
-        })?;
+        let digest = identity::parse_content_digest_value(digest_value)
+            .map_err(|e| (anyhow!("{e}"), e.reason, issuer.clone()))?;
         if !bool::from(subtle::ConstantTimeEq::ct_eq(
             digest.as_slice(),
             &identity::sha256_bytes(raw_body)[..],
@@ -1404,7 +1409,9 @@ impl WalletService {
                 &[identity::REQUEST_INTEGRITY_PURPOSE],
             )
             .map_err(|reason| (anyhow!(reason), reason, Some(iss.clone())))?;
-        let rec = self.authorize_enrolled_agent(&claims.iss, Some(&hdr.kid), trace).await?;
+        let rec = self
+            .authorize_enrolled_agent(&claims.iss, Some(&hdr.kid), trace)
+            .await?;
         identity::verify_http_message_signature(
             &parsed,
             digest_value,
@@ -1470,7 +1477,10 @@ impl WalletService {
         Ok((hdr, claims))
     }
 
-    async fn record_proof_nonce(&self, claims: &RequestProofClaims) -> std::result::Result<(), (anyhow::Error, &'static str, Option<String>)> {
+    async fn record_proof_nonce(
+        &self,
+        claims: &RequestProofClaims,
+    ) -> std::result::Result<(), (anyhow::Error, &'static str, Option<String>)> {
         let fresh_nonce = self
             .store
             .record_nonce(&claims.iss, &claims.jti, claims.exp + 30)
@@ -1491,10 +1501,7 @@ impl WalletService {
         iss: &str,
         kid: Option<&str>,
         trace: &TraceContext,
-    ) -> std::result::Result<
-        AgentRecord,
-        (anyhow::Error, &'static str, Option<String>),
-    > {
+    ) -> std::result::Result<AgentRecord, (anyhow::Error, &'static str, Option<String>)> {
         self.ensure_fresh_projection(iss, kid, trace)
             .await
             .map_err(|e| {

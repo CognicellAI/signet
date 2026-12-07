@@ -1,7 +1,7 @@
 # Signet × Affinidi Agent Gateway Interoperability Report
 
 > **Date:** 7 December 2026  
-> **Prepared for:** Affinidi Agent Gateway Engineering Team  
+> **Topic:** Public Interoperability Testing with Affinidi Agent Gateway `v1.0.11`  
 > **Tested Versions:** Affinidi Agent Gateway `v1.0.11` (`ghcr.io/affinidi-ai/agent-gateway@sha256:281e686948ac5ca77de9c261f2be31fb69a9cd36125d6ea90b94550a8b26be7c`, tag `v1.0.11`, commit `bccd37db21c7c062bedf9bcfd7f69baff4ae1cbe`) · Signet `425d9a2` for the bearer tests and `f93a7fc` plus the RFC 9421 canonicalization fix for the retest (A2A `v1.0.0` JSON-RPC) · Google ADK `2.16.0` · `a2a-sdk 1.4.0`
 
 ---
@@ -105,7 +105,7 @@ The Transit Point passed the client-signed request. Signed discovery and gateway
 
 ---
 
-## 6. Two Questions for the Affinidi Engineering Team
+## 6. Open Interoperability Questions
 
 1. **Standards-based HTTP body-integrity signing on Transit Points (IETF RFC 9421 + RFC 9530):**
    - Do you have plans to support **RFC 9421 (`Signature` / `Signature-Input`) + RFC 9530 (`Content-Digest`)**—or a generic post-serialization egress signing hook (WASM / HTTP callout / configurable explicit-`typ` JWS)—on **Transit Points** using the managed agent’s `did:webvh` key?

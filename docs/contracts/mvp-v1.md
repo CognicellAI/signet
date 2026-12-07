@@ -38,7 +38,7 @@ The owner control plane binds exclusively to loopback, enforces strict `Host` va
 
 ## Call a tool (`POST /v1/invoke` or `/mcp`)
 
-Agents can call either the direct JSON endpoint `POST /v1/invoke` (`{"op": "...", "args": {...}}` with `Signet-Intent: <jws>`) or standard MCP Streamable HTTP at `/mcp` (sending one `Signet-Intent` header on `tools/call`; tool schemas are served dynamically from `ProviderRegistry`). Outside MCP builders can also wrap any existing MCP client using `archive/v2/scripts/mcp-signing-proxy.py`.
+Agents can call either the direct JSON endpoint `POST /v1/invoke` (`{"op": "...", "args": {...}}` with `Signet-Intent: <jws>`) or standard MCP Streamable HTTP at `/mcp` (sending one `Signet-Intent` header on `tools/call`; tool schemas are served dynamically from `ProviderRegistry`).
 
 | JWS field | Value or rule |
 |---|---|

@@ -31,29 +31,29 @@ A demo week lasts 60 seconds. Use `--week-seconds 604800` for a weekly cadence. 
 
 ## Live integration
 
-Supply a private JSON configuration in this shape. Use absolute paths. Obtain Bob’s DID and history through the agent’s published Agent Card and DID record. Configure the AGS identity-proof permission for Bob’s exact organization, tenant, agent, and the FinBrief workload. Newly created demo wallets have new DIDs each launch. AGS supports a policy-scoped `did:webvh:*` recipient rule for that use case.
+Supply a private JSON configuration in this shape. Use absolute paths. Obtain Bob’s DID and history through the agent’s published Agent Card and DID record. Configure the delegated HTTP signer permission for Bob’s exact organization, tenant, agent, and the FinBrief workload. Newly created demo wallets have new DIDs each launch, so configure a policy-scoped `did:webvh:*` recipient rule if your signer restricts recipients.
 
 ```json
 {
   "agent_did": "did:webvh:SCID:example.org:identity:bob",
   "agent_history_file": "/private/demo/bob.did.jsonl",
-  "ags": {
-    "url": "https://ags.example.org/v1/operator/agents/AGENT_ID/identity-proofs",
+  "signer": {
+    "url": "https://signer.example.org/v1/operator/agents/AGENT_ID/identity-proofs",
     "binding": {"organization_id":"ORG_ID","tenant_id":"TENANT_ID","agent_id":"AGENT_ID"},
     "token_url": "https://auth.example.org/realms/demo/protocol/openid-connect/token",
     "client_id": "finbrief-proof-requester",
-    "client_secret_file": "/private/demo/ags.secret"
+    "client_secret_file": "/private/demo/signer.secret"
   },
-  "kennel": {
+  "peer_agent": {
     "url": "https://bob.example.org/a2a",
     "token_url": "https://auth.example.org/realms/demo/protocol/openid-connect/token",
     "client_id": "agent-scoped-client",
-    "client_secret_file": "/private/demo/kennel.secret"
+    "client_secret_file": "/private/demo/peer-agent.secret"
   }
 }
 ```
 
-Each client can alternatively read a short-lived token from its own `bearer_file`. FinBrief requests an onboarding proof over the exact Connect bytes. AGS enforcement obtains request-integrity proofs for the agent’s governed wallet calls. It calls the configured Kennel endpoint with an agent-scoped OAuth credential, sends the CSV in a new A2A message per customer and run, and reads the returned finding. The credentials have separate purposes.
+Each client can alternatively read a short-lived token from its own `bearer_file`. FinBrief requests an onboarding proof over the exact Connect bytes. The outbound gateway obtains request-integrity proofs for the agent’s governed wallet calls. It calls the configured peer-agent endpoint with an agent-scoped OAuth credential, sends the CSV in a new A2A message per customer and run, and reads the returned finding. The credentials have separate purposes.
 
 The launcher starts a loopback S3-compatible GET fixture by default. It verifies the SigV4 signature, host, object, expiry, and per-bucket key before returning the CSV. To use an existing path-style S3-compatible service, add a top-level `storage` mapping with an entry for each of `alice` and `carol`. Each entry has `bucket` and `credential_file`. The file contains a Signet S3 credential with `type`, `region`, `endpoint`, `access_key`, and `secret_key`. Place a `weekly-close.csv` with columns `account,variance_usd` in each bucket. The built-in browser acceptance uses the Acme and Beta values above.
 
@@ -69,17 +69,17 @@ FINBRIEF_PLAYWRIGHT=/tmp/finbrief-browser/node_modules/@playwright/test \
   node examples/finbrief/tests/acceptance.cjs /path/printed/by/launcher/logins.json
 ```
 
-Run the Connect contract check against a real AGS workload separately. It creates fresh wallets on ephemeral ports, obtains real HTTP signatures, checks byte tampering, inspects twice, confirms once, verifies the signed callback, and rejects replay with both the original and a newly signed proof.
+Run the Connect contract check against a delegated HTTP signer separately. It creates fresh wallets on ephemeral ports, obtains real HTTP signatures, checks byte tampering, inspects twice, confirms once, verifies the signed callback, and rejects replay with both the original and a newly signed proof.
 
 ```sh
-python3 examples/finbrief/tests/ags_connect.py --live-config /path/to/finbrief-dev.json
+python3 examples/finbrief/tests/delegated_connect.py --live-config /path/to/finbrief-dev.json
 ```
 
 ### Governed hosted runs
 
-The live backend uses its AGS credential only for the `peer-onboarding` proof at Connect. It authenticates to the Kennel agent with its own scoped access credential to start, poll and resume each review. Select that credential under **Configure → Runtime → Outbound A2A**, publish the revision, and verify the agent card advertises `https://cognicellai.com/extensions/outbound-peer/v1`. The access credential needs Send messages and Read tasks.
+The live backend uses its delegated-signer credential only for the `peer-onboarding` proof at Connect. It authenticates to the remote peer agent with its own scoped access credential to start, poll and resume each review, and expects the agent card to advertise `https://cognicellai.com/extensions/outbound-peer/v1` with permissions to send messages and read tasks.
 
-Provide two publicly reachable wallet endpoints under `wallets` when the agent runs remotely. Each entry has a `public_url` (HTTPS) and a local `listen_port` for its public wallet listener. Route the public wallet paths to that port. The owner API, customer logins, and storage credentials stay on loopback. For example, Alice and Carol can use two path prefixes on a shared public host with separate local listeners. The scheduler stores the verified endpoint and wallet DID on Connect and binds them to the new Kennel task. Each customer has separate, persistent A2A contexts for wallet operations and CSV analysis. Each scheduled review starts a new task. FinBrief sends the tool arguments as exact JSON text so integer grant bounds keep their type. On wake-up it uses the saved parent task and context. A lost task creation response stops that run to avoid duplicate issuance. The app checks the returned link against the customer's configured object and the storage service verifies the signature. Use synthetic CSVs for a shared-agent demo.
+Provide two publicly reachable wallet endpoints under `wallets` when the agent runs remotely. Each entry has a `public_url` (HTTPS) and a local `listen_port` for its public wallet listener. Route the public wallet paths to that port. The owner API, customer logins, and storage credentials stay on loopback. For example, Alice and Carol can use two path prefixes on a shared public host with separate local listeners. The scheduler stores the verified endpoint and wallet DID on Connect and binds them to the new peer task. Each customer has separate, persistent A2A contexts for wallet operations and CSV analysis. Each scheduled review starts a new task. FinBrief sends the tool arguments as exact JSON text so integer grant bounds keep their type. On wake-up it uses the saved parent task and context. A lost task creation response stops that run to avoid duplicate issuance. The app checks the returned link against the customer's configured object and the storage service verifies the signature. Use synthetic CSVs for a shared-agent demo.
 
 ### Verify the wallet timeline against OTLP
 

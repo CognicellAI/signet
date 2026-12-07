@@ -95,8 +95,8 @@ class Demo:
         if self.live:
             did = self.live["agent_did"]
             history = Path(self.live["agent_history_file"])
-            app["ags"] = self.live["ags"]
-            app["kennel"] = self.live["kennel"]
+            app["signer"] = self.live["signer"]
+            app["peer_agent"] = self.live["peer_agent"]
         else:
             directory = self.state / "agent"
             password = save(self.state / "agent.pass", nonce())
@@ -163,7 +163,7 @@ class Demo:
             proc = self.spawn(sys.executable, "web.py", save(self.state / (role + ".json"), config))
             wait_url(config["origin"], proc)
         self.logins = {"app": app["passwords"], "wallet": ui["passwords"]}
-        mode_label = f"{'AGS' if self.live else 'local signer'} · {'KennelAMS' if 'kennel' in app else 'deterministic analyzer'}"
+        mode_label = f"{'delegated signer' if self.live else 'local signer'} · {'remote peer agent' if 'peer_agent' in app else 'deterministic analyzer'}"
         ov_cfg = {
             "origin": self.overview,
             "app_origin": self.app,
@@ -194,7 +194,7 @@ class Demo:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--live-config", help="private JSON for a real AGS workload and Kennel agent")
+    mode.add_argument("--live-config", help="private JSON for a delegated HTTP signer and remote A2A peer agent")
     mode.add_argument("--mock-agent", action="store_true", help="local DID signer and deterministic analyzer")
     parser.add_argument("--binary", default=REPO / "target/debug/signet-core")
     parser.add_argument("--overview-port", type=int, default=8787)

@@ -2,7 +2,7 @@
 
 Research snapshot for 2026-12-05. These are integration candidates identified from published interfaces. Live compatibility remains to be tested for each candidate.
 
-Signet’s current contract combines A2A 1.0 JSON-RPC, a signed Agent Card, and a connected `did:webvh` identity. Each wallet call needs a fresh proof bound to the wallet DID and the exact serialized body. The client also needs to handle owner approval and retain the Signet task ID. Some builds also accept the AGS proof as a Bearer credential. Use the exact authentication profile advertised and supported by the wallet under test. [Signet wire contract](../contracts/a2a-v1.md)
+Signet’s current contract combines A2A 1.0 JSON-RPC, a signed Agent Card, and a connected `did:webvh` identity. Each wallet call needs a fresh proof bound to the wallet DID and the exact serialized body. The client also needs to handle owner approval and retain the Signet task ID. Signet supports RFC 9421 + RFC 9530 headers as well as `request-proof+jwt` / `ags-request-proof+jwt` Bearer credentials. Use the exact authentication profile advertised and supported by the wallet under test. [Signet wire contract](../contracts/a2a-v1.md)
 
 ## Candidates
 

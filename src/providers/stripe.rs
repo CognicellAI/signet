@@ -360,7 +360,8 @@ impl StripeRefundAdapter {
         let policy: StripeRefundGrantTarget = serde_json::from_value(grant_target.clone())?;
         let call = StripeRefund::parse(args.clone())?;
         let origin = egress.resolve_origin(STRIPE_ORIGIN)?;
-        let idem = idempotency_key.ok_or_else(|| anyhow!("missing deterministic idempotency_key"))?;
+        let idem =
+            idempotency_key.ok_or_else(|| anyhow!("missing deterministic idempotency_key"))?;
 
         // 1. Pre-flight verification BEFORE mutating Stripe: fetch the charge from `/v1/charges/{charge}`
         //    to verify actual currency and cumulative `amount_refunded`.
