@@ -2,6 +2,10 @@
 
 A pack is a directory containing `pack.json` and reviewed JSON manifests. The index names each operation, its manifest file, its canonical SHA-256 digest, and its eligibility for authenticated discovery. The wallet installs all entries together. The owner then connects a provider account and chooses which agents may discover or invoke each operation.
 
+## Maintain a provider in Git
+
+Use `connectors/<provider>/` for reviewed manifests and their pack index. The `publish --out` command writes a directory. Test its contents in a wallet, then commit the reviewed files to Git. Keep inventory credentials, publisher keys and owner account data outside the pack. Distribution through a hosted registry is deferred. [Maintainer and owner responsibilities](../architecture/c4-dynamic-connector-pack.md)
+
 ## Try an existing pack
 
 The repository includes a local Linear pack containing the reviewed issue create and read operations. On a stopped, initialized development wallet, run the following from the repository root.
@@ -38,7 +42,7 @@ For MCP, provide a stable label identifying the account, tenant and authorized s
   --bearer-env PROVIDER_ACCESS_TOKEN --out "$work/mcp.json"
 ```
 
-Each operation records its source contract, draft and input discovery assessment, or a reason it needs further work. The connector author supplies enforceable grant bounds, output projections and the reviewed provider binding. Inspect the generated draft, complete a manifest, then use `review --manifest` to select it. Use `review --exclude` for operations you choose to omit. Existing operations with empirically documented outputs can still be installed as reviewed manifests even when the source inventory lacks an output schema. [Connector authoring guide](../../connectors/README.md)
+Each operation records its source contract, draft and input discovery assessment, or a reason it needs further work. The connector author supplies enforceable grant bounds, output projections and the reviewed provider binding. Inspect the generated draft, complete a manifest, then use `review --manifest` to select it. Use `review --exclude` for operations you choose to omit. The batch review and publish commands block MCP tools that lack a published output schema. Existing operations with empirically documented outputs can still be installed as reviewed manifests even when the source inventory lacks an output schema. [Connector authoring guide](../../connectors/README.md)
 
 On the next import, diff the newly captured inventory against the **reviewed** inventory. Use the resulting file as input to the next review or publication.
 

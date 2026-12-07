@@ -1,13 +1,13 @@
 # Proposal: Scalable Connector Packs, Batch Import, and Registry Ergonomics
 
-> **Status:** Implemented on the connector packs branch · 6 December 2026 *(Promoted from experimental note and aligned with `ADR-0010`, `ADR-0012`, `ADR-0013`, and the `connectors/<provider>/` layout)*
+> **Status:** Implemented in [PR #11](https://github.com/CognicellAI/signet/pull/11) · 6 December 2026 *(Promoted from experimental note and aligned with `ADR-0010`, `ADR-0012`, `ADR-0013`, and the `connectors/<provider>/` layout)*
 > **Related:** [Declarative Third-Party Capability Proxying](declarative-third-party-capability-proxying.md) · [`ADR-0009 (Accepted)`](../decisions/0009-declarative-capability-manifests.md) · [`ADR-0010 (Accepted)`](../decisions/0010-pluggable-pep-pdp-boundary.md) · [`ADR-0012 (Accepted)`](../decisions/0012-authenticated-operation-discovery.md) · [`ADR-0013 (Accepted)`](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [Connector Authoring Guide](../../connectors/README.md) · [`src/bin/signet-import.rs`](../../src/bin/signet-import.rs) · [`src/manifests.rs`](../../src/manifests.rs)
 
 ---
 
 ## 1. Context & Terraform-Style Scaling Model
 
-Signet currently onboards third-party `WalletExecuted` capabilities **one operation at a time** (e.g., `connectors/github/github.issue.read.v1.json`, `connectors/linear/linear.issue.read.v3.json`, `connectors/stripe/stripe.refund.create.v1.json`). Each manifest pins its own `input_schema`, `grant_target_schema`, `budget_field`, `output_projection`, and `manifest_sha256` digest inside `policy.sqlite`.
+Before connector packs, Signet onboarded third-party `WalletExecuted` capabilities **one operation at a time** (e.g., `connectors/github/github.issue.read.v1.json`, `connectors/linear/linear.issue.read.v3.json`, `connectors/stripe/stripe.refund.create.v1.json`). Each manifest pins its own `input_schema`, `grant_target_schema`, `budget_field`, `output_projection`, and `manifest_sha256` digest inside `policy.sqlite`.
 
 - **Why per-operation curation is mandatory:** Raw vendor OpenAPI specs (300–1,000+ endpoints) and MCP tool catalogs mix safe reads with destructive admin actions and carry no delegation semantics (`grant_target_schema`, `budget_field`, preflight checks, or PII-safe `output_projection`).
 - **Why per-owner hand-authoring does not scale:** Expecting every wallet owner (Alice) to run `signet-import` per operation, resolve `TODO` fields, and install JSON files one at a time does not scale beyond developer demos.
@@ -60,7 +60,7 @@ All batch inventory, diffing, and pack-publishing logic lives in the standalone 
 
 ## 4. Declarative Engine Enhancement: Bounded Array Output Projection
 
-Today `output_projection` (`src/providers/declarative/document.rs`) maps top-level JSON pointers (`"/id"`, `"/html_url"`). List and search APIs return arrays of objects containing mixed public and PII fields.
+Before this change, `output_projection` (`src/providers/declarative/document.rs`) mapped top-level JSON pointers (`"/id"`, `"/html_url"`). List and search APIs return arrays of objects containing mixed public and PII fields.
 
 - Extend `output_projection` / `output_schema` in `src/providers/declarative/` with a minimal, bounded array projection primitive (e.g., `items` field projection + explicit `max_items` cap) without introducing Turing-complete expressions, JSONPath, or JQ.
 - Fail closed if the upstream array is missing, non-array, or exceeds `max_items` / violates element `output_schema`.
@@ -95,3 +95,5 @@ The [pack guide](../operations/connector-packs.md) documents CLI and owner API u
 - [Importer fixtures](../../src/bin/import/tests.rs) exercise authenticated MCP pagination, an incomplete second page, review-aware diffs, publication, OpenAPI component changes and integer preservation.
 - [Wallet acceptance tests](../../tests/support/packs.rs) exercise signed offline install, idempotence, an in-flight signed A2A request during live install, explicit discovery listing, pack provenance, rejection, restart and wallet capacity.
 - [Bounded array projection tests](../../src/providers/declarative/mod.rs) exercise the reviewed field allowlist, item types, required fields and size bounds.
+
+[Architecture and pack lifecycle](../architecture/c4-dynamic-connector-pack.md) · [ADR-0014](../decisions/0014-connector-pack-installation.md) · [Live Google ADK and FinBrief results](../operations/acceptance.md#live-model-checks)
