@@ -1,6 +1,6 @@
 # Signet
 
-[Signet Manual](https://cognicellai.github.io/signet/) · [Run the manual locally](website/README.md) · [Core Engine](docs/architecture/core-engine.md) · [v3 A2A Proposal](docs/v3-a2a-wallet-agent-proposal.md) · [A2A 1.0 Wire Contract](docs/contracts/a2a-v1.md) · [Executive Summary](docs/executive-summary.md) · [Stakeholders](docs/stakeholders.md) · [ADRs](docs/decisions/README.md) · [Delegated Use Contract](delegated-use.md)
+[Signet](https://cognicellai.github.io/signet/) · [Run the manual locally](website/README.md) · [Core Engine](docs/architecture/core-engine.md) · [v3 A2A Proposal](docs/v3-a2a-wallet-agent-proposal.md) · [A2A 1.0 Wire Contract](docs/contracts/a2a-v1.md) · [Executive Summary](docs/executive-summary.md) · [Stakeholders](docs/stakeholders.md) · [ADRs](docs/decisions/README.md) · [Delegated Use Contract](delegated-use.md)
 
 **An owner-controlled A2A 1.0 Wallet Agent: a portable, hardware-ready `did:webvh` credential vault fused with a bounded API execution proxy.**
 

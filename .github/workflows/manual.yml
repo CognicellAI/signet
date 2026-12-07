@@ -1,4 +1,4 @@
-name: Signet Manual
+name: Signet
 on:
   pull_request:
     paths:
