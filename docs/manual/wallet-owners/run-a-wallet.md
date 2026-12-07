@@ -60,3 +60,5 @@ Stop the wallet before exporting or migrating. Restore into a **new empty direct
 | New DID domain | `migrate-domain --new-address https://new-home.example --service-url https://new-home.example/a2a` (optional `--rotate-key`) | Updates `wallet_did` while preserving immutable `wallet_scid` and existing grants. Old-DID `aud` proofs are rejected; rotate upstream provider secrets if exiting an untrusted host. |
 
 For a disposable setup on loopback, see the [loopback wallet example](../source-walkthroughs.md#start-a-wallet-on-loopback).
+
+For a cross-machine acceptance checklist and tunnel setup, follow the [public HTTPS field guide](../field-guides/expose-wallet.md).
