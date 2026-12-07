@@ -10,6 +10,7 @@ use p256::ecdsa::{Signature as P256Signature, VerifyingKey as P256Key, signature
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
+use sfv::FieldType;
 use std::{
     collections::BTreeMap,
     sync::OnceLock,
@@ -563,197 +564,48 @@ pub struct ParsedMessageSignature {
     pub tag: String,
     pub covered: Vec<String>,
     pub signature: Vec<u8>,
-    /// Verbatim signature-parameters substring; the signature base must reproduce
-    /// these exact bytes per RFC 9421 §2.5.
+    /// Original inner-list spelling received on the wire.
     pub params_raw: String,
+    /// RFC 9421 §2.3 serialization used to construct the signature base.
+    pub signature_params: String,
 }
 
-fn split_top_level<'a>(
-    value: &'a str,
-    sep: char,
-) -> std::result::Result<Vec<&'a str>, HttpSignatureError> {
-    let mut members = Vec::new();
-    let mut start = 0usize;
-    let mut in_quotes = false;
+fn has_multiple_members(field: &str) -> bool {
+    // RFC 8941 strings can contain a comma and escaped quotes.
+    let mut quoted = false;
     let mut escaped = false;
-    for (i, ch) in value.char_indices() {
-        if in_quotes {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_quotes = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_quotes = true,
-            c if c == sep => {
-                members.push(&value[start..i]);
-                start = i + c.len_utf8();
-            }
+    for byte in field.bytes() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            b',' if !quoted => return true,
             _ => {}
         }
     }
-    members.push(&value[start..]);
-    Ok(members)
+    false
 }
 
-fn is_token_char(b: u8) -> bool {
-    matches!(
-        b,
-        b'!' | b'#'
-            | b'$'
-            | b'%'
-            | b'&'
-            | b'\''
-            | b'*'
-            | b'+'
-            | b'-'
-            | b'.'
-            | b'^'
-            | b'_'
-            | b'`'
-            | b'|'
-            | b'~'
-    ) || b.is_ascii_alphanumeric()
-}
-
-/// Parse an RFC 8941 quoted string starting at `input[0] == '"'`.
-fn parse_quoted(input: &str) -> std::result::Result<(String, &str), HttpSignatureError> {
-    let rest = input
-        .strip_prefix('"')
+/// Reject multiple wire members before an RFC 8941 dictionary can coalesce equal keys.
+fn signature_member(
+    field: &str,
+    reason: &'static str,
+) -> Result<(sfv::Key, sfv::ListEntry), HttpSignatureError> {
+    if has_multiple_members(field) {
+        return sig_err(reason, "exactly one signature label is required");
+    }
+    sfv::Parser::new(field)
+        .with_version(sfv::Version::Rfc8941)
+        .parse_dictionary::<sfv::Dictionary>()
+        .map_err(|error| HttpSignatureError {
+            reason,
+            message: error.to_string(),
+        })?
+        .pop()
         .ok_or_else(|| HttpSignatureError {
-            reason: "malformed_signature_input",
-            message: "expected quoted string".into(),
-        })?;
-    let mut out = String::new();
-    let mut escaped = false;
-    for (i, ch) in rest.char_indices() {
-        if escaped {
-            if !matches!(ch, '"' | '\\') {
-                return sig_err(
-                    "malformed_signature_input",
-                    "invalid escape in quoted string",
-                );
-            }
-            out.push(ch);
-            escaped = false;
-        } else {
-            match ch {
-                '\\' => escaped = true,
-                '"' => return Ok((out, &rest[i + 1..])),
-                c if (c as u32) >= 0x20 && c != '\x7F' => out.push(c),
-                _ => {
-                    return sig_err(
-                        "malformed_signature_input",
-                        "control character in quoted string",
-                    )
-                }
-            }
-        }
-    }
-    sig_err("malformed_signature_input", "unterminated quoted string")
-}
-
-#[derive(Debug, Clone)]
-enum SfValue {
-    Str(String),
-    Integer(i64),
-}
-
-fn parse_params(
-    raw: &str,
-) -> std::result::Result<Vec<(String, SfValue)>, HttpSignatureError> {
-    let mut out = Vec::new();
-    for member in split_top_level(raw, ';')? {
-        let member = member.trim();
-        if member.is_empty() {
-            return sig_err("malformed_signature_input", "empty signature parameter");
-        }
-        let (key, rest) = match member.split_once('=') {
-            Some((k, r)) => (k.trim().to_ascii_lowercase(), Some(r.trim())),
-            None => (member.to_ascii_lowercase(), None),
-        };
-        ensure_token_key(&key)?;
-        let value = match rest {
-            None => SfValue::Str(String::new()),
-            Some(v) => {
-                if let Some(s) = v.strip_prefix('"') {
-                    let _ = s;
-                    let (decoded, remainder) = parse_quoted(v)?;
-                    if !remainder.trim().is_empty() {
-                        return sig_err(
-                            "malformed_signature_input",
-                            "trailing characters after string parameter",
-                        );
-                    }
-                    SfValue::Str(decoded)
-                } else if v == "?true" || v == "?false" {
-                    SfValue::Str(v.to_owned())
-                } else if v.starts_with('-')
-                    || v.starts_with(|c: char| c.is_ascii_digit())
-                {
-                    let parsed: i64 = v
-                        .parse()
-                        .map_err(|_| HttpSignatureError {
-                            reason: "malformed_signature_input",
-                            message: "invalid integer parameter".into(),
-                        })?;
-                    SfValue::Integer(parsed)
-                } else {
-                    if !v.bytes().all(is_token_char) {
-                        return sig_err(
-                            "malformed_signature_input",
-                            "invalid parameter value",
-                        );
-                    }
-                    SfValue::Str(v.to_owned())
-                }
-            }
-        };
-        out.push((key, value));
-    }
-    Ok(out)
-}
-
-fn ensure_token_key(key: &str) -> std::result::Result<(), HttpSignatureError> {
-    if key.is_empty() || !key.bytes().all(is_token_char) {
-        return sig_err("malformed_signature_input", "invalid parameter key");
-    }
-    Ok(())
-}
-
-fn parse_covered_list(
-    input: &str,
-) -> std::result::Result<(Vec<String>, &str), HttpSignatureError> {
-    let mut rest = input.strip_prefix('(').ok_or_else(|| HttpSignatureError {
-        reason: "malformed_signature_input",
-        message: "expected covered component list".into(),
-    })?;
-    let mut covered = Vec::new();
-    loop {
-        rest = rest.trim_start();
-        if rest.starts_with(')') && covered.is_empty() {
-            return sig_err(
-                "unsupported_covered_components",
-                "covered component list is empty",
-            );
-        }
-        let (id, remainder) = parse_quoted(rest)?;
-        covered.push(id);
-        rest = remainder.trim_start();
-        if rest.starts_with(';') {
-            return sig_err(
-                "unsupported_covered_components",
-                "covered component parameters are not accepted",
-            );
-        }
-        if let Some(r) = rest.strip_prefix(')') {
-            return Ok((covered, r));
-        }
-    }
+            reason,
+            message: "missing signature label".into(),
+        })
 }
 
 /// Strict parser for the `Signature-Input` / `Signature` header pair.
@@ -761,164 +613,130 @@ pub fn parse_http_message_signature(
     signature_input: &str,
     signature_header: &str,
 ) -> std::result::Result<ParsedMessageSignature, HttpSignatureError> {
-    for (name, value) in [("signature-input", signature_input), ("signature", signature_header)] {
+    for (name, value) in [
+        ("signature-input", signature_input),
+        ("signature", signature_header),
+    ] {
         if value.len() > 4096 {
-            return sig_err("malformed_signature_input", format!("{name} header too large"));
+            return sig_err(
+                "malformed_signature_input",
+                format!("{name} header too large"),
+            );
         }
         if !value.is_ascii() {
-            return sig_err("malformed_signature_input", format!("{name} header not ASCII"));
+            return sig_err(
+                "malformed_signature_input",
+                format!("{name} header not ASCII"),
+            );
         }
     }
-    let si_members = split_top_level(signature_input.trim(), ',')?;
-    if si_members.len() != 1 {
+    let (label, input) = signature_member(signature_input, "malformed_signature_input")?;
+    let sfv::ListEntry::InnerList(inner) = input else {
         return sig_err(
             "malformed_signature_input",
-            "exactly one signature label is required",
+            "expected a covered component list",
         );
-    }
-    let member = si_members[0].trim();
-    let (si_label, si_rest) = member.split_once('=').ok_or_else(|| HttpSignatureError {
-        reason: "malformed_signature_input",
-        message: "expected label=value".into(),
-    })?;
-    let si_label = si_label.trim();
-    if si_label.is_empty() || !si_label.bytes().all(is_token_char) {
-        return sig_err("malformed_signature_input", "invalid signature label");
-    }
-    let (covered_raw, after_list) = parse_covered_list(si_rest.trim())?;
-    // Per RFC 9421 §2.5 the `@signature-params` value is the entire post-label
-    // string (covered list + parameters), verbatim from the Signature-Input header.
-    let params_raw = si_rest.trim();
-    let mut covered = Vec::with_capacity(covered_raw.len());
-    let mut seen: Vec<String> = Vec::new();
-    for id in covered_raw {
-        let lower = id.to_ascii_lowercase();
-        if !RFC9421_ALLOWED_COMPONENTS.contains(&lower.as_str()) {
+    };
+    let mut covered = Vec::with_capacity(inner.items.len());
+    for item in &inner.items {
+        let Some(id) = item.bare_item.as_string() else {
+            return sig_err(
+                "malformed_signature_input",
+                "covered component must be a string",
+            );
+        };
+        let id = id.as_str();
+        if !item.params.is_empty()
+            || !RFC9421_ALLOWED_COMPONENTS.contains(&id)
+            || covered.iter().any(|seen| seen == id)
+        {
             return sig_err(
                 "unsupported_covered_components",
-                format!("covered component {id:?} is not accepted"),
+                format!("unsupported or duplicate component {id:?}"),
             );
         }
-        if seen.contains(&lower) {
-            return sig_err(
-                "unsupported_covered_components",
-                "duplicate covered component",
-            );
-        }
-        seen.push(lower.clone());
-        covered.push(lower);
+        covered.push(id.to_owned());
     }
     for required in RFC9421_REQUIRED_COMPONENTS {
-        if !seen.iter().any(|s| s == required) {
+        if !covered.iter().any(|id| id == required) {
             return sig_err(
                 "unsupported_covered_components",
-                format!("missing required covered component {required:?}"),
+                format!("missing component {required:?}"),
             );
         }
     }
-    if params_raw.trim().is_empty() {
-        return sig_err("malformed_signature_input", "missing signature parameters");
-    }
-    // Parse the parameters that follow the covered list (structural leading `;`).
-    let params_for_parse = after_list
-        .strip_prefix(';')
-        .ok_or_else(|| HttpSignatureError {
-            reason: "malformed_signature_input",
-            message: "missing signature parameters".into(),
-        })?;
-    let params = parse_params(params_for_parse)?;
-    let lookup = |key: &str| {
-        params
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.clone())
+    let string = |key: &str| {
+        inner
+            .params
+            .get(key)
+            .and_then(sfv::BareItem::as_string)
+            .map(|value| value.as_str().to_owned())
+            .ok_or_else(|| HttpSignatureError {
+                reason: "malformed_signature_input",
+                message: format!("{key} must be a string"),
+            })
     };
-    let SfValue::Integer(created) =
-        lookup("created").ok_or_else(|| HttpSignatureError {
-            reason: "malformed_signature_input",
-            message: "missing created parameter".into(),
-        })?
-    else {
-        return sig_err("malformed_signature_input", "created must be an integer");
+    let integer = |key: &str| {
+        inner
+            .params
+            .get(key)
+            .and_then(sfv::BareItem::as_integer)
+            .map(i64::from)
+            .ok_or_else(|| HttpSignatureError {
+                reason: "malformed_signature_input",
+                message: format!("{key} must be an integer"),
+            })
     };
-    let SfValue::Integer(expires) =
-        lookup("expires").ok_or_else(|| HttpSignatureError {
-            reason: "malformed_signature_input",
-            message: "missing expires parameter".into(),
-        })?
-    else {
-        return sig_err("malformed_signature_input", "expires must be an integer");
-    };
-    let SfValue::Str(alg) = lookup("alg").ok_or_else(|| HttpSignatureError {
-        reason: "malformed_signature_input",
-        message: "missing alg parameter".into(),
-    })?
-    else {
-        return sig_err("malformed_signature_input", "alg must be a string");
-    };
+    let created = integer("created")?;
+    let expires = integer("expires")?;
+    let alg = string("alg")?;
     if !RFC9421_SUPPORTED_ALGS.contains(&alg.as_str()) {
-        return sig_err("unsupported_signature_alg", format!("unsupported alg {alg:?}"));
+        return sig_err(
+            "unsupported_signature_alg",
+            format!("unsupported alg {alg:?}"),
+        );
     }
-    let SfValue::Str(kid) = lookup("keyid").ok_or_else(|| HttpSignatureError {
-        reason: "malformed_signature_input",
-        message: "missing keyid parameter".into(),
-    })?
-    else {
-        return sig_err("malformed_signature_input", "keyid must be a string");
-    };
+    let kid = string("keyid")?;
     if !kid.starts_with("did:webvh:") || !kid.contains('#') {
-        return sig_err("malformed_signature_input", "keyid must be a did:webvh key reference");
+        return sig_err(
+            "malformed_signature_input",
+            "keyid must be a did:webvh key reference",
+        );
     }
-    let SfValue::Str(nonce) = lookup("nonce").ok_or_else(|| HttpSignatureError {
-        reason: "malformed_signature_input",
-        message: "missing nonce parameter".into(),
-    })?
-    else {
-        return sig_err("malformed_signature_input", "nonce must be a string");
-    };
+    let nonce = string("nonce")?;
     if !valid_token_id(&nonce) {
-        return sig_err("invalid_nonce", "nonce must be 16..=128 URL-safe characters");
+        return sig_err(
+            "invalid_nonce",
+            "nonce must be 16..=128 URL-safe characters",
+        );
     }
-    let SfValue::Str(tag) = lookup("tag").ok_or_else(|| HttpSignatureError {
-        reason: "malformed_signature_input",
-        message: "missing tag parameter".into(),
-    })?
-    else {
-        return sig_err("malformed_signature_input", "tag must be a string");
-    };
+    let tag = string("tag")?;
     if tag != REQUEST_INTEGRITY_PURPOSE {
         return sig_err(
             "purpose_rejected",
             format!("tag must be {REQUEST_INTEGRITY_PURPOSE:?}"),
         );
     }
-    // Signature header: same single label, byte-sequence value.
-    let sig_members = split_top_level(signature_header.trim(), ',')?;
-    if sig_members.len() != 1 {
-        return sig_err("malformed_signature", "exactly one signature label is required");
-    }
-    let sig_member = sig_members[0].trim();
-    let (sig_label, sig_rest) = sig_member.split_once('=').ok_or_else(|| HttpSignatureError {
-        reason: "malformed_signature",
-        message: "expected label=value".into(),
-    })?;
-    if sig_label.trim() != si_label {
+    let (signature_label, entry) = signature_member(signature_header, "malformed_signature")?;
+    if signature_label != label {
         return sig_err("malformed_signature", "signature label mismatch");
     }
-    let encoded = sig_rest
-        .trim()
-        .strip_prefix(':')
-        .and_then(|r| r.strip_suffix(':'))
-        .ok_or_else(|| HttpSignatureError {
-            reason: "malformed_signature",
-            message: "signature must be an RFC 8941 byte sequence".into(),
-        })?;
-    let signature = B64STD
-        .decode(encoded)
-        .map_err(|_| HttpSignatureError {
-            reason: "malformed_signature",
-            message: "signature is not valid base64".into(),
-        })?;
+    let sfv::ListEntry::Item(sfv::Item {
+        bare_item: sfv::BareItem::ByteSequence(signature),
+        params,
+    }) = entry
+    else {
+        return sig_err(
+            "malformed_signature",
+            "signature must be an RFC 8941 byte sequence",
+        );
+    };
+    if !params.is_empty() {
+        return sig_err(
+            "malformed_signature",
+            "signature parameters belong in Signature-Input",
+        );
+    }
     if signature.len() != 64 {
         return sig_err("malformed_signature", "signature must be 64 bytes");
     }
@@ -931,7 +749,16 @@ pub fn parse_http_message_signature(
         tag,
         covered,
         signature,
-        params_raw: params_raw.to_owned(),
+        params_raw: signature_input
+            .split_once('=')
+            .expect("parsed inner list has a label")
+            .1
+            .trim()
+            .to_owned(),
+        // A one-member list serializes to the inner list alone, without the dictionary label.
+        signature_params: sfv::List::from([inner.into()])
+            .serialize()
+            .expect("nonempty list"),
     })
 }
 
@@ -942,14 +769,13 @@ pub fn parse_content_digest_value(
     if value.len() > 512 || !value.is_ascii() {
         return sig_err("malformed_content_digest", "Content-Digest header invalid");
     }
-    let members = split_top_level(value.trim(), ',')?;
-    if members.len() != 1 {
+    if has_multiple_members(value) {
         return sig_err(
             "malformed_content_digest",
             "exactly one sha-256 digest is required",
         );
     }
-    let member = members[0].trim();
+    let member = value.trim();
     let (algo, rest) = member.split_once('=').ok_or_else(|| HttpSignatureError {
         reason: "malformed_content_digest",
         message: "malformed digest member".into(),
@@ -979,7 +805,7 @@ pub fn parse_content_digest_value(
 /// RFC 9421 §2.5 signature base over the strict component set.
 pub fn message_signature_base(
     covered: &[String],
-    params_raw: &str,
+    signature_params: &str,
     content_digest: &str,
     a2a_target_did: &str,
     method: &str,
@@ -999,7 +825,7 @@ pub fn message_signature_base(
         base.push('\n');
     }
     base.push_str("\"@signature-params\": ");
-    base.push_str(params_raw);
+    base.push_str(signature_params);
     Ok(base)
 }
 
@@ -1023,7 +849,7 @@ pub fn verify_http_message_signature(
         .ok_or_else(|| anyhow!("unauthorized or unknown key"))?;
     let base = message_signature_base(
         &parsed.covered,
-        &parsed.params_raw,
+        &parsed.signature_params,
         content_digest_value,
         a2a_target_did,
         method,
@@ -1480,10 +1306,24 @@ mod rfc9421_tests {
         let good = valid_params(kid);
         let good_sig = format!("sig1=:{}:", "A".repeat(86) + "==");
 
-        // Two labels are rejected.
-        let two_labels = format!("{good}, sig2={good}");
+        // Reject repeated labels before Structured Fields can coalesce dictionary members.
+        for second_label in ["sig1", "sig2"] {
+            let two_labels = format!("sig1={good}, {second_label}={good}");
+            assert_eq!(
+                parse_pair(&two_labels, &good_sig).unwrap_err().reason,
+                "malformed_signature_input"
+            );
+        }
+        let two_signatures = format!("{good_sig}, {good_sig}");
         assert_eq!(
-            parse_pair(&two_labels, &good_sig).unwrap_err().reason,
+            parse_pair(&format!("sig1={good}"), &two_signatures).unwrap_err().reason,
+            "malformed_signature"
+        );
+
+        // The profile requires a Structured Fields string for the algorithm.
+        let token_alg = good.replace(r#"alg="ed25519""#, "alg=ed25519");
+        assert_eq!(
+            parse_pair(&format!("sig1={token_alg}"), &good_sig).unwrap_err().reason,
             "malformed_signature_input"
         );
 
@@ -1544,7 +1384,7 @@ mod rfc9421_tests {
         // Short nonce.
         assert_eq!(
             parse_pair(
-                &format!("sig1={}", good.replace(&format!("nonce=\"{}\"", &good.split("nonce=\"").nth(1).unwrap().split('"').next().unwrap()), "nonce=\"short\"")),
+                &format!("sig1={}", good.replace(&format!("nonce=\"{}\"", good.split("nonce=\"").nth(1).unwrap().split('"').next().unwrap()), "nonce=\"short\"")),
                 &good_sig
             )
             .unwrap_err()

@@ -45,7 +45,7 @@ Headers: `Content-Digest`, `A2A-Target-DID`, `Signature-Input`, `Signature` — 
 - **`Content-Digest` (RFC 9530):** exactly one `sha-256` member as an RFC 8941 byte sequence over the exact raw body.
 - **`A2A-Target-DID`:** single value equal to the wallet's active `did:webvh` (audience binding on all six A2A methods).
 - **Signature metadata:** `alg` in `{"ed25519", "ecdsa-p256-sha256"}`, `keyid` = `<iss>#<fragment>`, `tag` = `"request-integrity"`, `nonce` single-use (`16..=128` URL-safe chars), `created`/`expires` with `1 <= expires - created <= 120` and `±30s` skew.
-- The signature base follows RFC 9421 §2.5 over the covered component values plus `@signature-params` **verbatim** (covered list + parameters, exactly as in the header).
+- The signature base contains the covered component values in order. For `@signature-params`, serialize the parsed inner list and its ordered parameters using the Structured Fields rules in [RFC 9421 §2.3](https://www.rfc-editor.org/rfc/rfc9421.html#section-2.3). Equivalent wire spacing produces the same base.
 
 ### 3.2 Profile `request-proof+jwt` (bearer; unchanged)
 

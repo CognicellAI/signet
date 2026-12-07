@@ -2,19 +2,19 @@
 
 > **Date:** 7 December 2026  
 > **Prepared for:** Affinidi Agent Gateway Engineering Team  
-> **Tested Versions:** Affinidi Agent Gateway `v1.0.11` (`ghcr.io/affinidi-ai/agent-gateway@sha256:281e686948ac5ca77de9c261f2be31fb69a9cd36125d6ea90b94550a8b26be7c`, tag `v1.0.11`, commit `bccd37db21c7c062bedf9bcfd7f69baff4ae1cbe`) · Signet `main` (`425d9a2`, A2A `v1.0.0` JSON-RPC) · Google ADK `2.16.0` · `a2a-sdk 1.4.0`
+> **Tested Versions:** Affinidi Agent Gateway `v1.0.11` (`ghcr.io/affinidi-ai/agent-gateway@sha256:281e686948ac5ca77de9c261f2be31fb69a9cd36125d6ea90b94550a8b26be7c`, tag `v1.0.11`, commit `bccd37db21c7c062bedf9bcfd7f69baff4ae1cbe`) · Signet `425d9a2` for the bearer tests and `f93a7fc` plus the RFC 9421 canonicalization fix for the retest (A2A `v1.0.0` JSON-RPC) · Google ADK `2.16.0` · `a2a-sdk 1.4.0`
 
 ---
 
 ## 1. Executive Summary
 
-We tested connecting an external AI agent (Google ADK `2.16.0`) through **Affinidi Agent Gateway `v1.0.11`** to a **Signet** wallet speaking **A2A `v1.0.0` JSON-RPC** with `did:webvh` identities and DID-signed A2A Agent Cards. Both products ran unmodified, and we cross-checked our observations against [`affinidi-ai/agent-gateway`](https://github.com/affinidi-ai/agent-gateway) source documentation (`docs/PROTOCOLS.md`, `ARCHITECTURE.md`, `docs/CREDENTIAL_DELEGATION.md`, `Cargo.toml`).
+We tested connecting an external AI agent (Google ADK `2.16.0`) through **Affinidi Agent Gateway `v1.0.11`** to a **Signet** wallet speaking **A2A `v1.0.0` JSON-RPC** with `did:webvh` identities and DID-signed A2A Agent Cards. We ran the published Affinidi Docker image and cross-checked our observations against [`affinidi-ai/agent-gateway`](https://github.com/affinidi-ai/agent-gateway) source documentation (`docs/PROTOCOLS.md`, `ARCHITECTURE.md`, `docs/CREDENTIAL_DELEGATION.md`, `Cargo.toml`).
 
 Our target architecture is **Gateway-Signed Outbound Egress on a Transit Point**: the agent runtime holds **zero** `did:webvh` private keys, Affinidi enforces outbound policy and signs the **final serialized HTTP request bytes** with the agent’s managed `did:webvh` key, and Signet verifies the caller proof and enforces the wallet owner’s grant.
 
 **What already works in `v1.0.11`:**
 - Affinidi matched A2A `v1.0.0` routes cleanly and preserved `GetExtendedAgentCard` JSON-RPC request bodies **byte-for-byte intact**.
-- When a valid content-bound proof reached Signet (verified via an Access Point token-forwarding diagnostic), Signet accepted the proof and returned **`HTTP 200`**.
+- Signet accepted both the caller-signed RFC 9421 proof through a Transit Point and the bearer proof through an Access Point with token forwarding enabled. Both returned **HTTP 200**.
 - Per Affinidi’s `v1.0.2` release notes and `ARCHITECTURE.md`, Transit Points already pass A2A `text/event-stream` (`SubscribeToTask`) responses through whole (bounded by `networking.timeout.idle_secs` and overall request timeout).
 
 **Two standards gaps confirmed in `v1.0.11` (both verified in source and live tests):**
@@ -63,7 +63,7 @@ In an enterprise/multi-tenant deployment, the agent runtime should hold zero pri
 ### Wire Requirements (Open Standards)
 
 1. **Request integrity over exact HTTP body bytes (without proxy-fragile `@authority`):**
-   - **Preferred IETF standard (we are ready to adopt on Signet’s side):** **RFC 9421 (HTTP Message Signatures) + RFC 9530 (`Content-Digest: sha-256=:...:`)** signing `"content-digest"` + a target-DID header (`A2A-Target-DID` / audience), with `keyid="<agent_did>#<fragment>"`, `alg="ed25519"` or `"ecdsa-p256-sha256"`, `created`, `expires` (`<= 120s`), and `nonce`—avoiding `Authorization` header collisions entirely.
+   - **Primary Signet proof profile:** **RFC 9421 (HTTP Message Signatures) + RFC 9530 (`Content-Digest: sha-256=:...:`)** signing `"content-digest"` + a target-DID header (`A2A-Target-DID` / audience), with `keyid="<agent_did>#<fragment>"`, `alg="ed25519"` or `"ecdsa-p256-sha256"`, `created`, `expires` (`<= 120s`), and `nonce`—avoiding `Authorization` header collisions entirely.
    - **Current Signet v3 format (also supported):** Compact JWS in `Authorization: Bearer <compact_jws>` with RFC 8725 §3.11 explicit typing (`"typ": "request-proof+jwt"`) and claims `{iss, aud, purpose: "request-integrity", content_sha256, jti, iat, exp}`.
 2. **Signed A2A `v1.0.0` `GetExtendedAgentCard` preservation:**
    - Signet signs the RFC 8785 JCS canonical JSON of the returned `AgentCard` (minus `signatures`) under the wallet’s `did:webvh` key (`signatures[0]`) and binds `request_sha256` to the exact POST body Signet received.
@@ -73,13 +73,26 @@ In an enterprise/multi-tenant deployment, the agent runtime should hold zero pri
 
 ## 4. Empirical Test Results (`Affinidi Agent Gateway v1.0.11`)
 
-All tests used the same local Signet wallet fixture (`demo.resource.status.v1`), paired `did:webvh` agent, and Google ADK `2.16.0` runtime (`scripts/gateway-check.py`). Neither Affinidi nor Signet was patched.
+The three bearer tests used the same local Signet wallet fixture (`demo.resource.status.v1`), paired `did:webvh` agent, and Google ADK `2.16.0` runtime (`scripts/gateway-check.py`). Both products ran unmodified for those three tests.
 
 | Test Case | Topology & Config | Request Body Fidelity | Request Proof | Wallet Response | Client Card Verification | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | **1. Direct Control** | ADK (`LocalKeySigner`) → Signet | Intact | Valid `Bearer <jws>` | `200 OK` | **Pass** | **PASS** — Discovery, `AUTH_REQUIRED` pause, owner approval, `SubscribeToTask` SSE resume, follow-up read, and post-revocation `403` all passed. |
 | **2. Affinidi Transit Point** | ADK → Affinidi `1.0.11` Transit Point → Signet | **Intact** (byte-for-byte) | **Missing** (no egress signer; Transit Point drops `Authorization`) | `401 / -32001` | Not reached | **Blocked at auth.** Confirmed in `ARCHITECTURE.md` / `Cargo.toml` / `docs/CREDENTIAL_DELEGATION.md`: no RFC 9421 or raw-body JWS egress signer on Transit Points, and caller credential headers are dropped on every leg. |
 | **3. Affinidi Access Point (Diagnostic)** | ADK (`LocalKeySigner`) → Affinidi `1.0.11` Access Point (*"Forward token header to managed agent"* enabled) → Signet | **Intact** (byte-for-byte) | **Forwarded unchanged** | **`200 OK`** (proof verified) | **Fail** (JWS signature invalid) | **Blocked at card verification.** Affinidi rewrote `supportedInterfaces[0].url` on `GetExtendedAgentCard`, breaking `signatures[0]`. Confirmed in `docs/PROTOCOLS.md` that Transit Points perform the same URL rewrite. |
+
+### RFC 9421 retest on 7 December 2026
+
+We ran Google ADK 2.16.0 with its offline test model, the stock Signet SDK signer, and two fresh local wallets. The direct control passed signed discovery, approval, SSE continuation, a follow-up read, and revocation. The routed run used the same Affinidi 1.0.11 image identified above, on the outbound A2A Transit Point at `/outbound/smoke/wallet`. The client owned its signing key. The Transit Point allowed local unauthenticated callers and had no credential injection or identity enrichment. A diagnostic relay compared the incoming body and headers with the caller’s originals, forwarded the request to the wallet, and captured the wallet reply before the gateway processed it. [ADK test driver](https://github.com/CognicellAI/signet/blob/de90db0/scripts/gateway-check.py)
+
+| Observation | Result |
+| --- | --- |
+| Signed request at the wallet | The JSON-RPC body and all four fields (`Signature-Input`, `Signature`, `Content-Digest`, `A2A-Target-DID`) matched the caller’s originals exactly. Neither hop carried `Authorization`. A second run added legal whitespace and a leading zero to the signed `created` integer on the wire. Signet accepted both forms. |
+| Wallet reply | `GetExtendedAgentCard` returned HTTP 200. The wallet’s signed card verified against its DID history and the request digest. |
+| Reply delivered to ADK | HTTP 200. Affinidi changed `supportedInterfaces[0].url` from the wallet’s `/a2a` endpoint to the Transit Point URL and retained the original `signatures`. The same verifier rejected the returned card with `Verification equation was not satisfied`. ADK stopped before approval, streaming, or revocation. |
+| Unsigned control on the same route | The wallet received the original body with all four proof fields absent. It returned HTTP 401 and JSON-RPC `-32001`. |
+
+The Transit Point passed the client-signed request. Signed discovery and gateway-owned proof issuance remain open. [Gateway issue #17](https://github.com/CognicellAI/signet/issues/17)
 
 ---
 
@@ -96,7 +109,7 @@ All tests used the same local Signet wallet fixture (`demo.resource.status.v1`),
 
 1. **Standards-based HTTP body-integrity signing on Transit Points (IETF RFC 9421 + RFC 9530):**
    - Do you have plans to support **RFC 9421 (`Signature` / `Signature-Input`) + RFC 9530 (`Content-Digest`)**—or a generic post-serialization egress signing hook (WASM / HTTP callout / configurable explicit-`typ` JWS)—on **Transit Points** using the managed agent’s `did:webvh` key?
-   - Signet is happy to adopt **RFC 9421 + RFC 9530** as a first-class authentication profile so neither side carries vendor-specific code.
+   - Signet already verifies this profile and the Python SDK emits it by default.
    - If a Transit Point ever re-serializes JSON-RPC before signing, would it be feasible to echo the final `SHA-256` digest in a response header so callers can verify `GetExtendedAgentCard`’s `request_sha256` binding?
 
 2. **Supporting DID-signed A2A `v1.0.0` `AgentCard` / `GetExtendedAgentCard` responses on Transit Points:**

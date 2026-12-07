@@ -1,11 +1,14 @@
+# /// script
+# dependencies = ["cryptography", "http-sfv==0.9.9"]
+# ///
 """Verify Signet v3 public fixture signatures using Python cryptography (independent of Rust)."""
 
 import base64
 import hashlib
 import json
-import re
 from pathlib import Path
 
+import http_sfv
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, utils
 
@@ -72,24 +75,20 @@ def verify_rfc9421(case: dict) -> None:
     headers = case["headers"]
     document = json.loads(case["history"].splitlines()[-1])["state"]
 
-    sig_input = headers["signature-input"]
-    assert sig_input.count(",") == 0, "exactly one signature label"
-    label, rest = sig_input.split("=", 1)
-    assert headers["signature"].startswith(f"{label}=:") and headers["signature"].endswith(":")
-
-    # Covered list: quoted strings inside the leading parentheses.
-    assert rest.startswith("(")
-    close = rest.index(")")
-    covered = re.findall(r'"([^"]+)"', rest[:close])
-    assert covered.index("content-digest") >= 0 and "a2a-target-did" in covered
+    inputs = http_sfv.Dictionary()
+    inputs.parse(headers["signature-input"].encode("ascii"))
+    signatures = http_sfv.Dictionary()
+    signatures.parse(headers["signature"].encode("ascii"))
+    (label,) = inputs
+    assert list(signatures) == [label]
+    inner = inputs[label]
+    assert isinstance(inner, http_sfv.InnerList)
+    covered = [item.value for item in inner]
+    assert all(not item.params for item in inner)
+    assert {"content-digest", "a2a-target-did"} <= set(covered)
     assert set(covered) <= {"content-digest", "a2a-target-did", "@method"}
-
-    params = rest[close + 1 :]
-    assert params.startswith(";")
-    metadata = dict(
-        (key, value.strip('"'))
-        for key, _, value in (p.partition("=") for p in params[1:].split(";"))
-    )
+    assert len(covered) == len(set(covered))
+    metadata = inner.params
     assert metadata["tag"] == "request-integrity"
     assert metadata["alg"] in ("ed25519", "ecdsa-p256-sha256")
     assert metadata["keyid"] in document["authentication"]
@@ -104,16 +103,18 @@ def verify_rfc9421(case: dict) -> None:
     ).digest()
     assert headers["a2a-target-did"] == case["audience"]
 
-    # Rebuild the RFC 9421 §2.5 base verbatim and verify with the DID key.
+    # http_sfv serializes the inner list independently of the Rust verifier.
     base = signature_base(
         covered,
         {"content-digest": headers["content-digest"], "a2a-target-did": headers["a2a-target-did"], "@method": "POST"},
-        rest,
+        str(inner),
     )
+    if "signature_base" in case:
+        assert base == case["signature_base"].encode("ascii")
     kid = metadata["keyid"]
     method = next(m for m in document["verificationMethod"] if m["id"] == kid)
     key = multikey(method["publicKeyMultibase"])
-    signature = std_decode(headers["signature"][len(label) + 2 : -1])
+    signature = signatures[label].value
     assert len(signature) == 64
     if metadata["alg"] == "ed25519":
         assert key[:2] == bytes.fromhex("ed01")
