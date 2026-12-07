@@ -62,7 +62,7 @@ To repeat the worker test, install the [Cognition integration](https://github.co
 
 ## Declarative connectors on main
 
-**Accepted · 5 December 2026.** The GitHub run verified a bounded REST read and comment write using bearer custody. The Linear run verified an OAuth-backed MCP create and read. Both used signed A2A calls from Bob’s real KennelAMS staging agent. [GitHub acceptance record](../../examples/connectors/README.md#acceptance-evidence) · [Linear connectors merged to main](https://github.com/CognicellAI/signet/pull/3)
+**Accepted · 5 December 2026.** The GitHub run verified a bounded REST read and comment write using bearer custody. The Linear run verified an OAuth-backed MCP create and read. Both used signed A2A calls from Bob’s real KennelAMS staging agent. [GitHub acceptance record](../../connectors/README.md#acceptance-evidence) · [Linear connectors merged to main](https://github.com/CognicellAI/signet/pull/3)
 
 | Linear checkpoint | Verification |
 |---|---|

@@ -11,7 +11,7 @@ Signet v3 pairs **one lightweight deterministic Rust core (`signet-core`, zero L
 - **`WalletExecuted` adapters** (e.g., `stripe.refund.create.v1`, `github.issue.comment.v1`): the wallet constructs the upstream HTTP request from scratch from validated typed inputs, injects the owner's credential only at dispatch through a hardened SSRF-safe `EgressClient`, tracks cumulative budgets atomically, and returns only allowlisted output fields.
 - **`TargetEnforced` adapters** (e.g., `s3.presign.get.v1`): the wallet mints a short-lived cryptographic capability (such as a 60-second pure-Rust AWS SigV4 presigned URL) enforced mathematically by the downstream provider or verifier, redacting expired artifacts without silent re-minting.
 
-Reviewed connectors can be installed in a wallet without rebuilding Signet. The [connector guide](examples/connectors/README.md) covers installation, provider authorization, GitHub REST operations, and OAuth-backed Linear MCP operations. Agents invoke the wallet directly over signed A2A. [Verified create, approval, read and app handoff](docs/operations/acceptance.md#declarative-connectors-on-main)
+Reviewed connectors can be installed in a wallet without rebuilding Signet. The [connector guide](connectors/README.md) covers installation, provider authorization, GitHub REST operations, and OAuth-backed Linear MCP operations. Agents invoke the wallet directly over signed A2A. [Verified create, approval, read and app handoff](docs/operations/acceptance.md#declarative-connectors-on-main)
 
 ## Quick start (local build & verify)
 

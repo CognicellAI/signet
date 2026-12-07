@@ -25,9 +25,9 @@ A proven pre-dispatch failure releases the reserved call and spend. An ambiguous
 
 ### Connector corrections
 
-The builder owns provider-specific input names, response fields and their meaning. A field change requires a reviewed, versioned manifest. Existing grants retain their original digest. The executor supports optional MCP session negotiation and a manifest-declared allowlist for extra upstream fields. It rejects missing or invalid required fields, including when a plausible substitute appears elsewhere in a response. [Linear connector example and regression contract](../../examples/connectors/README.md#patch-a-connector-when-a-provider-changes)
+The builder owns provider-specific input names, response fields and their meaning. A field change requires a reviewed, versioned manifest. Existing grants retain their original digest. The executor supports optional MCP session negotiation and a manifest-declared allowlist for extra upstream fields. It rejects missing or invalid required fields, including when a plausible substitute appears elsewhere in a response. [Linear connector example and regression contract](../../connectors/README.md#patch-a-connector-when-a-provider-changes)
 
-For pass-through operations, authors preserve provider field names, types, and values in the approved subset. A shape observed in a response is labeled as such. The Linear example returns the provider’s `id` directly. [Provider contract guidance](../../examples/connectors/README.md#preserve-the-providers-contract)
+For pass-through operations, authors preserve provider field names, types, and values in the approved subset. A shape observed in a response is labeled as such. The Linear example returns the provider’s `id` directly. [Provider contract guidance](../../connectors/README.md#preserve-the-providers-contract)
 
 ## Acceptance evidence
 
@@ -40,7 +40,7 @@ On 5 December 2026, `cargo test --locked --all-features` passed all 22 tests at 
 | Outbound MCP | A stateless MCP fixture exercised catalog selection, structured output projection, tool errors, rejected resource links and catalog notifications, and the explicit JSON text fallback. [Importer tests](../../src/bin/signet-import.rs) · [Connector integration tests](../../tests/support/connectors.rs) |
 | Headless OAuth | A loopback issuer exercised owner-authenticated initiation, PKCE, issuer and state validation, callback redaction, and singleflight token refresh. [Connector integration tests](../../tests/support/connectors.rs) |
 
-**Live provider evidence.** Bob’s staging KennelAMS DID agent used Alice’s disposable wallet and separate one-use grants to read a GitHub issue and post a comment. GitHub confirmed the projected issue state and the comment’s author, body, and destination. Cleanup deleted the comment and verified a subsequent 404. This run used bearer authentication. [Recorded task IDs and provider checks](../../examples/connectors/README.md#acceptance-evidence)
+**Live provider evidence.** Bob’s staging KennelAMS DID agent used Alice’s disposable wallet and separate one-use grants to read a GitHub issue and post a comment. GitHub confirmed the projected issue state and the comment’s author, body, and destination. Cleanup deleted the comment and verified a subsequent 404. This run used bearer authentication. [Recorded task IDs and provider checks](../../connectors/README.md#acceptance-evidence)
 
 **Final acceptance on main.** The OAuth-backed Linear create and approved read returned the same provider-native ID, title, and URL. FinBrief saved the original agent task’s final response. The all-feature suite passed 24 tests and Clippy passed with warnings denied. [Run evidence](../operations/acceptance.md#declarative-connectors-on-main) · [Caller and provider transport decision](0011-a2a-wallet-ingress-and-provider-transports.md)
 

@@ -61,7 +61,7 @@ Lifecycle invariants:
 3. Signet verifies the proof, pairing, and replay nonce, then returns a short-lived, wallet-signed `AgentCard` in `result` using its existing JCS + `typ: "JOSE"` card-signing mechanism. Signet always includes `urn:signet:operation-discovery:v1` (`required: false`) in the extended card—just as `urn:signet:protocol:v1` is always included in the public card—so standard A2A clients that do not understand the extension simply ignore it.
 4. Before exposing any operation to the model, the client adapter verifies the card’s JWS signature against the wallet’s `did:webvh` history, `wallet_did == target_did`, `agent_did == caller_did`, `request_sha256 == SHA-256(exact_raw_discovery_request_bytes)` (valid even behind an external signer like AGS that generates `jti` out-of-band), and `issued_at`/`expires_at` (`<= 60s`).
 
-Example extension entry inside the returned `AgentCard` (matching [`examples/connectors/linear.issue.read.v3.json`](../../examples/connectors/linear.issue.read.v3.json)):
+Example extension entry inside the returned `AgentCard` (matching [`connectors/linear/linear.issue.read.v3.json`](../../connectors/linear/linear.issue.read.v3.json)):
 
 ```json
 {

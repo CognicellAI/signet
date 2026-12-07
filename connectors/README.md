@@ -9,8 +9,8 @@ Run these commands from the repository root. Use an initialized, stopped wallet.
 ```sh
 cargo build --locked --release --bin signet-core
 cargo build --locked --features import --bin signet-import
-target/release/signet-core --dir "$wallet" manifest add examples/connectors/github.issue.read.v1.json
-target/release/signet-core --dir "$wallet" manifest add examples/connectors/github.issue.comment.v1.json
+target/release/signet-core --dir "$wallet" manifest add connectors/github/github.issue.read.v1.json
+target/release/signet-core --dir "$wallet" manifest add connectors/github/github.issue.comment.v1.json
 ```
 
 Each installation prints the SHA-256 digest of the canonical JSON. A repeated installation of an identical definition is safe. Changed semantics require a new operation name/version. An installed definition can replace a built-in provider operation only after its active grants and pending work have cleared. The S3 signing primitive is reserved.
@@ -46,11 +46,11 @@ target/debug/signet-import openapi tests/fixtures/import/github-issue.json --op-
 target/debug/signet-import mcp https://tools.example/mcp --tool lookup --out /tmp/lookup.draft.json
 ```
 
-The OpenAPI importer reads one operation's input contract from a local JSON or YAML spec. It supports local component references, simple object composition and a closed schema subset. Review the operation name, provider, credential scheme, input limits, grant target, matchers, budget unit, step-up threshold, audit reference and projected output fields. The checked-in GitHub examples use `issue` as the public argument. The OpenAPI fixture names it `issue_number`. Keep the bindings and matchers consistent with the chosen name.
+The OpenAPI importer reads one operation's input contract from a local JSON or YAML spec. It supports local component references, simple object composition and a closed schema subset. Review the operation name, provider, credential scheme, input limits, grant target, matchers, budget unit, step-up threshold, audit reference and projected output fields. The checked-in GitHub manifests use `issue` as the public argument. The OpenAPI fixture names it `issue_number`. Keep the bindings and matchers consistent with the chosen name.
 
 The MCP importer takes one stateless HTTPS catalog snapshot. A tool annotation is only a review suggestion. Remove `review_suggestions` and resolve every TODO before installation. The executor defaults to a single JSON-RPC POST with a JSON reply. A reviewed manifest can select Streamable HTTP session initialization for a provider that requires negotiation. It validates the pinned structured output before projection. The optional legacy mode accepts one text block containing a JSON object that validates against the same schema.
 
-The [Stripe manifest](stripe.refund.create.v1.json) illustrates a single same-origin GET before a mutation. It verifies the charge ID, currency and cumulative refunded amount, then assembles an idempotent form POST. The wallet budget and the provider preflight cover distinct limits. Provider and wallet state can change between two separate HTTP requests.
+The [Stripe manifest](stripe/stripe.refund.create.v1.json) illustrates a single same-origin GET before a mutation. It verifies the charge ID, currency and cumulative refunded amount, then assembles an idempotent form POST. The wallet budget and the provider preflight cover distinct limits. Provider and wallet state can change between two separate HTTP requests.
 
 ## Preserve the provider’s contract
 
@@ -58,7 +58,7 @@ Use the provider’s published MCP tool schema or OpenAPI response schema as the
 
 ## Patch a connector when a provider changes
 
-The Linear create connector sends the approved team and title. It passes through the observed provider fields `id`, `title`, and `url` under their original names. Bob supplies the returned `id` directly as the read operation’s `id`. The issue ID identifies a record. Alice’s wallet still checks authorization for the read. These manifests describe the fields observed in Linear’s MCP JSON text result. They do not claim that Linear published this as a formal output schema. Earlier versions remain available for pinned grants. [Create manifest](linear.issue.create.v2.json) · [Read manifest](linear.issue.read.v3.json)
+The Linear create connector sends the approved team and title. It passes through the observed provider fields `id`, `title`, and `url` under their original names. Bob supplies the returned `id` directly as the read operation’s `id`. The issue ID identifies a record. Alice’s wallet still checks authorization for the read. These manifests describe the fields observed in Linear’s MCP JSON text result. They do not claim that Linear published this as a formal output schema. Earlier versions remain available for pinned grants. [Create manifest](linear/linear.issue.create.v2.json) · [Read manifest](linear/linear.issue.read.v3.json)
 
 Both manifests set `initialize_session: true` for the pinned MCP protocol version. Signet negotiates a fresh session, accepts JSON or bounded SSE replies, and uses the same authenticated endpoint throughout the call. The transport sends the tool invocation once. A disconnection after dispatch leaves an ambiguous write charged. [MCP Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
@@ -66,7 +66,7 @@ By default, the wallet rejects extra upstream fields. A builder may set `discard
 
 ## Call from a DID agent over A2A
 
-The [A2A wire contract](../../docs/contracts/a2a-v1.md) describes pairing, grants, task polling and request proofs. The JSON part for one read looks like this:
+The [A2A wire contract](../docs/contracts/a2a-v1.md) describes pairing, grants, task polling and request proofs. The JSON part for one read looks like this:
 
 ```json
 {"action":"invoke","op":"github.issue.read.v1","wallet_did":"<Alice DID>","grant_id":"<approved grant>","request_id":"<stable ID for this read>","args":{"owner":"acme","repo":"project","issue":42}}
@@ -85,11 +85,11 @@ On December 5, 2026, Bob's staging KennelAMS DID agent sent two governed A2A cal
 
 The GitHub run used a GitHub CLI bearer credential supplied to the wallet. OAuth discovery, callback validation and refresh rotation were exercised with a loopback test issuer. The test restored staging signing and recipient permissions, revoked the disposable management credential, and removed the disposable tunnel.
 
-The live Linear run verified OAuth-backed provider MCP and an approved read through the same agent-facing A2A interface. [Execution and app handoff](../../docs/operations/acceptance.md#declarative-connectors-on-main)
+The live Linear run verified OAuth-backed provider MCP and an approved read through the same agent-facing A2A interface. [Execution and app handoff](../docs/operations/acceptance.md#declarative-connectors-on-main)
 
 Run `cargo test --locked --all-features` to exercise signed A2A, SQLite and file pin changes, export/restore, OpenAPI import, MCP response projection, PKCE, and concurrent refresh.
 
 
 ## Authenticated discovery
 
-The wallet exposes reviewed operations with disclosure-safe input schemas. Declarative input schemas containing literal enums, such as the Stripe refund connector's currency and reason fields, remain usable with explicit invocation. They are ineligible for discovery because arbitrary manifest literals may identify private resources. The wallet preserves the reviewed schema when an operation is eligible for publication. [Discovery contract](../../docs/contracts/a2a-v1.md#43-getextendedagentcard)
+The wallet exposes reviewed operations with disclosure-safe input schemas. Declarative input schemas containing literal enums, such as the Stripe refund connector's currency and reason fields, remain usable with explicit invocation. They are ineligible for discovery because arbitrary manifest literals may identify private resources. The wallet preserves the reviewed schema when an operation is eligible for publication. [Discovery contract](../docs/contracts/a2a-v1.md#43-getextendedagentcard)

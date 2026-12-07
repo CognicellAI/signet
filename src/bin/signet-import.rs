@@ -419,7 +419,7 @@ mod tests {
             assert!(!m.to_string().contains("repository without"));
             assert!(DeclarativeAdapter::parse(&serde_json::to_vec(&m)?).is_err());
             let overlay: Value = serde_json::from_str(include_str!(
-                "../../examples/connectors/github.issue.read.v1.json"
+                "../../connectors/github/github.issue.read.v1.json"
             ))?;
             for k in [
                 "operation",
