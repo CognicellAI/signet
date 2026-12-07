@@ -13,7 +13,7 @@ use crate::{
         SignedConnectRequest,
     },
     policy::{
-        AgentConnection, AgentSummary, CardVisibility, CreateTaskInput, GrantSummary,
+        AgentConnection, AgentRecord, AgentSummary, CardVisibility, CreateTaskInput, GrantSummary,
         IdempotentTaskResult, JitGrantRequest, NewGrant, PolicyDenied, PolicyStore,
         STATE_AUTH_REQUIRED, STATE_WORKING, SqlitePolicyStore, TaskApproval, TaskFilter,
         TaskRecord, TaskTransition, WalletSettings,
@@ -150,6 +150,41 @@ pub struct ConfirmedConnect {
     pub connect_proof: String,
     pub callback_url: String,
     pub agent: AgentSummary,
+}
+
+/// Transport-neutral view of the request-proof headers on one `POST /a2a` call.
+///
+/// Layer 2 never touches HTTP types; the A2A adapter copies raw header field
+/// values here (in arrival order, so duplicate headers fail closed inside
+/// `verify_a2a_request_traced`).
+#[derive(Debug, Clone, Default)]
+pub struct RequestProofHeaders {
+    pub authorization: Vec<String>,
+    pub signature: Vec<String>,
+    pub signature_input: Vec<String>,
+    pub content_digest: Vec<String>,
+    pub a2a_target_did: Vec<String>,
+}
+
+impl RequestProofHeaders {
+    /// Profile 1: `Authorization: Bearer <request-proof+jwt>` (legacy `SignetProof` accepted).
+    pub fn bearer(token: &str) -> Self {
+        Self {
+            authorization: vec![format!("Bearer {token}")],
+            ..Default::default()
+        }
+    }
+
+    /// Profile 2: RFC 9421 HTTP Message Signatures + RFC 9530 `Content-Digest`.
+    pub fn http_message(proof: &crate::identity::HttpMessageProof) -> Self {
+        Self {
+            authorization: Vec::new(),
+            signature: vec![proof.signature.clone()],
+            signature_input: vec![proof.signature_input.clone()],
+            content_digest: vec![proof.content_digest.clone()],
+            a2a_target_did: vec![proof.a2a_target_did.clone()],
+        }
+    }
 }
 
 #[derive(Default)]
@@ -766,8 +801,14 @@ impl WalletService {
                         "wallet_scid": settings.wallet_scid,
                         "proof_header": "Authorization",
                         "proof_scheme": "Bearer",
-                        "proof_profiles": REQUEST_PROOF_TYPS,
-                        "supported_algs": ["EdDSA", "ES256"]
+                        "proof_profiles": ["rfc9421", identity::REQUEST_PROOF_TYP, identity::AGS_REQUEST_PROOF_TYP],
+                        "supported_algs": ["EdDSA", "ES256"],
+                        "rfc9421": {
+                            "headers": ["content-digest", "a2a-target-did", "signature-input", "signature"],
+                            "required_components": identity::RFC9421_REQUIRED_COMPONENTS,
+                            "supported_algs": identity::RFC9421_SUPPORTED_ALGS,
+                            "tag": identity::REQUEST_INTEGRITY_PURPOSE
+                        }
                     }
                 },discovery]
             },
@@ -1129,25 +1170,28 @@ impl WalletService {
         }
     }
 
-    /// Authenticate and verify an incoming A2A 1.0 HTTP request (`Authorization: Bearer <jws>` or `SignetProof <jws>`).
+    /// Authenticate and verify an incoming A2A 1.0 HTTP request using one of the
+    /// accepted transport proof profiles:
+    /// - `Authorization: Bearer <request-proof+jwt>` (or legacy `SignetProof`), or
+    /// - RFC 9421 HTTP Message Signatures + RFC 9530 `Content-Digest` headers.
     pub async fn verify_a2a_request(
         &self,
-        auth_header: Option<&str>,
+        proof_headers: &RequestProofHeaders,
         raw_body: &[u8],
     ) -> Result<(Header, RequestProofClaims)> {
-        self.verify_a2a_request_traced(auth_header, raw_body, &TraceContext::from_traceparent(None))
+        self.verify_a2a_request_traced(proof_headers, raw_body, &TraceContext::from_traceparent(None))
             .await
     }
 
     pub async fn verify_a2a_request_traced(
         &self,
-        auth_header: Option<&str>,
+        proof_headers: &RequestProofHeaders,
         raw_body: &[u8],
         trace: &TraceContext,
     ) -> Result<(Header, RequestProofClaims)> {
         let child = trace.child();
         let start_ns = now_unix_ns();
-        let outcome = self.verify_a2a_inner(auth_header, raw_body, trace).await;
+        let outcome = self.verify_a2a_inner(proof_headers, raw_body, trace).await;
         let end_ns = now_unix_ns();
         let duration_ms = (end_ns.saturating_sub(start_ns)) / 1_000_000;
         match outcome {
@@ -1218,20 +1262,172 @@ impl WalletService {
 
     async fn verify_a2a_inner(
         &self,
-        auth_header: Option<&str>,
+        proof_headers: &RequestProofHeaders,
         raw_body: &[u8],
         trace: &TraceContext,
     ) -> std::result::Result<
         (Header, RequestProofClaims),
         (anyhow::Error, &'static str, Option<String>),
     > {
-        let raw_auth = auth_header.ok_or_else(|| {
-            (
-                anyhow!("missing Authorization header"),
+        let RequestProofHeaders {
+            authorization,
+            signature,
+            signature_input,
+            content_digest,
+            a2a_target_did,
+        } = proof_headers;
+        if [
+            authorization,
+            signature,
+            signature_input,
+            content_digest,
+            a2a_target_did,
+        ]
+        .iter()
+        .any(|values| values.len() > 1)
+        {
+            return Err((
+                anyhow!("duplicate proof header"),
+                "duplicate_header",
+                None,
+            ));
+        }
+        let bearer = authorization.first().map(String::as_str);
+        let has_http_signature = signature.first().is_some() || signature_input.first().is_some();
+        match (bearer, has_http_signature) {
+            (Some(_), true) => Err((
+                anyhow!(
+                    "request carries both Authorization and RFC 9421 signature headers"
+                ),
+                "dual_authentication",
+                None,
+            )),
+            (Some(auth), false) => self.verify_bearer_proof(auth, raw_body, trace).await,
+            (None, true) => {
+                self.verify_http_message_proof(
+                    signature_input.first().map(String::as_str),
+                    signature.first().map(String::as_str),
+                    content_digest.first().map(String::as_str),
+                    a2a_target_did.first().map(String::as_str),
+                    raw_body,
+                    trace,
+                )
+                .await
+            }
+            (None, false) => Err((
+                anyhow!("missing request proof headers"),
                 "missing_authorization",
                 None,
+            )),
+        }
+    }
+
+    /// RFC 9421 + RFC 9530 transport proof: `Signature-Input`, `Signature`,
+    /// `Content-Digest` and `A2A-Target-DID` headers over the exact raw body.
+    #[allow(clippy::too_many_arguments)]
+    async fn verify_http_message_proof(
+        &self,
+        signature_input: Option<&str>,
+        signature: Option<&str>,
+        content_digest: Option<&str>,
+        a2a_target_did: Option<&str>,
+        raw_body: &[u8],
+        trace: &TraceContext,
+    ) -> std::result::Result<
+        (Header, RequestProofClaims),
+        (anyhow::Error, &'static str, Option<String>),
+    > {
+        let sig_input_raw = signature_input.ok_or_else(|| {
+            (anyhow!("missing Signature-Input header"), "malformed_signature_input", None)
+        })?;
+        let sig_raw = signature.ok_or_else(|| {
+            (anyhow!("missing Signature header"), "malformed_signature", None)
+        })?;
+        let parsed = identity::parse_http_message_signature(sig_input_raw, sig_raw)
+            .map_err(|e| (anyhow!("{e}"), e.reason, None))?;
+        let iss = parsed.kid.split('#').next().unwrap_or_default().to_owned();
+        let issuer = Some(iss.clone());
+        let digest_value = content_digest.ok_or_else(|| {
+            (
+                anyhow!("missing Content-Digest header"),
+                "malformed_content_digest",
+                issuer.clone(),
             )
         })?;
+        let digest = identity::parse_content_digest_value(digest_value).map_err(|e| {
+            (anyhow!("{e}"), e.reason, issuer.clone())
+        })?;
+        if !bool::from(subtle::ConstantTimeEq::ct_eq(
+            digest.as_slice(),
+            &identity::sha256_bytes(raw_body)[..],
+        )) {
+            return Err((
+                anyhow!("Content-Digest does not match the exact request body"),
+                "digest_mismatch",
+                issuer,
+            ));
+        }
+        let target_did = a2a_target_did.ok_or_else(|| {
+            (
+                anyhow!("missing A2A-Target-DID header"),
+                "malformed_target_did",
+                issuer.clone(),
+            )
+        })?;
+        let wallet_did = self.store.wallet_did();
+        if target_did != wallet_did {
+            return Err((
+                anyhow!("A2A-Target-DID does not name this wallet"),
+                "audience_mismatch",
+                issuer,
+            ));
+        }
+        let claims = RequestProofClaims {
+            iss: iss.clone(),
+            aud: target_did.to_owned(),
+            purpose: parsed.tag.clone(),
+            content_sha256: identity::sha256_hex(raw_body),
+            jti: parsed.nonce.clone(),
+            iat: parsed.created,
+            exp: parsed.expires,
+        };
+        let hdr = Header {
+            alg: parsed.alg.clone(),
+            typ: identity::RFC9421_PROFILE.into(),
+            kid: parsed.kid.clone(),
+        };
+        claims
+            .validate_claims(
+                &wallet_did,
+                raw_body,
+                identity::now(),
+                &[identity::REQUEST_INTEGRITY_PURPOSE],
+            )
+            .map_err(|reason| (anyhow!(reason), reason, Some(iss.clone())))?;
+        let rec = self.authorize_enrolled_agent(&claims.iss, Some(&hdr.kid), trace).await?;
+        identity::verify_http_message_signature(
+            &parsed,
+            digest_value,
+            target_did,
+            "POST",
+            &rec.projection.did,
+            rec.projection.deactivated,
+            &rec.projection.auth_keys,
+        )
+        .map_err(|e| (e, "invalid_signature", Some(iss.clone())))?;
+        self.record_proof_nonce(&claims).await?;
+        Ok((hdr, claims))
+    }
+
+    async fn verify_bearer_proof(
+        &self,
+        raw_auth: &str,
+        raw_body: &[u8],
+        trace: &TraceContext,
+    ) -> std::result::Result<
+        (Header, RequestProofClaims),
+        (anyhow::Error, &'static str, Option<String>),
+    > {
         let token = raw_auth
             .strip_prefix("Bearer ")
             .or_else(|| raw_auth.strip_prefix("SignetProof "))
@@ -1257,36 +1453,9 @@ impl WalletService {
                 &[identity::REQUEST_INTEGRITY_PURPOSE],
             )
             .map_err(|reason| (anyhow!(reason), reason, None))?;
-        self.ensure_fresh_projection(&claims.iss, Some(&hdr.kid), trace)
-            .await
-            .map_err(|e| {
-                let reason = if e.downcast_ref::<PolicyDenied>().is_some() {
-                    "unconnected_agent"
-                } else {
-                    "did_resolution_failed"
-                };
-                (e, reason, Some(iss.clone()))
-            })?;
-
         let rec = self
-            .store
-            .get_agent(&claims.iss)
-            .await
-            .map_err(|e| (e, "store_error", Some(iss.clone())))?
-            .ok_or_else(|| {
-                (
-                    anyhow::Error::from(PolicyDenied("unconnected agent".into())),
-                    "unconnected_agent",
-                    Some(iss.clone()),
-                )
-            })?;
-        if !(rec.summary.connected && !rec.summary.deactivated) {
-            return Err((
-                PolicyDenied("agent disconnected or deactivated".to_owned()).into(),
-                "unconnected_agent",
-                Some(iss),
-            ));
-        }
+            .authorize_enrolled_agent(&claims.iss, Some(&hdr.kid), trace)
+            .await?;
         identity::verify_with_keys(
             token,
             &hdr,
@@ -1297,19 +1466,66 @@ impl WalletService {
         )
         .map_err(|e| (e, "invalid_signature", Some(iss.clone())))?;
 
+        self.record_proof_nonce(&claims).await?;
+        Ok((hdr, claims))
+    }
+
+    async fn record_proof_nonce(&self, claims: &RequestProofClaims) -> std::result::Result<(), (anyhow::Error, &'static str, Option<String>)> {
         let fresh_nonce = self
             .store
             .record_nonce(&claims.iss, &claims.jti, claims.exp + 30)
             .await
-            .map_err(|e| (e, "store_error", Some(iss.clone())))?;
+            .map_err(|e| (e, "store_error", Some(claims.iss.clone())))?;
         if !fresh_nonce {
             return Err((
                 anyhow!("replayed request proof jti"),
                 "replay_jti",
-                Some(iss),
+                Some(claims.iss.clone()),
             ));
         }
-        Ok((hdr, claims))
+        Ok(())
+    }
+
+    async fn authorize_enrolled_agent(
+        &self,
+        iss: &str,
+        kid: Option<&str>,
+        trace: &TraceContext,
+    ) -> std::result::Result<
+        AgentRecord,
+        (anyhow::Error, &'static str, Option<String>),
+    > {
+        self.ensure_fresh_projection(iss, kid, trace)
+            .await
+            .map_err(|e| {
+                let reason = if e.downcast_ref::<PolicyDenied>().is_some() {
+                    "unconnected_agent"
+                } else {
+                    "did_resolution_failed"
+                };
+                (e, reason, Some(iss.to_owned()))
+            })?;
+
+        let rec = self
+            .store
+            .get_agent(iss)
+            .await
+            .map_err(|e| (e, "store_error", Some(iss.to_owned())))?
+            .ok_or_else(|| {
+                (
+                    anyhow::Error::from(PolicyDenied("unconnected agent".into())),
+                    "unconnected_agent",
+                    Some(iss.to_owned()),
+                )
+            })?;
+        if !(rec.summary.connected && !rec.summary.deactivated) {
+            return Err((
+                PolicyDenied("agent disconnected or deactivated".to_owned()).into(),
+                "unconnected_agent",
+                Some(iss.to_owned()),
+            ));
+        }
+        Ok(rec)
     }
 
     fn grant_audit(&self, grant: &GrantSummary) -> AuditFields {

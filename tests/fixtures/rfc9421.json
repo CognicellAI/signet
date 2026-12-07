@@ -1,0 +1,28 @@
+[
+  {
+    "audience": "did:webvh:QmAliceFixtureWalletSCID1234567890:wallet.example",
+    "headers": {
+      "a2a-target-did": "did:webvh:QmAliceFixtureWalletSCID1234567890:wallet.example",
+      "content-digest": "sha-256=:mQulp4rYA6GQr0KAi2LSzhvrrzjYod6QjfhG9Hiw3Ok=:",
+      "signature": "sig1=:rTGRDxI7ELUcxTVWLEEutyCbiS91/qGABnjSRXGu43x/kYi+0uXM5Kt/8zzg2mEj8tLvtxn2+XaKRWCHAl+UCQ==:",
+      "signature-input": "sig1=(\"content-digest\" \"a2a-target-did\");alg=\"ed25519\";created=1796625554;expires=1796625674;keyid=\"did:webvh:QmabKX4ZdCLbUNJ6aZseXq2CcxEGmfTLXnYUYFBX8wdz2p:agent.example#authentication\";nonce=\"b7BY9K3WGR43gR3hkMwVvg\";tag=\"request-integrity\""
+    },
+    "history": "{\"versionId\":\"1-QmVDrxoH8oaBZSmy1Pd6kDYA4XmJwMZycDb86FaZQQPKnb\",\"versionTime\":\"2026-12-07T06:39:14Z\",\"parameters\":{\"method\":\"did:webvh:1.0\",\"scid\":\"QmabKX4ZdCLbUNJ6aZseXq2CcxEGmfTLXnYUYFBX8wdz2p\",\"updateKeys\":[\"z6Mkn75sPBo4sLAo5oRUzMJP6NMkA5W4Nkmt4LQcJvW16PJX\"],\"portable\":true,\"nextKeyHashes\":[\"QmXNgPnocrdzzckztG36dkCZwRDKHZBhwDj84Yedu7hZVz\"]},\"state\":{\"@context\":[\"https://www.w3.org/ns/did/v1\",\"https://w3id.org/security/multikey/v1\"],\"assertionMethod\":[\"did:webvh:QmabKX4ZdCLbUNJ6aZseXq2CcxEGmfTLXnYUYFBX8wdz2p:agent.example#authentication\"],\"authentication\":[\"did:webvh:QmabKX4ZdCLbUNJ6aZseXq2CcxEGmfTLXnYUYFBX8wdz2p:agent.example#authentication\"],\"id\":\"did:webvh:QmabKX4ZdCLbUNJ6aZseXq2CcxEGmfTLXnYUYFBX8wdz2p:agent.example\",\"verificationMethod\":[{\"controller\":\"did:webvh:QmabKX4ZdCLbUNJ6aZseXq2CcxEGmfTLXnYUYFBX8wdz2p:agent.example\",\"id\":\"did:webvh:QmabKX4ZdCLbUNJ6aZseXq2CcxEGmfTLXnYUYFBX8wdz2p:agent.example#authentication\",\"publicKeyMultibase\":\"z6Mkfe1EVSYxi7yrAwVawiVMTWu3B2ET7QftvKKpvd6jvNbQ\",\"type\":\"Multikey\"}]},\"proof\":[{\"type\":\"DataIntegrityProof\",\"cryptosuite\":\"eddsa-jcs-2022\",\"created\":\"2026-12-07T06:39:14Z\",\"verificationMethod\":\"did:key:z6Mkn75sPBo4sLAo5oRUzMJP6NMkA5W4Nkmt4LQcJvW16PJX#z6Mkn75sPBo4sLAo5oRUzMJP6NMkA5W4Nkmt4LQcJvW16PJX\",\"proofPurpose\":\"assertionMethod\",\"proofValue\":\"z5drSwcKEixu4dcdGwH5G13Gh6mMqSJrpJGn3CP86Z8eFQqk6UeapR5vpzEXRDwFn2aKrSCC8zvvNtHkn4K3YYFJu\"}]}",
+    "issuer": "did:webvh:QmabKX4ZdCLbUNJ6aZseXq2CcxEGmfTLXnYUYFBX8wdz2p:agent.example",
+    "name": "rfc9421-ed25519",
+    "raw_body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"GetTask\",\"params\":{\"id\":\"tsk_fixture\"}}"
+  },
+  {
+    "audience": "did:webvh:QmAliceFixtureWalletSCID1234567890:wallet.example",
+    "headers": {
+      "a2a-target-did": "did:webvh:QmAliceFixtureWalletSCID1234567890:wallet.example",
+      "content-digest": "sha-256=:mQulp4rYA6GQr0KAi2LSzhvrrzjYod6QjfhG9Hiw3Ok=:",
+      "signature": "sig1=:mT9XvP4RqprJdiZkY9D2MAtpdvk1FvmXFFHpGY7LKyEN4QiOADiAoOCY/K9x+X72KDalF7BFhJVXPnIGU7kkGQ==:",
+      "signature-input": "sig1=(\"content-digest\" \"a2a-target-did\");alg=\"ecdsa-p256-sha256\";created=1796625554;expires=1796625674;keyid=\"did:webvh:QmcJDD2aMwzUgt8KtxeNenr1riVHh4jbCLwVxwaehH14h1:agent.example#authentication\";nonce=\"VI3kZUhkqqtHy8zZ7IyYuA\";tag=\"request-integrity\""
+    },
+    "history": "{\"versionId\":\"1-QmViYvuHusL9poHwi7MPd6ZfpcBcr6dAtswnGdqpQ9Lnsu\",\"versionTime\":\"2026-12-07T06:39:14Z\",\"parameters\":{\"method\":\"did:webvh:1.0\",\"scid\":\"QmcJDD2aMwzUgt8KtxeNenr1riVHh4jbCLwVxwaehH14h1\",\"updateKeys\":[\"z6Mkqef4idBgpmaKESWnv4vJAjtoC8NDvzVxvYGh1bmRPKGE\"],\"portable\":true,\"nextKeyHashes\":[\"QmcnjrJyEtQsCpfKeeFcW8bE4J7tqjWKiZKqNzjP7mEvvY\"]},\"state\":{\"@context\":[\"https://www.w3.org/ns/did/v1\",\"https://w3id.org/security/multikey/v1\"],\"assertionMethod\":[\"did:webvh:QmcJDD2aMwzUgt8KtxeNenr1riVHh4jbCLwVxwaehH14h1:agent.example#authentication\"],\"authentication\":[\"did:webvh:QmcJDD2aMwzUgt8KtxeNenr1riVHh4jbCLwVxwaehH14h1:agent.example#authentication\"],\"id\":\"did:webvh:QmcJDD2aMwzUgt8KtxeNenr1riVHh4jbCLwVxwaehH14h1:agent.example\",\"verificationMethod\":[{\"controller\":\"did:webvh:QmcJDD2aMwzUgt8KtxeNenr1riVHh4jbCLwVxwaehH14h1:agent.example\",\"id\":\"did:webvh:QmcJDD2aMwzUgt8KtxeNenr1riVHh4jbCLwVxwaehH14h1:agent.example#authentication\",\"publicKeyMultibase\":\"zDnaeys7jkqovDT2zbgcSfKH3HCEczvWf1d2mJvnBfct7mAJE\",\"type\":\"Multikey\"}]},\"proof\":[{\"type\":\"DataIntegrityProof\",\"cryptosuite\":\"eddsa-jcs-2022\",\"created\":\"2026-12-07T06:39:14Z\",\"verificationMethod\":\"did:key:z6Mkqef4idBgpmaKESWnv4vJAjtoC8NDvzVxvYGh1bmRPKGE#z6Mkqef4idBgpmaKESWnv4vJAjtoC8NDvzVxvYGh1bmRPKGE\",\"proofPurpose\":\"assertionMethod\",\"proofValue\":\"z3j5m2u4XcFo6nhk6qbg3bMT3GR9DcVwfQ49yE79LT5NjqLymdyRSDZ6ArLVTM22TvjsbQAFWJSoTihvJ2qDv9ozU\"}]}",
+    "issuer": "did:webvh:QmcJDD2aMwzUgt8KtxeNenr1riVHh4jbCLwVxwaehH14h1:agent.example",
+    "name": "rfc9421-p256",
+    "raw_body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"GetTask\",\"params\":{\"id\":\"tsk_fixture\"}}"
+  }
+]

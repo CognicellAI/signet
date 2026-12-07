@@ -8,7 +8,7 @@ from typing import Protocol
 
 import httpx
 
-from .auth import SignetHttpxAuth
+from .auth import Profile, SignetHttpxAuth
 from .signer import ProofSigner, sha256
 
 
@@ -62,9 +62,24 @@ async def rpc_messages(response):
 
 
 class DirectA2aTransport:
-    def __init__(self, http: httpx.AsyncClient, signer: ProofSigner):
+    """Direct agent-to-wallet transport.
+
+    `profile` selects the request-proof scheme:
+    - `"rfc9421"` (default): IETF RFC 9421 HTTP Message Signatures + RFC 9530
+      `Content-Digest` headers; no `Authorization` header is sent, so gateways
+      that reserve or strip `Authorization` never collide with the proof.
+    - `"bearer"`: `Authorization: Bearer <request-proof+jwt>` (legacy wallets).
+    """
+
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        signer: ProofSigner,
+        profile: Profile = "rfc9421",
+    ):
         self.http = http
         self.signer = signer
+        self.profile = profile
 
     @asynccontextmanager
     async def exchange(self, endpoint, wallet_did, raw_body, *, streaming=False):
@@ -82,7 +97,7 @@ class DirectA2aTransport:
             content=raw_body,
             headers=headers,
             follow_redirects=False,
-            auth=SignetHttpxAuth(self.signer, wallet_did, endpoint),
+            auth=SignetHttpxAuth(self.signer, wallet_did, endpoint, self.profile),
             **options,
         ) as response:
             yield Exchange(

@@ -7,7 +7,7 @@ Use these pages to look up exact commands, endpoints, wire schemas, and manifest
 | --- | --- |
 | [CLI commands](cli.md) | `signet-core` wallet, signing, pack, backup, and migration commands; `signet-import` inventory, review, diff, and publish commands. |
 | [Owner Control API](owner-api.md) | Authenticated loopback `:8091/api/v1/*` routes, OAuth 2.1 PKCE setup, Rego/AuthZEN configuration, grants, approvals, packs, and SSE/OTel endpoints. |
-| [A2A 1.0 wire contract](a2a-wire.md) | Public `:8090` discovery endpoints, `Authorization: Bearer <request-proof+jwt>`, JSON-RPC methods, `Task` states, and error codes. |
+| [A2A 1.0 wire contract](a2a-wire.md) | Public `:8090` discovery endpoints, request proofs (RFC 9421 + RFC 9530 headers, `Authorization: Bearer <request-proof+jwt>`), JSON-RPC methods, `Task` states, and error codes. |
 | [Manifest and pack schema](manifest-and-pack.md) | Declarative HTTP/MCP manifest fields, `pack.json` format, bounded list projections, and discovery eligibility. |
 
 ## Identifiers at a glance
