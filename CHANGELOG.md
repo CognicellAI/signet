@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Owner Companion (`sdk/owner/`): loopback owner client, local web companion, and `signet-approve` CLI for approvals on any machine.
 - Policy starter kit (`policies/library/`) with a read-only policy simulator and grant-target validation.
 - External gateway Mode A (gateway-signed egress) acceptance documentation, field guides, and `scripts/gateway-check.py` conformance harness.
-- Dual licensing (`MIT OR Apache-2.0`), `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue/PR templates, Dependabot configuration, and betterleaks secrets scanning (config + CI).
+- Dual licensing (`MIT OR Apache-2.0`), `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue/PR templates, Dependabot security alerts, and betterleaks secrets scanning (config + CI).
 - GitHub Actions CI (`ci.yml`) and OCI container publishing workflow (`docker.yml` for `ghcr.io/cognicellai/signet`).
 
 ## [0.2.0] - 2026-12-07
