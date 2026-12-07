@@ -2,6 +2,8 @@
 
 A connector describes one operation that Signet can execute using an owner's credential. Alice installs the reviewed definition and connects her provider account. She grants Bob's connected DID access to a particular target, with a call limit and expiry. Bob sends a signed A2A invocation. Signet checks the grant, executes the provider call, and returns only the fields in the connector's output projection.
 
+See the [pack guide](../docs/operations/connector-packs.md) to inventory a provider, publish a reviewed pack and install several operations together.
+
 ## Build and install
 
 Run these commands from the repository root. Use an initialized, stopped wallet. The wallet passphrase prompt can also read an owner-only file via the global `--passphrase-file` option.

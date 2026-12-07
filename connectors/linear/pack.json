@@ -1,0 +1,19 @@
+{
+  "pack_id": "linear",
+  "version": 1,
+  "publisher_did": null,
+  "operations": [
+    {
+      "op": "linear.issue.create.v2",
+      "manifest_sha256": "30c3f7a8f9e19a78514326dee6b1b2a9374f6976725f49a02d3506817b12e0a4",
+      "file": "linear.issue.create.v2.json",
+      "discovery_safe": true
+    },
+    {
+      "op": "linear.issue.read.v3",
+      "manifest_sha256": "b32b52f53e13486d57d232843169b4568f5161b0b2d5fc6dccc2c4404561873c",
+      "file": "linear.issue.read.v3.json",
+      "discovery_safe": true
+    }
+  ]
+}

@@ -1,4 +1,6 @@
-//! Compile a single operation into an inert review draft. Never installs or executes it.
+//! Inventory, review, and package declarative provider contracts.
+#[path = "import/inventory.rs"]
+mod inventory;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use serde_json::{Map, Value, json};
@@ -15,6 +17,40 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    Inventory(inventory::Import),
+    Diff {
+        previous: PathBuf,
+        current: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    Review {
+        inventory: PathBuf,
+        #[arg(long)]
+        source_id: String,
+        #[arg(long, conflicts_with = "exclude", required_unless_present = "exclude")]
+        manifest: Option<PathBuf>,
+        #[arg(long)]
+        exclude: bool,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    Publish {
+        inventory: PathBuf,
+        #[arg(long)]
+        pack_id: String,
+        #[arg(long)]
+        version: u32,
+        #[arg(long)]
+        manifests: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        publisher_wallet: Option<PathBuf>,
+        #[arg(long, requires = "publisher_wallet")]
+        passphrase_file: Option<PathBuf>,
+    },
+
     Openapi {
         spec: PathBuf,
         #[arg(long)]
@@ -201,6 +237,15 @@ fn compile(doc: &Value, id: &str) -> Result<Value> {
         }
     }
     let (path, item, method, op) = matched.context("operationId not found")?;
+    compile_operation(doc, path, item, method, op)
+}
+fn compile_operation(
+    doc: &Value,
+    path: &str,
+    item: &Value,
+    method: &str,
+    op: &Value,
+) -> Result<Value> {
     let servers = op
         .get("servers")
         .or_else(|| item.get("servers"))
@@ -358,6 +403,39 @@ async fn snapshot_remote(e: &EgressClient, url: &url::Url, tool: &str) -> Result
 #[tokio::main]
 async fn main() -> Result<()> {
     let (m, out) = match Cli::parse().command {
+        Command::Inventory(args) => return inventory::import(args).await,
+        Command::Diff {
+            previous,
+            current,
+            out,
+        } => return inventory::diff_files(&previous, &current, &out),
+        Command::Review {
+            inventory,
+            source_id,
+            manifest,
+            out,
+            ..
+        } => return inventory::review(&inventory, &source_id, manifest.as_deref(), &out),
+        Command::Publish {
+            inventory,
+            pack_id,
+            version,
+            manifests,
+            out,
+            publisher_wallet,
+            passphrase_file,
+        } => {
+            return inventory::publish(
+                &inventory,
+                pack_id,
+                version,
+                &manifests,
+                &out,
+                publisher_wallet.as_deref(),
+                passphrase_file.as_deref(),
+            )
+            .await;
+        }
         Command::Openapi { spec, op_id, out } => {
             ensure!(
                 fs::metadata(&spec)?.len() <= 64 * 1024 * 1024,

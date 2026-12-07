@@ -15,7 +15,7 @@
 
 ## Installing and executing a connector
 
-The optional authoring CLI drafts one operation from an OpenAPI document or an MCP catalog. An author reviews its inputs, grant bounds, output projection, and provider origin. The owner installs that definition in a stopped wallet and separately authorizes an agent. The wallet checks the digest of the installed definition during evaluation and again at dispatch. A changed contract requires a new version. [Connector guide](../../connectors/README.md) · [ADR-0009](../decisions/0009-declarative-capability-manifests.md)
+The optional authoring CLI inventories OpenAPI documents or MCP catalogs and publishes reviewed operations as a pack. An author reviews its inputs, grant bounds, output projection, and provider origin. The owner installs a pack with the CLI or the loopback owner API and separately authorizes an agent. Live installs publish an additive registry snapshot after the SQLite transaction commits. Each invocation retains its snapshot through dispatch. The wallet checks the digest of the installed definition during evaluation and again at dispatch. A changed contract requires a new version. [Connector guide](../../connectors/README.md) · [ADR-0009](../decisions/0009-declarative-capability-manifests.md)
 
 The provider connection and the agent connection serve different purposes. In the verified Linear flow, the hosted agent signed a direct A2A request. The wallet opened an authenticated MCP session with Linear, validated the declared result fields, and returned the issue ID. Owner approval applied to the subsequent read. [Execution evidence](../operations/acceptance.md#declarative-connectors-on-main)
 
