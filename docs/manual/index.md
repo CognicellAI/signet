@@ -1,6 +1,6 @@
 ---
 slug: /
-title: Signet Manual
+title: Signet
 hide_table_of_contents: true
 ---
 
