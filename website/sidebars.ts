@@ -45,5 +45,15 @@ export default {
     },
     'troubleshooting',
     'source-walkthroughs',
+    {
+      type: 'category',
+      label: 'Field guides',
+      items: [
+        'field-guides/expose-wallet',
+        'field-guides/github-issues',
+        'field-guides/linear-issues',
+        'field-guides/stripe-refunds',
+      ],
+    },
   ],
 } satisfies SidebarsConfig;
