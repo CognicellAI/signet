@@ -1,6 +1,6 @@
 # Proposal: Scalable Connector Packs, Batch Import, and Registry Ergonomics
 
-> **Status:** Implemented in [PR #11](https://github.com/CognicellAI/signet/pull/11) · 6 December 2026 *(Promoted from experimental note and aligned with `ADR-0010`, `ADR-0012`, `ADR-0013`, and the `connectors/<provider>/` layout)*
+> **Status:** Accepted and closed · [PR #11](https://github.com/CognicellAI/signet/pull/11) · 6 December 2026 *(Promoted from experimental note and aligned with `ADR-0010`, `ADR-0012`, `ADR-0013`, and the `connectors/<provider>/` layout)*
 > **Related:** [Declarative Third-Party Capability Proxying](declarative-third-party-capability-proxying.md) · [`ADR-0009 (Accepted)`](../decisions/0009-declarative-capability-manifests.md) · [`ADR-0010 (Accepted)`](../decisions/0010-pluggable-pep-pdp-boundary.md) · [`ADR-0012 (Accepted)`](../decisions/0012-authenticated-operation-discovery.md) · [`ADR-0013 (Accepted)`](../decisions/0013-python-sdk-and-a2a-interoperability.md) · [Connector Authoring Guide](../../connectors/README.md) · [`src/bin/signet-import.rs`](../../src/bin/signet-import.rs) · [`src/manifests.rs`](../../src/manifests.rs)
 
 ---

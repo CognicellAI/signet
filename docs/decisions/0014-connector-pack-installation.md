@@ -1,6 +1,6 @@
 # ADR-0014 · Install connector packs as atomic, additive registry updates
 
-**Status** · Accepted on merge of [PR #11](https://github.com/CognicellAI/signet/pull/11).
+**Status** · Accepted · 6 December 2026 · [PR #11](https://github.com/CognicellAI/signet/pull/11).
 
 ## Context
 

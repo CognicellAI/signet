@@ -33,7 +33,7 @@ work=$(mktemp -d)
 target/debug/signet-core --dir "$wallet" pack add "$work/github" --publisher "$publisher_did"
 ```
 
-The publisher wallet is an initialized Signet signing identity. The CLI prompts for its passphrase or accepts an owner-only passphrase file. Omit `--publisher-wallet` to build a local unsigned pack. For offline DID verification add `--history-dir DIR` during installation and place the validated publisher history under the filename returned by `signet-core --dir "$wallet" history-name "$publisher_did"`. Without a mirror, Signet resolves the expected publisher’s public DID history over HTTPS.
+The publisher wallet is an initialized Signet signing identity. The CLI prompts for its passphrase or accepts an owner-only passphrase file. Omit `--publisher-wallet` to build a local unsigned pack. For offline DID verification add `--history-dir DIR` during installation and place the validated publisher history under the filename returned by `signet-core --dir "$wallet" history-name "$publisher_did"`. With `--history-dir` set, pack verification fails if the publisher history is missing from that directory. This also applies to signed packs installed through the running owner API. Omitting `--history-dir` allows Signet to resolve the expected publisher’s history over HTTPS.
 
 For MCP, provide a stable label identifying the account, tenant and authorized scopes. Reference the environment variable holding the catalog credential. The importer performs session initialization and reads every catalog page visible to that identity. It issues discovery requests only. OpenAPI imports accept a local document or static HTTPS URL.
 
