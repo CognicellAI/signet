@@ -44,7 +44,7 @@ Each screen maps 1:1 to existing `:8091` endpoints (see `docs/manual/reference/o
 2. **Connect an agent** — paste/scan the app's Connect payload → `POST /connect/inspect` (show verified `app_origin`, `agent_did`, `account_label`, pre-rotation & portable posture) → explicit Confirm (`POST /connect/confirm`) → hand back `connect_proof`.
 3. **Accounts & OAuth** — `GET /accounts`, `POST /oauth/start` (open `authorization_url`), `DELETE /accounts/{handle}` with linked-grant warning.
 4. **Connector packs** — `GET /packs`, drop-in bundle install (`POST /packs`, `expected_publisher` / `allow_unsigned`), per-pack receipt + operation list, `MAX_MANIFESTS`/`MAX_OPERATIONS` headroom.
-5. **Agents & discovery listings** — `GET /agents`, `GET/PUT /agents/{did}/operation-listings` with `discovery_safe`-aware operation picker.
+5. **Agents & discovery listings** — `GET /agents`, `GET/PUT /agents/{did}/operation-listings` with a `discovery_safe`-aware operation picker (`GET /wallet` `OperationSpec` omits a `discovery_safe` flag today, so the BFF checks `input_schema` locally for `enum` / description bounds and surfaces `PUT` rejections cleanly).
 6. **Grants** — `GET /grants` with usage/budget/expiry bars, one-click `POST /grants/{id}/revoke`.
 7. **Approvals inbox (primary screen)** — live `TASK_STATE_AUTH_REQUIRED` cards showing `op`, `target_ref`, requester DID/`app_origin`, requested `limit_calls`/`budget_max`/`expires_in`; **Approve / Narrow (edit limits inline) / Deny** via `POST /tasks/{id}/approve` / `deny`.
 8. **Policies** — `GET/POST/DELETE /api/v1/policies` with a Rego editor (syntax check feedback from install errors), `wallet_labels` / `agent_labels` editors, and AuthZEN `pdp_mode`/`pdp_url` configuration.
@@ -75,8 +75,8 @@ Subcommands: `watch`, `tasks ls|approve|deny`, `grants ls|revoke`, `packs ls|add
 
 | Gate | Scope | Verification |
 |---|---|---|
-| **Gate 1 — `signet-owner` package** | Typed `OwnerClient` + SSE stream + models for every `:8091` route; typed errors mirroring `InstallConflict` / `PolicyDenied` reasons. | Round-trip tests against a live `signet-core serve` fixture covering every route in `docs/manual/reference/owner-api.md`; SSE reconnect under collector restart. |
-| **Gate 2 — Owner Web UI** | Screens 1–9 above, same-origin served, dark/light CognicellAI styling matching the manual site. | Playwright walkthrough reproducing the manual's *"Give an agent limited access"* journey end-to-end (pair → list → approve → revoke → 403) with zero terminal commands. |
+| **Gate 1 — `signet-owner` package** | Typed `OwnerClient` + SSE stream + models for every `:8091` route; typed errors mirroring `InstallConflict` / `PolicyDenied` reasons. | Round-trip tests against a live `signet-core serve` fixture covering every route in `docs/manual/reference/owner-api.md`; SSE reconnect + task/event reconciliation across a wallet restart. |
+| **Gate 2 — Owner Web UI** | Screens 1–9 above as a loopback BFF, dark/light CognicellAI styling matching the manual site. | Playwright walkthrough reproducing the manual's *"Give an agent limited access"* journey end-to-end (pair → list → approve → revoke → 403) with zero terminal commands. |
 | **Gate 3 — `signet-approve` CLI** | `watch` + task/grant/pack/policy/listing/account subcommands. | Scripted TTY test: approve one JIT task, narrow a second, deny a third; revoke a grant and observe the next call fail `403`. |
 | **Gate 4 — Docs & packaging** | `docs/manual/wallet-owners/` updated to lead with the companion (keeping `curl` as the fallback); PyPI publish for `signet-owner`. | Fresh-machine test: `pip install signet-owner` + wallet running → full owner journey with no source checkout. |
 

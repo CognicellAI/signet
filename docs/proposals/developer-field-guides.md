@@ -24,7 +24,7 @@ A wallet on a laptop/home server must be reachable by an agent running elsewhere
 
 Deliverables:
 1. **`field-guides/expose-wallet.md`** — three supported exposure paths with exact commands and verification steps:
-   - **Cloudflare Tunnel** (`cloudflared tunnel --url http://127.0.0.1:8090`) → `signet-core serve --public-url https://<tunnel>.trycloudflare.com --allowed-host <tunnel-host>:443,127.0.0.1:8090`.
+   - **Cloudflare Tunnel** (`cloudflared tunnel --url http://127.0.0.1:8090`) → `signet-core serve --public-url https://<tunnel>.trycloudflare.com --allowed-host <tunnel-host>,127.0.0.1:8090`.
    - **Tailscale Funnel** (`tailscale funnel 8090`) with a stable tailnet node name.
    - **Bring-your-own reverse proxy** (nginx/Caddy TLS termination → `127.0.0.1:8090`), including required proxy headers and the `Host` allowlist gotcha.
 2. **Publishing the DID history** on the same origin (or any static HTTPS host) so `did:webvh` resolution works, plus the offline `--history-dir` mirror alternative.
@@ -43,7 +43,7 @@ Three end-to-end guides, each following the same skeleton so skills transfer: **
 | `field-guides/linear-issues.md` | Existing `connectors/linear/` pack + `connectors/linear/pack.json` (OAuth 2.1 PKCE via `POST /api/v1/oauth/start`) | Real OAuth-backed **outbound MCP Streamable HTTP** with session negotiation; create → use returned `id` → approved read | Rego: *"`agent_labels.role == 'reader'` may only read"* |
 | `field-guides/stripe-refunds.md` | Existing `connectors/stripe/stripe.refund.create.v1.json` (Stripe Test Mode `sk_test_…`) | Irreversible money movement with preflight GET + idempotency key + cumulative `budget_max`; prompt-injection attempt blocked | Rego: *"deny refunds over `max_budget_amount`; step up above 2500 cents"* |
 
-> **Discovery eligibility note (Stripe):** because `stripe.refund.create.v1` declares a literal `reason` enum in its `input_schema`, `discovery::safe_schema` marks it **not** `discovery_safe`—`GET /api/v1/agents/{did}/operation-listings` rejects it and `GetExtendedAgentCard` never advertises it. The Stripe guide therefore invokes the operation **explicitly** (`op: "stripe.refund.create.v1"` with a `grant_id`) rather than through discovery, and teaches that distinction as part of the walkthrough.
+> **Discovery eligibility note (Stripe):** because `stripe.refund.create.v1` declares a literal `reason` enum in its `input_schema`, `discovery::safe_schema` marks it **not** `discovery_safe`—`PUT /api/v1/agents/{did}/operation-listings` rejects it and `GetExtendedAgentCard` never advertises it. The Stripe guide therefore invokes the operation **explicitly** (`op: "stripe.refund.create.v1"` with a `grant_id`) rather than through discovery, and teaches that distinction as part of the walkthrough.
 
 > **Pack installation note (GitHub & Stripe):** `connectors/github/` and `connectors/stripe/` do not yet ship a `pack.json`; those guides install the checked-in manifests individually (`signet-core --dir "$wallet" manifest add <file>`), while the Linear guide installs via `pack add connectors/linear --allow-unsigned`. Building a signed local pack with `signet-import publish` is shown once in `source-walkthroughs.md`.
 
