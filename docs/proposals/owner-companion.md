@@ -1,7 +1,7 @@
 # Proposal: Standalone Owner Companion (`signet-owner` SDK, Owner Web UI, and Approve CLI)
 
 > **Status:** Accepted · Implemented on `main` via PR #15 (merged 7 December 2026) — `sdk/owner/` ships the `OwnerClient`, loopback web companion, and `signet-approve` CLI with client, web, CLI, and live-wallet tests (`sdk/owner/tests`); operator guide in the manual ([Wallet owners → Owner Companion](../manual/wallet-owners/owner-companion.md))  
-> **Related:** [Stakeholders](../stakeholders.md) · [Wallet owners guide](../manual/wallet-owners/first-grant.md) · [Owner Control API reference](../manual/reference/owner-api.md) · [Wallet policies](../manual/wallet-owners/policies.md) · [Connector packs guide](../operations/connector-packs.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [ADR-0010](../decisions/0010-pluggable-pep-pdp-boundary.md) · [ADR-0014](../decisions/0014-connector-pack-installation.md)
+> **Related:** [Stakeholders](../stakeholders.md) · [Wallet owners guide](../manual/wallet-owners/first-grant.md) · [Owner Control API reference](../manual/reference/owner-api.md) · [Wallet policies](../manual/wallet-owners/policies.md) · [Manifest packs guide](../operations/manifest-packs.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0008](../decisions/0008-wallet-security-observability.md) · [ADR-0010](../decisions/0010-pluggable-pep-pdp-boundary.md) · [ADR-0014](../decisions/0014-manifest-pack-installation.md)
 
 ---
 
@@ -43,7 +43,7 @@ Each screen maps 1:1 to existing `:8091` endpoints (see `docs/manual/reference/o
 1. **Wallet dashboard** — `GET /wallet`, live event feed via `GET /api/v1/events` (SSE `WalletEvent` stream: `auth_required`, `task_updated`, …) with **reconcile-on-reconnect** against `GET /api/v1/tasks` and `GET /api/v1/events/recent` (the SSE stream carries no event IDs, so missed-connection recovery is poll-based), plus a bounded `GET /api/v1/events/recent` timeline.
 2. **Connect an agent** — paste/scan the app's Connect payload → `POST /connect/inspect` (show verified `app_origin`, `agent_did`, `account_label`, pre-rotation & portable posture) → explicit Confirm (`POST /connect/confirm`) → hand back `connect_proof`.
 3. **Accounts & OAuth** — `GET /accounts`, `POST /oauth/start` (open `authorization_url`), `DELETE /accounts/{handle}` with linked-grant warning.
-4. **Connector packs** — `GET /packs`, drop-in bundle install (`POST /packs`, `expected_publisher` / `allow_unsigned`), per-pack receipt + operation list, `MAX_MANIFESTS`/`MAX_OPERATIONS` headroom.
+4. **Manifest packs** — `GET /packs`, drop-in bundle install (`POST /packs`, `expected_publisher` / `allow_unsigned`), per-pack receipt + operation list, `MAX_MANIFESTS`/`MAX_OPERATIONS` headroom.
 5. **Agents & discovery listings** — `GET /agents`, `GET/PUT /agents/{did}/operation-listings` with an operation picker that reads each operation’s `discovery_eligible` flag from `GET /wallet`.
 6. **Grants** — `GET /grants` with usage/budget/expiry bars, one-click `POST /grants/{id}/revoke`.
 7. **Approvals inbox (primary screen)** — live `TASK_STATE_AUTH_REQUIRED` cards show the action summary, target, requester DID and origin, and applicable limits. The owner can approve, narrow, or deny a new grant. For step-up on an existing grant the owner can approve or deny the invocation under its current limits.

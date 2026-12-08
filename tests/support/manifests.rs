@@ -7,7 +7,7 @@ use signet_core::{
 };
 use std::{collections::HashMap, io::Write, process::Stdio};
 
-const COMMENT_DOC: &str = include_str!("../../connectors/github/github.issue.comment.v1.json");
+const COMMENT_DOC: &str = include_str!("../../packs/github/github.issue.comment.v1.json");
 
 async fn mock(app: Router) -> Result<EgressClient> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -586,7 +586,7 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
 }
 
 #[test]
-fn connector_schema_jcs_grant_bounds_and_header_validation() -> Result<()> {
+fn manifest_schema_jcs_grant_bounds_and_header_validation() -> Result<()> {
     use signet_core::http_auth::{HttpAuthScheme, header};
     let pasted: HttpAuthScheme = serde_json::from_value(
         json!({"scheme":"oauth2","token_url":"https://issuer.example/token","client_id":"client","client_auth_method":"none","refresh_token":"example"}),
@@ -638,7 +638,7 @@ fn connector_schema_jcs_grant_bounds_and_header_validation() -> Result<()> {
         .is_err()
     );
     let a = DeclarativeAdapter::parse(include_bytes!(
-        "../../connectors/stripe/stripe.refund.create.v1.json"
+        "../../packs/stripe/stripe.refund.create.v1.json"
     ))?;
     let args = json!({"charge":"ch_demo","amount_cents":450,"currency":"usd"});
     let target = a.invocation_target(&args)?;
@@ -677,7 +677,7 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
     let wallet = init_wallet_dir(&wd, "https://alice.example", false).await?;
     let bob = init_wallet_dir(&dir.path().join("agent"), "https://bob.example", false).await?;
     write_mirror(&mirror, &bob.did, &bob.history)?;
-    let http = include_bytes!("../../connectors/stripe/stripe.refund.create.v1.json");
+    let http = include_bytes!("../../packs/stripe/stripe.refund.create.v1.json");
     install(&wd, &wallet, http).await?;
     const MCP_REFUND: &str = "stripe.refund.tool.v1";
     let mut mcp: Value = serde_json::from_slice(http)?;
@@ -933,13 +933,13 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
 }
 
 #[tokio::test]
-async fn connector_author_controls_linear_issue_mapping_across_mcp_sessions() -> Result<()> {
+async fn manifest_author_controls_linear_issue_mapping_across_mcp_sessions() -> Result<()> {
     use axum::response::IntoResponse;
     let dir = tempdir()?;
     let wd = dir.path().join("wallet");
     let wallet = init_wallet_dir(&wd, "https://alice.example", false).await?;
-    let create_manifest = include_bytes!("../../connectors/linear/linear.issue.create.v2.json");
-    let read_manifest = include_bytes!("../../connectors/linear/linear.issue.read.v3.json");
+    let create_manifest = include_bytes!("../../packs/linear/linear.issue.create.v2.json");
+    let read_manifest = include_bytes!("../../packs/linear/linear.issue.read.v3.json");
     install(&wd, &wallet, create_manifest).await?;
     install(&wd, &wallet, read_manifest).await?;
     let svc = runtime::open(&wd, pass(), None).await?;
@@ -1074,13 +1074,13 @@ async fn authenticated_catalog_is_wallet_caller_and_request_bound() -> Result<()
         install(
             directory,
             wallet,
-            include_bytes!("../../connectors/linear/linear.issue.read.v3.json"),
+            include_bytes!("../../packs/linear/linear.issue.read.v3.json"),
         )
         .await?;
         install(
             directory,
             wallet,
-            include_bytes!("../../connectors/linear/linear.issue.create.v2.json"),
+            include_bytes!("../../packs/linear/linear.issue.create.v2.json"),
         )
         .await?;
     }

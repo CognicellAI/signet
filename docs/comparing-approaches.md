@@ -19,7 +19,7 @@ Signet is one of several architectures for keeping long-lived credentials out of
 
 These platforms optimize for agent builders shipping multi-user SaaS integrations. The builder integrates a tool hub, and end users authorize OAuth connections whose tokens live inside the builder's or hub vendor's stack.
 
-Signet inverts custody from the agent builder to the account owner. An owner connects accounts once to their own Signet wallet, pairs any number of external agents from different organizations over A2A `v1.0.0`, and sets per-agent limits, policies, and revocation from one place. Connector packs (`signet-import` from OpenAPI 3.x and MCP catalogs) allow Signet to grow its provider catalog without hardcoding integrations into `signet-core`, while `did:webvh` portability keeps owners free to move their wallet across hosts or domains even if they choose a managed wallet host later.
+Signet inverts custody from the agent builder to the account owner. An owner connects accounts once to their own Signet wallet, pairs any number of external agents from different organizations over A2A `v1.0.0`, and sets per-agent limits, policies, and revocation from one place. Manifest packs (`signet-import` from OpenAPI 3.x and MCP catalogs) allow Signet to grow its provider catalog without hardcoding integrations into `signet-core`, while `did:webvh` portability keeps owners free to move their wallet across hosts or domains even if they choose a managed wallet host later.
 
 ### 2. Enterprise IAM & IdP federation (Okta XAA, Auth0 for AI Agents, Keycard, Descope, WorkOS, Stytch)
 

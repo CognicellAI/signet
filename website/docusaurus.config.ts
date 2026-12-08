@@ -4,7 +4,7 @@ import type {Options} from '@docusaurus/preset-classic';
 export default {
   title: 'Signet',
   favicon: 'img/cognicellai-logo.svg',
-  tagline: 'Use a wallet, integrate an agent, or maintain a connector pack.',
+  tagline: 'Use a wallet, integrate an agent, or maintain a manifest pack.',
   url: 'https://cognicellai.github.io',
   baseUrl: '/signet/',
   trailingSlash: true,

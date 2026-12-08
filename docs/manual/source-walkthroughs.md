@@ -46,7 +46,7 @@ imp=target/debug/signet-import
 core=target/debug/signet-core
 "$imp" inventory openapi tests/fixtures/import/github-issue.json --out "$work/inventory.json"
 "$imp" review "$work/inventory.json" --source-id issues/get \
-  --manifest connectors/github/github.issue.read.v1.json --out "$work/reviewed.json"
+  --manifest packs/github/github.issue.read.v1.json --out "$work/reviewed.json"
 ```
 
 Open the reviewed manifest. Check the HTTP method and path, which repository and issue fields an owner can constrain, and which provider fields the wallet returns.
@@ -56,7 +56,7 @@ Use throwaway identities for this exercise. Set a passphrase at each wallet prom
 ```sh
 publisher=$("$core" --dir "$work/publisher" init --address https://publisher.example)
 "$imp" publish "$work/reviewed.json" --pack-id github --version 1 \
-  --manifests connectors/github --publisher-wallet "$work/publisher" --out "$work/github"
+  --manifests packs/github --publisher-wallet "$work/publisher" --out "$work/github"
 "$core" --dir "$work/owner" init --address https://owner.example
 mkdir "$work/history"
 name=$("$core" --dir "$work/owner" history-name "$publisher")

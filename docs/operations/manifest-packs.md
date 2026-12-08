@@ -1,10 +1,10 @@
-# Build and install a connector pack
+# Build and install a manifest pack
 
 A pack is a directory containing `pack.json` and reviewed JSON manifests. The index names each operation, its manifest file, its canonical SHA-256 digest, and its eligibility for authenticated discovery. The wallet installs all entries together. The owner then connects a provider account and chooses which agents may discover or invoke each operation.
 
 ## Maintain a provider in Git
 
-Use `connectors/<provider>/` for reviewed manifests and their pack index. The `publish --out` command writes a directory. Test its contents in a wallet, then commit the reviewed files to Git. Keep inventory credentials, publisher keys and owner account data outside the pack. Distribution through a hosted registry is deferred. [Maintainer and owner responsibilities](../architecture/c4-dynamic-connector-pack.md)
+Use `packs/<provider>/` for reviewed manifests and their pack index. The `publish --out` command writes a directory. Test its contents in a wallet, then commit the reviewed files to Git. Keep inventory credentials, publisher keys and owner account data outside the pack. Distribution through a hosted registry is deferred. [Maintainer and owner responsibilities](../architecture/c4-dynamic-manifest-pack.md)
 
 ## Try an existing pack
 
@@ -12,10 +12,10 @@ The repository includes a local Linear pack containing the reviewed issue create
 
 ```sh
 cargo build --locked --bin signet-core
-target/debug/signet-core --dir "$wallet" pack add connectors/linear --allow-unsigned
+target/debug/signet-core --dir "$wallet" pack add packs/linear --allow-unsigned
 ```
 
-The receipt includes the pack ID, version and index digest. Use `--allow-unsigned` only when you already trust the local files. For a signed pack, supply the publisher DID you expect. A missing signature, a different publisher, a changed manifest or a conflicting version rejects the whole installation. [Linear pack index](../../connectors/linear/pack.json)
+The receipt includes the pack ID, version and index digest. Use `--allow-unsigned` only when you already trust the local files. For a signed pack, supply the publisher DID you expect. A missing signature, a different publisher, a changed manifest or a conflicting version rejects the whole installation. [Linear pack index](../../packs/linear/pack.json)
 
 ## Build one from a provider inventory
 
@@ -27,9 +27,9 @@ importer=target/debug/signet-import
 work=$(mktemp -d)
 "$importer" inventory openapi tests/fixtures/import/github-issue.json --out "$work/inventory.json"
 "$importer" review "$work/inventory.json" --source-id issues/get \
-  --manifest connectors/github/github.issue.read.v1.json --out "$work/reviewed.json"
+  --manifest packs/github/github.issue.read.v1.json --out "$work/reviewed.json"
 "$importer" publish "$work/reviewed.json" --pack-id github --version 1 \
-  --manifests connectors/github --publisher-wallet "$publisher_wallet" --out "$work/github"
+  --manifests packs/github --publisher-wallet "$publisher_wallet" --out "$work/github"
 target/debug/signet-core --dir "$wallet" pack add "$work/github" --publisher "$publisher_did"
 ```
 
@@ -42,7 +42,7 @@ For MCP, provide a stable label identifying the account, tenant and authorized s
   --bearer-env PROVIDER_ACCESS_TOKEN --out "$work/mcp.json"
 ```
 
-Each operation records its source contract, draft and input discovery assessment, or a reason it needs further work. The connector author supplies enforceable grant bounds, output projections and the reviewed provider binding. Inspect the generated draft, complete a manifest, then use `review --manifest` to select it. Use `review --exclude` for operations you choose to omit. The batch review and publish commands block MCP tools that lack a published output schema. Existing operations with empirically documented outputs can still be installed as reviewed manifests even when the source inventory lacks an output schema. [Connector authoring guide](../../connectors/README.md)
+Each operation records its source contract, draft and input discovery assessment, or a reason it needs further work. The manifest author supplies enforceable grant bounds, output projections and the reviewed provider binding. Inspect the generated draft, complete a manifest, then use `review --manifest` to select it. Use `review --exclude` for operations you choose to omit. The batch review and publish commands block MCP tools that lack a published output schema. Existing operations with empirically documented outputs can still be installed as reviewed manifests even when the source inventory lacks an output schema. [Manifest authoring guide](../../packs/README.md)
 
 On the next import, diff the newly captured inventory against the **reviewed** inventory. Use the resulting file as input to the next review or publication.
 
@@ -60,9 +60,9 @@ Use the authenticated loopback owner API. `POST /api/v1/packs` takes the expecte
 For the checked-in local pack, this command assembles and submits the exact files the owner selected.
 
 ```sh
-jq -n --slurpfile index connectors/linear/pack.json \
-  --slurpfile create connectors/linear/linear.issue.create.v2.json \
-  --slurpfile read connectors/linear/linear.issue.read.v3.json \
+jq -n --slurpfile index packs/linear/pack.json \
+  --slurpfile create packs/linear/linear.issue.create.v2.json \
+  --slurpfile read packs/linear/linear.issue.read.v3.json \
   '{allow_unsigned:true,bundle:{index:$index[0],manifests:{
     "linear.issue.create.v2.json":$create[0],"linear.issue.read.v3.json":$read[0]}}}' |
   curl --fail-with-body -sS -H "Authorization: Bearer $owner_token" \

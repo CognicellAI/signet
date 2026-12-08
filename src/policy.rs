@@ -549,6 +549,21 @@ impl SqlitePolicyStore {
             sqlx::query(stmt).execute(&pool).await?;
         }
         let mut migration = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let legacy_packs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='connector_packs'",
+        )
+        .fetch_one(&mut *migration)
+        .await?;
+        if legacy_packs > 0 {
+            // 001_wallet.sql created an empty manifest_packs above; replace it
+            // with the pre-rename receipt table.
+            sqlx::query("DROP TABLE manifest_packs")
+                .execute(&mut *migration)
+                .await?;
+            sqlx::query("ALTER TABLE connector_packs RENAME TO manifest_packs")
+                .execute(&mut *migration)
+                .await?;
+        }
         let has_pin: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pragma_table_info('grants') WHERE name='manifest_sha256'",
         )
@@ -1349,13 +1364,13 @@ impl PolicyStore for SqlitePolicyStore {
         let mut matched = None;
         let mut overlay_denial = None;
         if let Some(candidates) = &candidates {
-            for (grant, connector) in &candidates.eligible {
+            for (grant, grant_decision) in &candidates.eligible {
                 match facts
-                    .existing(evaluator, &state, &self.wallet_scid, grant, connector)
+                    .existing(evaluator, &state, &self.wallet_scid, grant, grant_decision)
                     .await
                 {
                     Ok(pdp) => {
-                        matched = Some((grant, connector, pdp));
+                        matched = Some((grant, grant_decision, pdp));
                         break;
                     }
                     Err(error) => overlay_denial = Some(error),
@@ -1746,15 +1761,15 @@ impl PolicyStore for SqlitePolicyStore {
                 now,
             };
             if let Some(grant) = &existing_grant {
-                let connector = adapter.evaluate_grant(&grant.target, args)?;
+                let grant_decision = adapter.evaluate_grant(&grant.target, args)?;
                 let pdp = facts
-                    .existing(evaluator, &state, &self.wallet_scid, grant, &connector)
+                    .existing(evaluator, &state, &self.wallet_scid, grant, &grant_decision)
                     .await?;
                 Some((Some(grant.version), None, pdp))
             } else {
                 let grant =
                     Self::approval_grant(&before, approval, registry, adapter.as_ref(), now)?;
-                let connector = (before.action == "invoke")
+                let grant_decision = (before.action == "invoke")
                     .then(|| adapter.evaluate_grant(&grant.target, args).ok())
                     .flatten();
                 let grant_input = json!({"grant_id":null, "grant_version":null, "used_calls":0,
@@ -1768,13 +1783,13 @@ impl PolicyStore for SqlitePolicyStore {
                         &self.wallet_scid,
                         grant_input,
                         Some(&grant.target),
-                        connector.as_ref(),
+                        grant_decision.as_ref(),
                     )
                     .await;
                 pdp_store::enforce(
                     &pdp,
                     0,
-                    connector.map_or(0, |decision| decision.budget_amount),
+                    grant_decision.map_or(0, |decision| decision.budget_amount),
                 )?;
                 Some((None, Some(grant), pdp))
             }

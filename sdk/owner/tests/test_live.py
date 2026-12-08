@@ -149,7 +149,7 @@ def wallet(tmp_path):
 
 
 def test_live_sdk_routes_and_restart(wallet):
-    directory = ROOT / "connectors" / "linear"
+    directory = ROOT / "packs" / "linear"
     index = json.loads((directory / "pack.json").read_text())
     manifest_set = {row["file"]: json.loads((directory / row["file"]).read_text()) for row in index["operations"]}
 

@@ -1,7 +1,7 @@
 ---
 title: Wallet authorization policies
 ---
-Grants establish the maximum scope, call allowance, cumulative budget, and expiry an agent can hold. Policies add context-aware guardrails on top of those grants without reissuing grants or modifying connectors.
+Grants establish the maximum scope, call allowance, cumulative budget, and expiry an agent can hold. Policies add context-aware guardrails on top of those grants without reissuing grants or modifying manifests.
 
 Signet evaluates policies **after** verifying the caller's `did:webvh` proof, checking `(iss, request_id)` business idempotency, and matching the operation's target bounds—and **before** reserving calls or spend in SQLite. A policy can **deny**, **force fresh owner approval (`step_up`)**, or **tighten** bounds, but it can never widen an owner's grant or authorize a request without an active grant.
 
@@ -9,7 +9,7 @@ Use the [Owner Companion](owner-companion.md) for browser and terminal controls 
 
 ## Local OPA Rego (built-in default)
 
-Signet embeds the [Regorus](https://github.com/microsoft/regorus) OPA Rego evaluator with a built-in rule that enforces `grant.step_up` and connector-level `dynamic_step_up` rules. You can add up to 16 owner policies (up to 16 KiB each) through the loopback Owner Control API (`127.0.0.1:8091`):
+Signet embeds the [Regorus](https://github.com/microsoft/regorus) OPA Rego evaluator with a built-in rule that enforces `grant.step_up` and manifest-level `dynamic_step_up` rules. You can add up to 16 owner policies (up to 16 KiB each) through the loopback Owner Control API (`127.0.0.1:8091`):
 
 - `GET /api/v1/policies` — list installed policy IDs, source, SHA-256 revisions, and enabled state.
 - `POST /api/v1/policies` — install or replace a policy (`{"policy_id": "night-review", "source": "...", "enabled": true}`).
@@ -75,7 +75,7 @@ signet-core --dir "$wallet" policy sample --op stripe.refund.create.v1 > sample-
 cp policies/library/amount-step-up.rego candidate.rego
 ```
 
-For installed connectors, supply the same arguments you would use for a real invocation. For example, with the Linear pack installed, save `{"id":"ENG-42"}` in `args.json` and run:
+For installed manifests, supply the same arguments you would use for a real invocation. For example, with the Linear pack installed, save `{"id":"ENG-42"}` in `args.json` and run:
 
 ```sh
 signet-core --dir "$wallet" policy sample --op linear.issue.read.v3 --args args.json > linear-input.json

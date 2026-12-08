@@ -14,7 +14,7 @@ Signet v3 pairs **one lightweight deterministic Rust core (`signet-core`, zero L
 - **`WalletExecuted` adapters** (e.g., `stripe.refund.create.v1`, `github.issue.comment.v1`): the wallet constructs the upstream HTTP request from scratch from validated typed inputs, injects the owner's credential only at dispatch through a hardened SSRF-safe `EgressClient`, tracks cumulative budgets atomically, and returns only allowlisted output fields.
 - **`TargetEnforced` adapters** (e.g., `s3.presign.get.v1`): the wallet mints a short-lived cryptographic capability (such as a 60-second pure-Rust AWS SigV4 presigned URL) enforced mathematically by the downstream provider or verifier, redacting expired artifacts without silent re-minting.
 
-Reviewed connectors can be installed in a wallet without rebuilding Signet. The [connector guide](connectors/README.md) covers installation, provider authorization, GitHub REST operations, and OAuth-backed Linear MCP operations. Agents invoke the wallet directly over signed A2A. [Verified create, approval, read and app handoff](docs/operations/acceptance.md#declarative-connectors-on-main)
+Reviewed manifests can be installed in a wallet without rebuilding Signet. The [manifest guide](packs/README.md) covers installation, provider authorization, GitHub REST operations, and OAuth-backed Linear MCP operations. Agents invoke the wallet directly over signed A2A. [Verified create, approval, read and app handoff](docs/operations/acceptance.md#declarative-manifests-on-main)
 
 ## Where Signet fits
 
@@ -44,7 +44,7 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
 
 ## Architecture at a glance
 
-[System context](docs/architecture/c4-context.md) · [Containers](docs/architecture/c4-containers.md) · [Connector pack lifecycle](docs/architecture/c4-dynamic-connector-pack.md) · [Approval and task handoff](docs/architecture/c4-dynamic-credential-use.md)
+[System context](docs/architecture/c4-context.md) · [Containers](docs/architecture/c4-containers.md) · [Manifest pack lifecycle](docs/architecture/c4-dynamic-manifest-pack.md) · [Approval and task handoff](docs/architecture/c4-dynamic-credential-use.md)
 
 - **Layer 1 (`PolicyStore`, `CustodyBackend`):** SQLite policy state, pack receipts, manifest digest pins, and per-agent operation listings + `age`-encrypted `LocalCustody` (with zeroization and pluggable hardware/VTA seam).
 - **Layer 2 (`WalletService` / `TaskEngine`, `CapabilityRegistry`, `TelemetrySink`):** Transport-agnostic orchestration, unified A2A 1.0 `Task` state machine (`SUBMITTED` → `AUTH_REQUIRED` → `WORKING` → `COMPLETED` / `REJECTED`), reserve-before-dispatch `(iss, request_id)` business idempotency, hardened `EgressClient`, and non-blocking two-tier 5-Ws OTLP/HTTP JSON + OpenMetrics observability (W3C `traceparent`, optional `--audit-checkpoints`, zero secrets/URLs/raw payloads, and zero long-term audit storage in SQLite).
@@ -55,7 +55,7 @@ Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Co
 
 [Wallet authorization policies](docs/operations/wallet-policy.md) run embedded Rego by default and can also consult a remote AuthZEN PDP over HTTPS. Owner-defined policies can tighten or deny execution under existing owner grants. [ADR-0010](docs/decisions/0010-pluggable-pep-pdp-boundary.md)
 
-[Connector packs](docs/operations/connector-packs.md) support authenticated batch import, publisher-signed installation on stopped or running wallets, and bounded list output projection.
+[Manifest packs](docs/operations/manifest-packs.md) support authenticated batch import, publisher-signed installation on stopped or running wallets, and bounded list output projection.
 
 ## Docker & Container Usage
 

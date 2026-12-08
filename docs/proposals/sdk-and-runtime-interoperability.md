@@ -13,7 +13,7 @@ The SDK and runtime adapters merged into Signet’s `main`. In the live Google A
 ## 1. Executive Summary & Interoperability Diagnosis
 
 On `main` (`d1fb7c5`), Signet has solved much of the **wallet and provider-side** integration bottleneck:
-- **Declarative capability manifests** (`src/providers/declarative/`, `connectors/*/*.json`) + `signet-import` (`OpenAPI 3.x` and remote `MCP`) remove the need to compile Rust for every new API (`ADR-0009`).
+- **Declarative capability manifests** (`src/providers/declarative/`, `packs/*/*.json`) + `signet-import` (`OpenAPI 3.x` and remote `MCP`) remove the need to compile Rust for every new API (`ADR-0009`).
 - **OAuth 2.1 + PKCE** (`src/oauth.rs`) and **outbound MCP Streamable HTTP** (`src/providers/declarative/mcp.rs`) expand provider coverage (`ADR-0011`).
 - **Authenticated operation discovery** (`GetExtendedAgentCard` + `urn:signet:operation-discovery:v1`, `ADR-0012`) eliminates hardcoded caller-side operation catalogs.
 
@@ -25,7 +25,7 @@ However, **caller-side interoperability**—for developers integrating external 
 
 This proposal keeps **Authenticated Operation Discovery (`ADR-0012`) intact** as designed and defines:
 1. **Clean, dev-phase Signet wire & verifier fixes** (reproducible client failures first—no backwards-compatibility burden required).
-2. **A small Python `signet-client` SDK** pairing **one authoritative Rust verifier** (`signet-core` behind a small Python interface) with **in-process `request-proof+jwt` signing** (no 3rd-party signer required, zero hardcoded connector schemas), proven first by a **plain-Python 5-minute terminal quickstart**.
+2. **A small Python `signet-client` SDK** pairing **one authoritative Rust verifier** (`signet-core` behind a small Python interface) with **in-process `request-proof+jwt` signing** (no 3rd-party signer required, zero hardcoded manifest schemas), proven first by a **plain-Python 5-minute terminal quickstart**.
 3. **Runtime validation** running that exact same Python caller inside **Google ADK** (unmodified `google-adk` via `BaseToolset` + `LongRunningFunctionTool`) alongside **LangChain middleware**, followed by a native A2A v1.x client check.
 
 > **Primary success criterion (5-minute developer test):** A fresh developer at a terminal can start a local wallet, pair their agent, discover a read operation they never configured in their app, approve it once, retrieve the result, and run a second unattended invocation under the standing grant in roughly five minutes.
@@ -62,7 +62,7 @@ Keep the signed catalog protocol (`urn:signet:operation-discovery:v1`, `request_
 - **Issuance clock skew (`src/discovery.rs:85-88`):** Change `issued <= now` to `issued <= now + 30` (matching `RequestProofClaims::check` in `src/identity.rs:150`) while preserving `now < expires` and `expires <= issued.saturating_add(60)` so cross-host 1-second clock drift does not break `verify-discovery`.
 - **Client-side description hygiene (`src/discovery.rs:45-94`, `adapters/langchain/signet_peer/__init__.py`):** Enforce `safe_description` (`<= 256` chars, no control chars) inside `discovery::verify_card` (covering `verify-discovery`) and enforce `<= 256` chars, no control chars, and `<= 32` operations in Python `project()`.
 - **Local quickstart discovery verification (`src/main.rs:183-211`):** Because `inspect-discovery-peer` enforces HTTPS + public DNS via `EgressClient::hardened()`, local `http://127.0.0.1` quickstarts should fetch `did.jsonl` and `agent-card.json` in the client and verify them via `signet-core verify-wallet` / `verify-discovery` on stdin (matching `examples/finbrief/protocol.py`), reserving `inspect-discovery-peer` for public HTTPS peers (or adding an explicit opt-in `--allow-loopback` dev flag).
-- **Owner listing visibility & telemetry (`src/owner.rs:330-347`, `src/discovery.rs:11-32`):** Add `GET /api/v1/agents/{did}/operation-listings` + an `ADR-0008` telemetry event on `PUT`, and document (or allowlist static ASCII enums for) declarative manifests like `connectors/stripe/stripe.refund.create.v1.json`.
+- **Owner listing visibility & telemetry (`src/owner.rs:330-347`, `src/discovery.rs:11-32`):** Add `GET /api/v1/agents/{did}/operation-listings` + an `ADR-0008` telemetry event on `PUT`, and document (or allowlist static ASCII enums for) declarative manifests like `packs/stripe/stripe.refund.create.v1.json`.
 
 ### 2.5 Legacy v2 Script Hygiene
 - Remove stale v2 `/mcp` + `Signet-Intent` / `/attempts` scripts so `scripts/` contains only v3 A2A 1.0 tooling (`scripts/verify-wire.py`, `scripts/accept-a2a-peer.py`, and SDK acceptance scripts).
@@ -75,7 +75,7 @@ Keep the signed catalog protocol (`urn:signet:operation-discovery:v1`, `request_
 - **Keep ONE authoritative Rust verifier (`signet-core`):** Do **not** reimplement `did:webvh` log validation (`didwebvh-rs`), `Multikey` decoding, or JCS card verification in Python. Wrap `signet-core verify-wallet` and `signet-core verify-discovery` behind a small Python `CardVerifier` protocol (`verifier.py`)—invoked once per pairing or once per 60s catalog TTL (with a clean seam for an optional future PyO3 wheel if zero-binary `pip install` is wanted later).
 - **Keep hot-path `request-proof+jwt` signing in-process:** Mint per-request JWS proofs in Python using `cryptography` (`LocalKeySigner`) so `/a2a` calls avoid `signet-core sign-request`'s exclusive directory lock (`transfer::lock`) and per-call `scrypt` vault decryption.
 - **Keep dependencies minimal:** `httpx` (async HTTP + SSE), `cryptography` (Ed25519 / P-256 signing—already pulled by `google-adk`), and `jsonschema` (Draft 2020-12 validation).
-- **Keep the connector catalog 100% wallet-supplied:** Zero hardcoded provider schemas in `signet-client` or example apps.
+- **Keep the manifest catalog 100% wallet-supplied:** Zero hardcoded provider schemas in `signet-client` or example apps.
 - **Avoid `a2a-sdk` `protobuf.Struct` serialization bugs:** Serialize strict A2A 1.0 JSON-RPC payloads directly with `json.dumps(..., separators=(",", ":"), ensure_ascii=False).encode("utf-8")` so integer arguments stay integers on the wire.
 
 ### 3.2 Core Modules

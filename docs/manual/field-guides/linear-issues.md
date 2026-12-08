@@ -4,14 +4,14 @@ title: Create and read a Linear issue over MCP
 
 **Source baseline:** Signet 0.2.0 at commit `425d9a2fec443f104272107c785139e28f02aa55`. Use a checkout containing these guides and scripts. An independent live run of this guide is pending.
 
-Use a test Linear workspace and team where you can consent to both read and write. The calling agent speaks signed A2A to Signet. The wallet uses OAuth to call `save_issue` and `get_issue` over MCP Streamable HTTP. Each connector initializes its session and projects the provider-native `id`, `title` and `url`. The create step adds an issue visible to team members. [Linear MCP server](https://linear.app/docs/mcp)
+Use a test Linear workspace and team where you can consent to both read and write. The calling agent speaks signed A2A to Signet. The wallet uses OAuth to call `save_issue` and `get_issue` over MCP Streamable HTTP. Each manifest initializes its session and projects the provider-native `id`, `title` and `url`. The create step adds an issue visible to team members. [Linear MCP server](https://linear.app/docs/mcp)
 
 ## 1. Install the pack and connect through PKCE
 
 Follow [public wallet setup](expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history) through `init` on the owner machine. Install the checked-in unsigned pack while the wallet is stopped. The pack pins `linear.issue.create.v2` and `linear.issue.read.v3`.
 
 ~~~sh
-"$core" --dir "$wallet" pack add connectors/linear --allow-unsigned
+"$core" --dir "$wallet" pack add packs/linear --allow-unsigned
 ~~~
 
 Start `serve` and [pair the caller](expose-wallet.md#3-pair-from-a-second-machine). Use the owner shell for OAuth. Register a disposable public OAuth client at the Linear MCP issuer with the exact loopback callback. The issuer publishes its registration endpoint, supported methods and scopes in its [authorization-server metadata](https://mcp.linear.app/.well-known/oauth-authorization-server).

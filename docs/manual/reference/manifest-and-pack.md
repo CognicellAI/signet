@@ -21,7 +21,7 @@ Every manifest is a strict JSON object (`deny_unknown_fields`, max **128 KiB**) 
 | `param_bindings` | Maps each input arg to `{"in": "path" \| "query" \| "header" \| "json_body" \| "form" \| "preflight"}` (with `"pointer"` for `json_body`). |
 | `input_schema` / `grant_target_schema` / `output_schema` | Closed JSON Schema subset (`additionalProperties: false`, `object`/`array`/`string`/`integer`/`boolean`, `asciiClass: "slug"`, bounds, `enum`). |
 | `target_matchers` | List of `{"arg", "target", "op": "exact" \| "prefix" \| "lte" \| "in_grant_array"}`. |
-| `step_up_rules` | Optional connector-level step-up triggers (`Matcher` list). |
+| `step_up_rules` | Optional manifest-level step-up triggers (`Matcher` list). |
 | `target_ref_template` | Template rendered into `audit.target_ref` (e.g. `github:issue:{owner}/{repo}#{issue}`). |
 | `output_projection` | Maps each `output_schema` field to either a JSON pointer (`"/state"`) or a bounded list projection (below). |
 | `preflight` / `success_status` | Optional 1-hop same-origin GET + field assertions before mutation; expected HTTP status (`200`, `201`, etc.). |

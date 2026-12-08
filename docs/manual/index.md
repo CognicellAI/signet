@@ -23,7 +23,7 @@ Connect an agent to a user’s wallet, discover an operation, and deliver the re
 </section>
 <section>
 
-## [Maintain a connector pack](pack-maintainers/first-pack.md)
+## [Maintain a manifest pack](pack-maintainers/first-pack.md)
 
 Turn a provider catalog into tested operations that someone else can install and authorize.
 

@@ -15,7 +15,7 @@ Every Signet wallet directory (`--dir DIRECTORY`) requires owner-only permission
 | --- | --- | --- |
 | `wallet.age` | Wallet `did:webvh` private keys and connected provider credentials (API keys, OAuth2 client secrets & refresh tokens, S3 keys). | Encrypted with `age` (`scrypt` passphrase, minimum 15 characters), `0600`, zeroized in memory on drop. |
 | `policy.sqlite` | Installed pack receipts, manifest digest pins, Rego `policies`, `agents`, `operation_listings`, `grants`, `tasks`, and replay `nonces`. | Owner-only `0600` file; encrypted inside `age` on `export`. |
-| `manifests/` | Content-addressed `<manifest_sha256>.json` connector files verified against SQLite on evaluation and dispatch. | `0700` directory, `0600` files. |
+| `manifests/` | Content-addressed `<manifest_sha256>.json` manifest files verified against SQLite on evaluation and dispatch. | `0700` directory, `0600` files. |
 | `did.jsonl` | Append-only `did:webvh` verifiable identity history (with `portable: true` and `nextKeyHashes` pre-rotation). | Public log served at `/.well-known/did.jsonl`. |
 | `owner.token` | Ephemeral bearer secret regenerated on each `serve` startup for the loopback Owner Control API. | `0600`; never expose outside the host. |
 

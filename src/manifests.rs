@@ -1,4 +1,4 @@
-//! Reviewed connector manifests. SQLite carries the portable copy and the grant pin.
+//! Reviewed operation manifests. SQLite carries the portable copy and the grant pin.
 use crate::{
     packs::InstallConflict,
     policy::{PolicyDenied, SqlitePolicyStore},
@@ -147,7 +147,7 @@ impl SqlitePolicyStore {
 
     pub async fn list_packs(&self) -> Result<Vec<serde_json::Value>> {
         let mut result = Vec::new();
-        for row in sqlx::query("SELECT * FROM connector_packs ORDER BY pack_id")
+        for row in sqlx::query("SELECT * FROM manifest_packs ORDER BY pack_id")
             .fetch_all(&self.pool)
             .await?
         {
@@ -172,7 +172,7 @@ impl SqlitePolicyStore {
         let r = pack.receipt;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         if let Some(old) = sqlx::query(
-            "SELECT version,publisher_did,pack_sha256 FROM connector_packs WHERE pack_id=?",
+            "SELECT version,publisher_did,pack_sha256 FROM manifest_packs WHERE pack_id=?",
         )
         .bind(&r.pack_id)
         .fetch_optional(&mut *tx)
@@ -190,7 +190,7 @@ impl SqlitePolicyStore {
                 ))
             );
         } else {
-            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM connector_packs")
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM manifest_packs")
                 .fetch_one(&mut *tx)
                 .await?;
             ensure!(
@@ -219,7 +219,7 @@ impl SqlitePolicyStore {
             self.insert_manifest(&mut tx, &adapter, &raw).await?;
             registry.register_manifest(adapter);
         }
-        sqlx::query("INSERT INTO connector_packs(pack_id,version,publisher_did,pack_sha256,operations) VALUES(?,?,?,?,?)
+        sqlx::query("INSERT INTO manifest_packs(pack_id,version,publisher_did,pack_sha256,operations) VALUES(?,?,?,?,?)
             ON CONFLICT(pack_id) DO UPDATE SET version=excluded.version,pack_sha256=excluded.pack_sha256,operations=excluded.operations")
             .bind(&r.pack_id).bind(r.version).bind(&r.publisher_did).bind(&r.pack_sha256)
             .bind(serde_json::to_string(&operations)?).execute(&mut *tx).await?;

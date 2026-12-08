@@ -5,7 +5,7 @@
 
 ---
 
-Agents invoke the wallet directly over A2A. A connector may use HTTPS REST or MCP to reach its provider after the wallet authorizes an operation. That provider choice does not change this wire contract. [Transport decision](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md)
+Agents invoke the wallet directly over A2A. A manifest may use HTTPS REST or MCP to reach its provider after the wallet authorizes an operation. That provider choice does not change this wire contract. [Transport decision](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md)
 
 ## 1. Public Endpoints (`:8090`)
 
@@ -119,7 +119,7 @@ revocation, limits and step-up requirements. Discovery does not consume quota.
 
 The owner reads and replaces the explicit listings with `GET` and `PUT /api/v1/agents/{did}/operation-listings`. A replacement emits `agent.operation_listings_updated`. Active eligible grants can also make operations visible. [Discovery contract and examples](../proposals/authenticated-a2a-operation-discovery.md)
 
-Installing a connector pack is an owner action. Installation creates zero listings and zero grants. Subsequent discovery uses the same caller-specific filtering and invocation checks each operation against its own grant. [Pack installation decision](../decisions/0014-connector-pack-installation.md)
+Installing a manifest pack is an owner action. Installation creates zero listings and zero grants. Subsequent discovery uses the same caller-specific filtering and invocation checks each operation against its own grant. [Pack installation decision](../decisions/0014-manifest-pack-installation.md)
 
 ## 5. Browser-Mediated Connect (`Owner Control API :8091`)
 

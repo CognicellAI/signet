@@ -1,8 +1,8 @@
 # Signet Acceptance Evidence
 
-## Connector packs · 6 December 2026
+## Manifest packs · 6 December 2026
 
-The local CLI run imported the GitHub OpenAPI fixture, reviewed the issue-read manifest, compared a second inventory, and signed the pack with a disposable publisher wallet. A second wallet verified the publisher against a local DID history mirror. Installing the same pack twice returned the same receipt. The checked-in unsigned Linear pack installed through explicit local acceptance. [Reproducible CLI commands](connector-packs.md)
+The local CLI run imported the GitHub OpenAPI fixture, reviewed the issue-read manifest, compared a second inventory, and signed the pack with a disposable publisher wallet. A second wallet verified the publisher against a local DID history mirror. Installing the same pack twice returned the same receipt. The checked-in unsigned Linear pack installed through explicit local acceptance. [Reproducible CLI commands](manifest-packs.md)
 
 The MCP test used an authenticated two-page Streamable HTTP fixture. Changing the catalog yielded one addition, one contract change and one removal. A failed second page produced an incomplete inventory and the importer refused the diff. Changed review inputs blocked publication. [Importer tests](../../src/bin/import/tests.rs)
 
@@ -15,7 +15,7 @@ Tested implementation `c9fe352` on 6 December 2026. Both apps supplied a questio
 | Client | Pack and owner setup | Observed result |
 | --- | --- | --- |
 | Google ADK 2.16.0 | A fresh wallet installed a publisher-signed resource-status pack. The new operation was absent before installation, and installation created zero grants. The owner listed the operation and authorized one read of resource 7. | GLM 5.3 Flash selected the discovered tool with `{"id":7}`. The local provider returned `{"status":"available","reads":1}`, and the model answered that resource 7 was available. The grant consumed one call against the pack member digest. OpenRouter response IDs were `gen-1796605525-dhGqFmWiLyynsPIG0vQ6` and `gen-1796605529-1cp0EFaWQkGRkntH0vUw`. |
-| FinBrief question client and remote A2A peer agent | Alice explicitly accepted the unsigned [Linear reference pack](../../connectors/linear/pack.json). Both member manifests were already present. Reinstall returned the same pack digest and preserved grants and listings. The owner supplied a one-use grant for HER-7. | The agent runtime logged two successful chat completions and an `a2a_peer_send` in the FinBrief session. Bob discovered the read, supplied `{"id":"HER-7"}`, and FinBrief received the title “Signet OAuth verification” and the URL from Linear. The grant used one call against the pack’s read digest and was then revoked. |
+| FinBrief question client and remote A2A peer agent | Alice explicitly accepted the unsigned [Linear reference pack](../../packs/linear/pack.json). Both member manifests were already present. Reinstall returned the same pack digest and preserved grants and listings. The owner supplied a one-use grant for HER-7. | The agent runtime logged two successful chat completions and an `a2a_peer_send` in the FinBrief session. Bob discovered the read, supplied `{"id":"HER-7"}`, and FinBrief received the title “Signet OAuth verification” and the URL from Linear. The grant used one call against the pack’s read digest and was then revoked. |
 
 The staging run verified end-to-end discovery, approval, and Linear read trace correlation; the create operation was installed alongside the read and was not exercised in this run.
 
@@ -77,13 +77,13 @@ Accepted on 6 December 2026. FinBrief sent a natural-language request and the se
 | Live Linear create and read | Bob discovered both operations, created one issue, and used the returned HER-8 key for a signed read. Owner approval released the read. The provider results and final FinBrief response agreed. | Verified end-to-end discovery, create, `AUTH_REQUIRED` approval pause, and read execution. |
 | Revocation with a current card | A workload probe used Bob's governed outbound transport to fetch and verify a card showing an available HER-7 read. After owner revocation, it sent the advertised operation before card expiry. Signet returned HTTP 403 and “no matching active grant”. The grant had zero used calls and the wallet emitted zero provider execution spans in the probe window. | Verified zero provider execution and zero grant consumption post-revocation. |
 | Gateway outbound block | Bob's existing recipient and method allowlist included the wallet and extended-card method. Enabling the gateway's outbound block flag produced HTTP 403 (`outbound_a2a_blocked`); restoring the policy returned HTTP 200 on fresh signed discovery. | Verified fail-closed gateway kill switch and recovery. |
-| Concurrent wallet isolation | Two requests entered the same local middleware worker for the same agent and API client. A barrier forced both discoveries to overlap. Alice and Carol received distinct catalogs, request IDs and results even with the same model tool-call ID. A projected operation colliding with a registered tool failed before model dispatch. | [Worker test](../../adapters/langchain/tests/test_worker_isolation.py) using deterministic HTTP wallet fixtures. The [separate Rust integration](../../tests/support/connectors.rs) exercises concurrent discovery against two real wallets, signed cards, caller and request binding, and a counted provider. |
+| Concurrent wallet isolation | Two requests entered the same local middleware worker for the same agent and API client. A barrier forced both discoveries to overlap. Alice and Carol received distinct catalogs, request IDs and results even with the same model tool-call ID. A projected operation colliding with a registered tool failed before model dispatch. | [Worker test](../../adapters/langchain/tests/test_worker_isolation.py) using deterministic HTTP wallet fixtures. The [separate Rust integration](../../tests/support/manifests.rs) exercises concurrent discovery against two real wallets, signed cards, caller and request binding, and a counted provider. |
 
 To repeat the worker test, install `./sdk/python` and `./adapters/langchain` and run `python -m pytest adapters/langchain/tests`. Run the real-wallet suite with `cargo test --locked --all-features`.
 
-## Declarative connectors on main
+## Declarative manifests on main
 
-**Accepted · 5 December 2026.** The GitHub run verified a bounded REST read and comment write using bearer custody. The Linear run verified an OAuth-backed MCP create and read. Both used signed A2A calls from an external gateway-backed agent. [GitHub acceptance record](../../connectors/README.md#acceptance-evidence) · [Linear connectors merged to main](https://github.com/CognicellAI/signet/pull/3)
+**Accepted · 5 December 2026.** The GitHub run verified a bounded REST read and comment write using bearer custody. The Linear run verified an OAuth-backed MCP create and read. Both used signed A2A calls from an external gateway-backed agent. [GitHub acceptance record](../../packs/README.md#acceptance-evidence) · [Linear manifests merged to main](https://github.com/CognicellAI/signet/pull/3)
 
 | Linear checkpoint | Verification |
 |---|---|
@@ -91,7 +91,7 @@ To repeat the worker test, install `./sdk/python` and `./adapters/langchain` and
 | Read and approval | Bob signed a new read using that returned ID. The wallet paused for Alice for 50.5 seconds and completed the read 1.3 seconds after her approval. Both wallet task receipts contain identical ID, title, and URL. |
 | Return to FinBrief | The app resumed the original agent task in its original context. Its completed job stored the exact text of the agent’s final artifact. The agent’s prose incorrectly said approval was unnecessary. The wallet recorded the approval before execution. |
 
-The staging test reused Alice’s existing OAuth connection. The regression suite verifies the same field contract against a controlled MCP fixture, including rejection of a missing required field. At acceptance, all 24 Rust tests passed with all features and all-target Clippy passed with warnings denied. The local caller bridge has independent prototype evidence. [Connector tests](../../tests/support/connectors.rs) · [Experimental bridge](../experimental/local-mcp-bridge.md)
+The staging test reused Alice’s existing OAuth connection. The regression suite verifies the same field contract against a controlled MCP fixture, including rejection of a missing required field. At acceptance, all 24 Rust tests passed with all features and all-target Clippy passed with warnings denied. The local caller bridge has independent prototype evidence. [Manifest tests](../../tests/support/manifests.rs) · [Experimental bridge](../experimental/local-mcp-bridge.md)
 
 ## 1. Signet v3 · A2A 1.0 Deterministic Wallet Agent (4 December 2026)
 

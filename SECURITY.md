@@ -8,7 +8,7 @@ Because Signet acts as a cryptographic credential vault and bounded execution pr
 
 1. **Preferred:** Use [GitHub Private Vulnerability Reporting](https://github.com/CognicellAI/signet/security/advisories/new) on this repository.
 2. Include as much detail as possible:
-   - Affected component (`signet-core`, `signet-import`, `sdk/python`, `adapters/`, or connector manifest)
+   - Affected component (`signet-core`, `signet-import`, `sdk/python`, `adapters/`, or manifest)
    - Reproduction steps, proof-of-concept request/payload, or failing conformance case
    - Impact assessment (e.g., proof bypass, replay, SSRF, budget/grant escape, credential leak, owner API CSRF/auth bypass)
 

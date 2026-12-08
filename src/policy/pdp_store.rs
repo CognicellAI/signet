@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     pdp::{PdpDecision, PdpVerdict, PolicyEvaluation, PolicySettings, StoredPolicy, label_token},
-    providers::{CapabilityAdapter, PolicyDecision as ConnectorDecision},
+    providers::{CapabilityAdapter, PolicyDecision as GrantDecision},
 };
 use chrono::{Datelike, Timelike};
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteRow};
@@ -22,7 +22,7 @@ impl std::fmt::Display for AuthorizationChanged {
 }
 impl std::error::Error for AuthorizationChanged {}
 
-pub(super) type Candidate = (GrantSummary, ConnectorDecision);
+pub(super) type Candidate = (GrantSummary, GrantDecision);
 
 pub(super) struct Candidates {
     pub eligible: Vec<Candidate>,
@@ -424,7 +424,7 @@ impl PolicyFacts<'_> {
         wallet_scid: &str,
         grant: Value,
         target: Option<&Value>,
-        connector: Option<&ConnectorDecision>,
+        grant_decision: Option<&GrantDecision>,
     ) -> PdpDecision {
         let date = chrono::DateTime::from_timestamp(self.now, 0).unwrap_or_default();
         let target_ref = if self.phase == "request_grant" {
@@ -438,9 +438,9 @@ impl PolicyFacts<'_> {
                 "denial_count":self.agent.denial_count},
             "action": {"op":self.adapter.operation(), "provider":self.adapter.provider_kind(),
                 "manifest_sha256":self.adapter.manifest_digest(), "enforcement_boundary":self.adapter.meta().boundary,
-                "phase":self.phase, "dynamic_step_up":connector.is_some_and(|d| d.dynamic_step_up)},
+                "phase":self.phase, "dynamic_step_up":grant_decision.is_some_and(|d| d.dynamic_step_up)},
             "resource": {"target_ref":target_ref, "args":self.args, "grant_target":target,
-                "budget_amount":connector.map(|d| d.budget_amount)},
+                "budget_amount":grant_decision.map(|d| d.budget_amount)},
             "grant":grant,
             "context": {"wallet_scid":wallet_scid, "request_id":self.request_id, "canonical_request_digest":self.digest,
                 "occurred_at":self.now, "weekday_utc":date.weekday().num_days_from_monday(), "hour_utc":date.hour(),
@@ -459,7 +459,7 @@ impl PolicyFacts<'_> {
         state: &PolicyState,
         wallet_scid: &str,
         grant: &GrantSummary,
-        connector: &ConnectorDecision,
+        grant_decision: &GrantDecision,
     ) -> Result<PdpDecision> {
         let decision = self
             .evaluate(
@@ -468,10 +468,10 @@ impl PolicyFacts<'_> {
                 wallet_scid,
                 grant_facts(grant),
                 Some(&grant.target),
-                Some(connector),
+                Some(grant_decision),
             )
             .await;
-        enforce(&decision, grant.used_calls, connector.budget_amount)?;
+        enforce(&decision, grant.used_calls, grant_decision.budget_amount)?;
         Ok(decision)
     }
 }

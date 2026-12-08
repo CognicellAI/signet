@@ -20,7 +20,7 @@ If an MCP pagination cursor fails mid-scan, `signet-import` writes `"complete": 
 
 ## 2. Author the reviewed manifest
 
-Inspect each generated draft in `inventory.json` and replace every `"TODO"` field. Here is a complete, minimal HTTP GET manifest (`connectors/github/github.issue.read.v1.json`):
+Inspect each generated draft in `inventory.json` and replace every `"TODO"` field. Here is a complete, minimal HTTP GET manifest (`packs/github/github.issue.read.v1.json`):
 
 ```json
 {
@@ -100,7 +100,7 @@ Bind the reviewed manifest file back to the source operation in your inventory (
 ```sh
 signet-import review inventory.json \
   --source-id issues/get \
-  --manifest connectors/github/github.issue.read.v1.json \
+  --manifest packs/github/github.issue.read.v1.json \
   --out reviewed.json
 ```
 

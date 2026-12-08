@@ -1,4 +1,4 @@
-# ADR-0014 · Install connector packs as atomic, additive registry updates
+# ADR-0014 · Install manifest packs as atomic, additive registry updates
 
 **Status** · Accepted · 6 December 2026 · [PR #11](https://github.com/CognicellAI/signet/pull/11).
 
@@ -20,10 +20,10 @@ Installing members individually could leave a partially installed pack visible. 
 
 Authorizing a whole pack would let a publisher change an agent’s authority by adding operations. Each grant therefore pins an individual operation digest. Omitting an operation from a later pack preserves the installed operation and existing grants. The owner can revoke a grant separately.
 
-Maintainers test packs and commit the reviewed files under `connectors/<provider>/`. Publication writes a local directory. A hosted registry and its trust or distribution model are deferred to a separate proposal.
+Maintainers test packs and commit the reviewed files under `packs/<provider>/`. Publication writes a local directory. A hosted registry and its trust or distribution model are deferred to a separate proposal.
 
 ## Verification
 
-The importer and wallet suites cover incomplete inventories, signature and digest validation, concurrent installation during a signed call, restore, and explicit listing. Live Google ADK exercised a newly installed signed operation. FinBrief exercised a previously installed Linear read adopted into a pack. [Live model evidence](../operations/acceptance.md#live-model-checks) · [Architecture view](../architecture/c4-dynamic-connector-pack.md)
+The importer and wallet suites cover incomplete inventories, signature and digest validation, concurrent installation during a signed call, restore, and explicit listing. Live Google ADK exercised a newly installed signed operation. FinBrief exercised a previously installed Linear read adopted into a pack. [Live model evidence](../operations/acceptance.md#live-model-checks) · [Architecture view](../architecture/c4-dynamic-manifest-pack.md)
 
-[Pack proposal](../proposals/scalable-connector-packs.md) · [Connector manifest decision](0009-declarative-capability-manifests.md) · [Operating guide](../operations/connector-packs.md) · [Wallet acceptance tests](../../tests/support/packs.rs)
+[Pack proposal](../proposals/scalable-manifest-packs.md) · [Manifest manifest decision](0009-declarative-capability-manifests.md) · [Operating guide](../operations/manifest-packs.md) · [Wallet acceptance tests](../../tests/support/packs.rs)

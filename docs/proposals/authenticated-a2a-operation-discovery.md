@@ -4,7 +4,7 @@
 
 The wallet implementation and runtime middleware merged into Signet’s `main`. [Signet #5](https://github.com/CognicellAI/signet/pull/5) · [Acceptance evidence](../operations/acceptance.md#authenticated-operation-discovery)
 
-**Audience** — Wallet implementers, connector authors, and agent-host developers  
+**Audience** — Wallet implementers, manifest authors, and agent-host developers  
 **Related** — [ADR-0012](../decisions/0012-authenticated-operation-discovery.md) · [A2A 1.0 Wire Contract](../contracts/a2a-v1.md) · [Delegated-Use Contract](../../delegated-use.md) · [Governed Outbound A2A Proposal](governed-outbound-a2a-architecture.md) · [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) · [ADR-0011](../decisions/0011-a2a-wallet-ingress-and-provider-transports.md)
 
 ---
@@ -43,7 +43,7 @@ For a caller with a verified `request-integrity` proof and an active pairing, Si
 
 Lifecycle invariants:
 - The explicit discoverable list defaults to **empty** (including for existing pairings). Connecting still creates **zero grants**.
-- Installing a new connector or replacing an operation with a new manifest version never automatically expands an agent’s private catalog.
+- Installing a new manifest or replacing an operation with a new manifest version never automatically expands an agent’s private catalog.
 - Removing an explicit listing stops that discovery route immediately; revoking a grant stops execution authority immediately.
 - Explicit catalog entries clear on agent disconnect and ordinary backup restore, and survive only for pairings retained by a planned handoff (`transfer::export --handoff` / `restore --resume-handoff`).
 
@@ -61,7 +61,7 @@ Lifecycle invariants:
 3. Signet verifies the proof, pairing, and replay nonce, then returns a short-lived, wallet-signed `AgentCard` in `result` using its existing JCS + `typ: "JOSE"` card-signing mechanism. Signet always includes `urn:signet:operation-discovery:v1` (`required: false`) in the extended card—just as `urn:signet:protocol:v1` is always included in the public card—so standard A2A clients that do not understand the extension simply ignore it.
 4. Before exposing any operation to the model, the client adapter verifies the card’s JWS signature against the wallet’s `did:webvh` history, `wallet_did == target_did`, `agent_did == caller_did`, `request_sha256 == SHA-256(exact_raw_discovery_request_bytes)` (valid even behind an external signer that generates `jti` out-of-band), and `issued_at`/`expires_at` (`<= 60s`).
 
-Example extension entry inside the returned `AgentCard` (matching [`connectors/linear/linear.issue.read.v3.json`](../../connectors/linear/linear.issue.read.v3.json)):
+Example extension entry inside the returned `AgentCard` (matching [`packs/linear/linear.issue.read.v3.json`](../../packs/linear/linear.issue.read.v3.json)):
 
 ```json
 {
@@ -150,7 +150,7 @@ Any external runtime can interoperate with Signet discovery and execution with *
 | Layer | Status | Evidence / Notes |
 |---|---|---|
 | **A2A `GetExtendedAgentCard` method** | **Standard** | A2A 1.0 specification (`§§3.1, 9.4`). |
-| **Live execution with supplied `op`** | **Proven** | Hosted gateway-backed agent invoked Signet over A2A to create and read a live Linear issue via Linear’s MCP server ([Acceptance](../operations/acceptance.md#declarative-connectors-on-main)). |
+| **Live execution with supplied `op`** | **Proven** | Hosted gateway-backed agent invoked Signet over A2A to create and read a live Linear issue via Linear’s MCP server ([Acceptance](../operations/acceptance.md#declarative-manifests-on-main)). |
 | **Wallet-specific catalog isolation** | **Proven (local)** | Local test verified distinct per-wallet catalogs, approved simulated read, and zero provider calls after revocation. |
 | **Full live discovery chain** | **Verified** | FinBrief supplied the question and peer destination. The agent discovered and read HER-7 with approval and unattended. It also created HER-8 and read it by its returned ID. A subsequent governed check used an unexpired catalog after revocation and received a denial before provider dispatch. |
 

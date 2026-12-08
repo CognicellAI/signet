@@ -5,7 +5,7 @@ Suppose a support team wants an assistant to read one issue from its tracker. Th
 
 ## Before the request
 
-Open the [Owner Companion](owner-companion.md) for your wallet. In an organization, an operator may install the connector and arrange access to those controls. Confirm which tracker account the wallet will use and which agent is asking to connect. Pairing identifies the agent. You still decide what it may do.
+Open the [Owner Companion](owner-companion.md) for your wallet. In an organization, an operator may install the manifest and arrange access to those controls. Confirm which tracker account the wallet will use and which agent is asking to connect. Pairing identifies the agent. You still decide what it may do.
 
 ## Make the decision
 

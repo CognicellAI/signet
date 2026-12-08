@@ -1,11 +1,11 @@
 ---
 title: Connect accounts and manage access
 ---
-A connector pack defines operations the wallet understands. Connecting a provider account gives the wallet a credential for that account. The account's provider permissions set the upper bound on what the wallet can do. Grants and [wallet policies](policies.md) limit what each agent may request under that authority.
+A manifest pack defines operations the wallet understands. Connecting a provider account gives the wallet a credential for that account. The account's provider permissions set the upper bound on what the wallet can do. Grants and [wallet policies](policies.md) limit what each agent may request under that authority.
 
 Use the [Owner Companion](owner-companion.md) for browser and terminal controls on the wallet host. The API examples below also work directly with a running wallet.
 
-## 1. Install a connector pack
+## 1. Install a manifest pack
 
 Install a publisher-signed pack either while the wallet is stopped or live over the Owner Control API:
 

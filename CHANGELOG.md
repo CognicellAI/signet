@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deterministic `signet-core` Rust wallet agent with `did:webvh` identity, `age`-encrypted local custody, and SQLite policy state.
 - Strict A2A `v1.0.0` JSON-RPC surface (`GetExtendedAgentCard`, `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) and browser-mediated Connect.
 - RFC 9421 + RFC 9530 `Content-Digest` as the primary `/a2a` HTTP message signature profile alongside `request-proof+jwt` bearer proofs (`ADR-0015`).
-- Pluggable `CapabilityAdapter` seam (`WalletExecuted` and `TargetEnforced` adapters, declarative REST/MCP manifests, `signet-import`, and signed connector packs).
+- Pluggable `CapabilityAdapter` seam (`WalletExecuted` and `TargetEnforced` adapters, declarative REST/MCP manifests, `signet-import`, and signed manifest packs).
 - Pluggable `PolicyDecisionPoint` (`RegorusPdp` embedded Rego and remote OpenID AuthZEN PDP).
 - Stateless two-tier 5-Ws OTLP/HTTP JSON and OpenMetrics observability.
 - Standalone Python client SDK (`sdk/python/`) and framework adapters (`adapters/google_adk/`, `adapters/langchain/`).

@@ -1,6 +1,6 @@
 # Proposal: Declarative Third-Party Capability Proxying (`WalletExecuted` via OpenAPI & MCP Snapshots)
 
-**Closed · Implemented on main · 5 December 2026.** The accepted scope includes reviewed HTTP and outbound MCP manifests, pinned grants, import tooling, and OAuth custody. Live GitHub and Linear runs verified delegation through the agent-facing A2A interface. The local MCP client bridge described in the original slicing plan is a separate, deferred experiment. [Accepted decision](../decisions/0009-declarative-capability-manifests.md) · [Staging evidence](../operations/acceptance.md#declarative-connectors-on-main) · [Experimental bridge](../experimental/local-mcp-bridge.md)
+**Closed · Implemented on main · 5 December 2026.** The accepted scope includes reviewed HTTP and outbound MCP manifests, pinned grants, import tooling, and OAuth custody. Live GitHub and Linear runs verified delegation through the agent-facing A2A interface. The local MCP client bridge described in the original slicing plan is a separate, deferred experiment. [Accepted decision](../decisions/0009-declarative-capability-manifests.md) · [Staging evidence](../operations/acceptance.md#declarative-manifests-on-main) · [Experimental bridge](../experimental/local-mcp-bridge.md)
 
 The design and slicing plan below record the original proposal.
 
@@ -14,7 +14,7 @@ Signet’s FinBrief milestones proved **`TargetEnforced`** delegation (`s3.presi
 
 Before this implementation, adding a `WalletExecuted` capability requires writing and compiling Rust code inside `src/providers/` (`stripe.rs`, `github.rs`), and `vault::Credential` hardcodes per-provider enum variants (`Stripe`, `Github`, `S3`).
 
-This proposal introduces a **two-tier `CapabilityAdapter` model** derived from the best parts of the Composio/MCP-proxy connector concept—without vendor-cloud custody and without runtime OpenAPI/MCP rug-pull risk:
+This proposal introduces a **two-tier `CapabilityAdapter` model** derived from the best parts of the Composio/MCP-proxy integration-proxy concept—without vendor-cloud custody and without runtime OpenAPI/MCP rug-pull risk:
 
 1. **Tier 1 — Compiled Rust Crypto Primitives (retained long term):** Keep compiled Rust for `TargetEnforced` cryptographic protocol primitives (`s3.presign.get.v1` SigV4, future SD-JWT/Verifiable Presentations, and signed payment mandates)—not vendor-specific SaaS business logic.
 2. **Tier 2 — Offline/Import-Time OpenAPI & MCP Compilers → Hash-Pinned `CapabilityManifest` Runtime:**

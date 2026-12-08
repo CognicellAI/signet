@@ -2871,8 +2871,8 @@ fn sigv4_presign_url_includes_expected_query_params() -> Result<()> {
     Ok(())
 }
 
-#[path = "support/connectors.rs"]
-mod connectors;
+#[path = "support/manifests.rs"]
+mod manifests;
 
 #[path = "support/policies.rs"]
 mod policies;
