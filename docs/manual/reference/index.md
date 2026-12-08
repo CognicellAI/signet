@@ -23,7 +23,7 @@ Use these pages to look up exact commands, endpoints, wire schemas, and manifest
 | `request_id` | Caller-chosen ID (`1..=128` `[A-Za-z0-9-_.]`) | Business idempotency key unique per `(iss, request_id)` (falls back to `message.messageId`). |
 | `jti` | Unique nonce (`16..=128` `[A-Za-z0-9-_]`) | Single-use wire anti-replay ID inside each `request-proof+jwt`. |
 | `task_id` | `tsk_...` | Wallet task ID returned by `SendMessage` and polled via `GetTask` / `SubscribeToTask`. |
-| `policy_id` / `pack_id` | ASCII slug (`1..=64` / `1..=256`) | Owner-assigned identifier for a stored Rego module or installed connector pack. |
+| `policy_id` / `pack_id` | ASCII slug (`1..=64` / `1..=256`) | Owner-assigned identifier for a stored Rego module or installed manifest pack. |
 | `target_ref` | Allowlisted resource string (e.g. `github:issue:acme/repo#42`) | Rendered from `target_ref_template` for audit events without leaking raw args. |
 
 See [Optional source walkthroughs](../source-walkthroughs.md) for runnable local examples.

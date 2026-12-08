@@ -67,7 +67,7 @@ flowchart LR
   A -->|"Redeems artifact directly"| TE
 ```
 
-Connector maintainers can package reviewed provider operations for reuse. The owner installs a pack, connects an account, and grants a specific agent access to selected operations. [Connector pack lifecycle](architecture/c4-dynamic-connector-pack.md)
+Pack maintainers can package reviewed provider operations for reuse. The owner installs a pack, connects an account, and grants a specific agent access to selected operations. [Manifest pack lifecycle](architecture/c4-dynamic-manifest-pack.md)
 
 ### How Signet Differs From Existing Models
 

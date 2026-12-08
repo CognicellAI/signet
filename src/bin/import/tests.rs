@@ -58,7 +58,7 @@ async fn authenticated_pages_review_publish_diff_and_interruption() -> Result<()
     let dir = tempfile::tempdir()?;
     let inventory = dir.path().join("first");
     let reviewed = dir.path().join("reviewed");
-    let curated = Path::new(env!("CARGO_MANIFEST_DIR")).join("connectors/linear");
+    let curated = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/linear");
     first.save(&inventory)?;
     review(
         &inventory,

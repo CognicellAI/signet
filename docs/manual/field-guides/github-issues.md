@@ -11,8 +11,8 @@ Use a test repository and an existing issue. Create a fine-grained personal acce
 Follow [public wallet setup](expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history) through `init` on the owner machine. Before `serve`, install both reviewed files. The checkout provides individual manifests for GitHub.
 
 ~~~sh
-"$core" --dir "$wallet" manifest add connectors/github/github.issue.read.v1.json
-"$core" --dir "$wallet" manifest add connectors/github/github.issue.comment.v1.json
+"$core" --dir "$wallet" manifest add packs/github/github.issue.read.v1.json
+"$core" --dir "$wallet" manifest add packs/github/github.issue.comment.v1.json
 python3 - <<'PY' | "$core" --dir "$wallet" account add github-guide
 from getpass import getpass
 import json

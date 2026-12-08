@@ -12,7 +12,7 @@ from .review import PENDING, review_task
 
 PAGES = {
     "wallet": "Wallet", "approvals": "Approvals", "connect": "Connect",
-    "accounts": "Accounts", "packs": "Connector packs", "agents": "Agents",
+    "accounts": "Accounts", "packs": "Manifest packs", "agents": "Agents",
     "grants": "Grants", "policies": "Policies", "migration": "Backup and migration",
 }
 

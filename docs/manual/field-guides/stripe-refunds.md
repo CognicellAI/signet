@@ -11,7 +11,7 @@ Use a Stripe sandbox and a successful unrefunded USD test charge of at least $80
 Follow [public wallet setup](expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history) through `init`. Install the reviewed Stripe manifest while the wallet is stopped. Use a test-mode secret key from the sandbox. A restricted key needs charge read and refund write permissions.
 
 ~~~sh
-"$core" --dir "$wallet" manifest add connectors/stripe/stripe.refund.create.v1.json
+"$core" --dir "$wallet" manifest add packs/stripe/stripe.refund.create.v1.json
 credential=$(python3 - <<'PY'
 from getpass import getpass
 import json
@@ -33,7 +33,7 @@ Start `serve` and [pair the caller](expose-wallet.md#3-pair-from-a-second-machin
 
 ## 2. Set the per-request policy and grant budget
 
-On the owner machine, install a $35 maximum per call and require a fresh approval for amounts above $25. Then approve a standing grant bound to this one USD charge, with a $60 connector preflight ceiling and a $50 cumulative wallet budget. Two unused calls let you distinguish a budget denial from a call-limit denial.
+On the owner machine, install a $35 maximum per call and require a fresh approval for amounts above $25. Then approve a standing grant bound to this one USD charge, with a $60 manifest preflight ceiling and a $50 cumulative wallet budget. Two unused calls let you distinguish a budget denial from a call-limit denial.
 
 ~~~sh
 cat > "$work/stripe-refund.rego" <<'REGO'
@@ -126,7 +126,7 @@ field invoke --op stripe.refund.create.v1 --args "$(refund_args 1000)" \
 
 | Case | HTTP | JSON-RPC | Signal |
 | --- | --- | --- | --- |
-| $35.01 under the connector's $60 bound and $50 wallet budget | 403 | -32001 | Error message `pdp_obligation_exceeded`. Owner event reason `policy_denied`. |
+| $35.01 under the manifest's $60 bound and $50 wallet budget | 403 | -32001 | Error message `pdp_obligation_exceeded`. Owner event reason `policy_denied`. |
 | $30 request before owner approval | 200 | Result | `TASK_STATE_AUTH_REQUIRED`. Rego reason `stripe_refund_review`. |
 | $25 after a $30 refund under a $50 budget | 403 | -32001 | Error message and owner event reason `grant_budget_exceeded`. |
 | Fresh request with revoked grant | 403 | -32001 | Error message and owner event reason `grant_revoked`. |

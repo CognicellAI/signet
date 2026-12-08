@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS policies (
     PRIMARY KEY (wallet_scid, policy_id)
 );
 
-CREATE TABLE IF NOT EXISTS connector_packs (
+CREATE TABLE IF NOT EXISTS manifest_packs (
     pack_id TEXT PRIMARY KEY,
     version INTEGER NOT NULL,
     publisher_did TEXT,

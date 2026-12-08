@@ -1,6 +1,6 @@
 # Delegated credential use (v3 · A2A 1.0 Wallet Agent)
 
-**v3 Contract (`v3-a2a`) · For agent-host, wallet, adapter, and connector implementers.** [v3 Proposal](docs/v3-a2a-wallet-agent-proposal.md) · [A2A 1.0 Wire Contract](docs/contracts/a2a-v1.md) · [ADR-0007](docs/decisions/0007-a2a-wallet-agent-architecture.md)
+**v3 Contract (`v3-a2a`) · For agent-host, wallet, adapter, and manifest implementers.** [v3 Proposal](docs/v3-a2a-wallet-agent-proposal.md) · [A2A 1.0 Wire Contract](docs/contracts/a2a-v1.md) · [ADR-0007](docs/decisions/0007-a2a-wallet-agent-architecture.md)
 
 ## 1. Identity model (`did:webvh`)
 
@@ -69,7 +69,7 @@ Every A2A 1.0 JSON-RPC request (`SendMessage`, `GetTask`, `CancelTask`, `Subscri
 | Portability (Case 5A & Case 5B) | Service Move (same DID) and Portable Domain Rename (`did:webvh` rename, immutable `wallet_scid`, dead old host) both preserve active/revoked grants, reject old DID `aud`, and block source issuance. |
 | Multi-owner isolation | Two connected owners (Alice & Carol) against one shared agent DID: cross-wallet calls fail `aud` check, and each owner's tasks/grants/artifacts remain strictly isolated. |
 | Declarative grant and transfer | Changing the installed manifest or either SQLite pin prevents dispatch. Backup restores reviewed definitions with revoked grants. The stdio bridge signs the same wallet A2A request and uses the same approval and budget rules. |
-| Connector pack installation | The owner can atomically install multiple reviewed operations during a signed invocation. Installation creates zero grants and zero listings. An existing grant retains its approved manifest digest across pack upgrades and restarts. |
+| Manifest pack installation | The owner can atomically install multiple reviewed operations during a signed invocation. Installation creates zero grants and zero listings. An existing grant retains its approved manifest digest across pack upgrades and restarts. |
 | Failed write accounting | A pre-dispatch failure releases both the call and spend. A dispatched write with an ambiguous result consumes both. Same-ID retries return the original task, and a fresh request cannot reuse a consumed single-use grant. |
 | Provider authorization | Owner-initiated OAuth checks the resource, issuer, state, and PKCE verifier. Concurrent requests share a refresh and custody persists its rotated token before sending the provider request. |
 | Pinned MCP output | Only a result conforming to the installed schema is projected. Tool errors, unapproved text fallbacks, resource links, and catalog notifications cannot become artifacts. |

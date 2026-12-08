@@ -1,6 +1,6 @@
 # Wallet authorization policies
 
-Every operation needs an owner grant. A policy can deny it, require fresh owner approval, or impose tighter bounds. Signet still validates the connector and target, checks the owner’s grant, and reserves calls and budget atomically before dispatch. The same rules apply when a pending task is approved. Authenticated operation discovery reads the wallet’s listings and grants without evaluating policies.
+Every operation needs an owner grant. A policy can deny it, require fresh owner approval, or impose tighter bounds. Signet still validates the manifest and target, checks the owner’s grant, and reserves calls and budget atomically before dispatch. The same rules apply when a pending task is approved. Authenticated operation discovery reads the wallet’s listings and grants without evaluating policies.
 
 ## Local Rego
 
@@ -42,7 +42,7 @@ Enabled modules are evaluated independently. Deny wins over step-up, step-up win
 | Obligation | Enforcement |
 |---|---|
 | `max_ttl_secs` | Caps the lifetime the wallet passes to the capability adapter when issuing an artifact. |
-| `max_budget_amount` | Caps the amount on this operation in the connector’s units. The owner’s cumulative budget still applies. |
+| `max_budget_amount` | Caps the amount on this operation in the manifest’s units. The owner’s cumulative budget still applies. |
 | `max_limit_calls` | Caps total calls on the matching grant using Signet’s existing atomic reservation. |
 | `max_approval_ttl_secs` | Caps the time the owner has to approve a pending request, measured from task creation. At approval, the wallet uses the earlier of the stored deadline and the current policy deadline. |
 

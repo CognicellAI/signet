@@ -1,9 +1,9 @@
 ---
-title: Build and distribute a connector pack
+title: Build and distribute a manifest pack
 ---
 A pack maintainer translates a provider's published API or MCP catalog into reviewed, bounded operations that wallet owners can install without editing JSON or writing Rust. Maintainers work independently of Signet's core engine and the people operating destination wallets.
 
-![Connector pack authoring, installation, and first use: signet-import reads a catalog, the maintainer curates and signs a pack, the owner installs it with zero grants, and the paired agent discovers and invokes it.](../../architecture/c4-dynamic-connector-pack.png)
+![Manifest pack authoring, installation, and first use: signet-import reads a catalog, the maintainer curates and signs a pack, the owner installs it with zero grants, and the paired agent discovers and invokes it.](../../architecture/c4-dynamic-manifest-pack.png)
 
 ## End-to-end maintainer workflow
 

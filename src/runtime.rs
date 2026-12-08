@@ -269,7 +269,7 @@ impl WalletService {
             self.telemetry.emit_event(
                 &trace,
                 ConnectionEventDraft {
-                    category: "connector",
+                    category: "manifest",
                     event_type: "pack.installed",
                     surface: Some("owner"),
                     outcome: "ok",

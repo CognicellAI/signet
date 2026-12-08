@@ -14,7 +14,7 @@ The default request body limit is **64 KiB**. Pack installation accepts **1 MiB*
 | --- | --- |
 | `GET /api/v1/wallet` | Wallet DID, SCID, `public_base_url`, `agent_card_visibility`, installed `operations`, and `authorization` settings. Each operation includes `discovery_eligible`, the wallet’s decision on whether the owner may list it for an agent. |
 | `PUT /api/v1/settings` | Update `public_base_url`, `agent_card_visibility` (`minimal` \| `full`), `wallet_labels`, `agent_labels`, or PDP mode (`rego` \| `authzen`). |
-| `GET /api/v1/packs` | List installed connector packs and their receipts. |
+| `GET /api/v1/packs` | List installed manifest packs and their receipts. |
 | `POST /api/v1/packs` | Verify and atomically install an inline pack bundle (`<= 1 MiB`, `<= 32` ops) on a running wallet without replacing native ops. |
 | `GET /api/v1/policies` | List installed Rego modules (`policy_id`, `policy_revision`, `source`, `enabled`). |
 | `POST /api/v1/policies` | Compile, validate, and install/update a Rego module (`{"policy_id", "source", "enabled": true}`). |

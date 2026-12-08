@@ -877,7 +877,7 @@ async fn policy_cli_round_trip_never_unlocks_wallet() -> Result<()> {
 }
 
 #[tokio::test]
-async fn policy_samples_use_the_installed_connector_and_validate_example_args() -> Result<()> {
+async fn policy_samples_use_the_installed_manifest_and_validate_example_args() -> Result<()> {
     use signet_core::policy::SqlitePolicyStore;
 
     let root = tempdir()?;
@@ -892,12 +892,12 @@ async fn policy_samples_use_the_installed_connector_and_validate_example_args() 
     .await?;
     let linear = store
         .install_manifest(include_bytes!(
-            "../../connectors/linear/linear.issue.read.v3.json"
+            "../../packs/linear/linear.issue.read.v3.json"
         ))
         .await?;
     let stripe = store
         .install_manifest(include_bytes!(
-            "../../connectors/stripe/stripe.refund.create.v1.json"
+            "../../packs/stripe/stripe.refund.create.v1.json"
         ))
         .await?;
     store.pool.close().await;

@@ -21,7 +21,7 @@ Global flags required on wallet-directory commands:
 | Command | Flags & Purpose |
 | --- | --- |
 | `pack add <DIR>` | Install a reviewed pack (`pack.json` + manifests). Supply `--publisher <DID>` (plus optional `--history-dir PATH`) or `--allow-unsigned` for trusted local packs. |
-| `manifest add <FILE>` | Install a single reviewed connector manifest JSON file. |
+| `manifest add <FILE>` | Install a single reviewed manifest JSON file. |
 | `account add <HANDLE>` | Read one JSON credential (`http_auth`, `stripe`, `github`, or `s3`) from stdin and seal it into `wallet.age`. |
 
 ### Backup, handoff & portability

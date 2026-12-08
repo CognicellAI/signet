@@ -15,7 +15,7 @@
 | [0011](0011-a2a-wallet-ingress-and-provider-transports.md) | Use A2A for agent calls to Signet and defer the experimental local MCP bridge | Accepted |
 | [0012](0012-authenticated-operation-discovery.md) | Discover caller-specific operations through a signed A2A extended card | Accepted |
 | [0013](0013-python-sdk-and-a2a-interoperability.md) | Python Client SDK, Wire Normalization, and Runtime Adapter Seam | Accepted |
-| [0014](0014-connector-pack-installation.md) | Install connector packs atomically and publish additive registry snapshots | Accepted · [PR #11](https://github.com/CognicellAI/signet/pull/11) |
+| [0014](0014-manifest-pack-installation.md) | Install manifest packs atomically and publish additive registry snapshots | Accepted · [PR #11](https://github.com/CognicellAI/signet/pull/11) |
 | [0015](0015-rfc9421-http-message-signatures.md) | Adopt RFC 9421 + RFC 9530 as the primary `/a2a` proof profile | Accepted |
 
 The [v3 proposal](../v3-a2a-wallet-agent-proposal.md) and [A2A wire contract](../contracts/a2a-v1.md) define the architecture and delivery gates. The [delegated-use contract](../../delegated-use.md) defines behavior shared by implementations.

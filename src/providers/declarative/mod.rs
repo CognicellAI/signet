@@ -857,7 +857,7 @@ mod array_projection_tests {
     #[test]
     fn returns_only_reviewed_fields_per_item_and_enforces_bounds() -> Result<()> {
         let mut m: Value = serde_json::from_str(include_str!(
-            "../../../connectors/github/github.issue.read.v1.json"
+            "../../../packs/github/github.issue.read.v1.json"
         ))?;
         m["output_schema"] = json!({"type":"object","additionalProperties":false,"required":["rows"],"properties":{
             "rows":{"type":"array","maxItems":2,"items":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"integer"}}}}}});

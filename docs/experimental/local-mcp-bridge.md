@@ -12,15 +12,15 @@ From the repository root, supply the enrolled agent directory, its passphrase fi
 cargo build --locked --bin signet-mcp-bridge
 target/debug/signet-mcp-bridge --dir "$agent_dir" --passphrase-file "$agent_pass_file" \
   --wallet "$wallet_did" --endpoint "$wallet_url/a2a" --grant "$grant_id" \
-  --manifest connectors/github/github.issue.read.v1.json
+  --manifest packs/github/github.issue.read.v1.json
 ```
 
 The client sends an MCP tool call with a stable business request ID and validated arguments. The bridge uses the agent’s signing key and sends a fresh proof with the A2A request. The wallet retains provider custody and evaluates the grant. The client can poll a pending wallet task with `signet.get_task`. [Prototype source](../../src/bin/signet-mcp-bridge.rs)
 
 ## Evidence and limits
 
-The integration test launches the executable, sends a tool call over stdin, and checks the completed wallet task returned on stdout. It uses a local wallet and a mock provider. The GitHub and Linear staging runs exercised the normal A2A path. A decision to support the bridge would need a concrete client use case and evidence from that client. [Integration test](../../tests/support/connectors.rs)
+The integration test launches the executable, sends a tool call over stdin, and checks the completed wallet task returned on stdout. It uses a local wallet and a mock provider. The GitHub and Linear staging runs exercised the normal A2A path. A decision to support the bridge would need a concrete client use case and evidence from that client. [Integration test](../../tests/support/manifests.rs)
 
 ```sh
-cargo test --locked --all-features --test wallet connectors::signed_bridge_approval_budget_preflight_digest_and_transfer -- --exact
+cargo test --locked --all-features --test wallet manifests::signed_bridge_approval_budget_preflight_digest_and_transfer -- --exact
 ```

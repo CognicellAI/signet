@@ -21,7 +21,7 @@ class OwnerError(Exception):
 
 
 class InstallConflict(OwnerError):
-    """The connector pack conflicts with the installed registry."""
+    """The manifest pack conflicts with the installed registry."""
 
 
 class PolicyDenied(OwnerError):

@@ -1,8 +1,21 @@
-# Install and use a Signet connector
+# Install and use a Signet manifest
 
-A connector describes one operation that Signet can execute using an owner's credential. Alice installs the reviewed definition and connects her provider account. She grants Bob's connected DID access to a particular target, with a call limit and expiry. Bob sends a signed A2A invocation. Signet checks the grant, executes the provider call, and returns only the fields in the connector's output projection.
+A manifest describes one operation that Signet can execute using an owner's credential. Alice installs the reviewed definition and connects her provider account. She grants Bob's connected DID access to a particular target, with a call limit and expiry. Bob sends a signed A2A invocation. Signet checks the grant, executes the provider call, and returns only the fields in the manifest's output projection.
 
-See the [pack guide](../docs/operations/connector-packs.md) to inventory a provider, publish a reviewed pack and install several operations together.
+## Names
+
+| Term | What it is |
+|---|---|
+| **Manifest** | The reviewed authority contract for one operation: input schema, grant bounds, output projection, optional preflight. Pinned by a canonical SHA-256 digest; the only durable artifact. |
+| **Pack** | A signed transfer carton of manifests (`pack.json` + one file per operation). A distribution unit, not a runtime object — it dissolves into `policy.sqlite` and digest-named files on install. |
+| **Provider** | A label threading manifests and accounts together. Not a component. |
+| **Account** | The owner's credential for a provider (bearer, header key, Basic, or OAuth 2.1). Independent of manifests. |
+| **Grant** | Per-agent authority over one operation, pinning that manifest's digest. |
+| **Adapter** | The runtime executor instance built from a manifest (or a compiled native primitive such as S3 signing). |
+
+The runtime only knows operations, grants, and adapters. "Provider catalog" means the set of reviewed manifests available to install, not a running service.
+
+See the [pack guide](../docs/operations/manifest-packs.md) to inventory a provider, publish a reviewed pack and install several operations together.
 
 ## Build and install
 
@@ -11,8 +24,8 @@ Run these commands from the repository root. Use an initialized, stopped wallet.
 ```sh
 cargo build --locked --release --bin signet-core
 cargo build --locked --features import --bin signet-import
-target/release/signet-core --dir "$wallet" manifest add connectors/github/github.issue.read.v1.json
-target/release/signet-core --dir "$wallet" manifest add connectors/github/github.issue.comment.v1.json
+target/release/signet-core --dir "$wallet" manifest add packs/github/github.issue.read.v1.json
+target/release/signet-core --dir "$wallet" manifest add packs/github/github.issue.comment.v1.json
 ```
 
 Each installation prints the SHA-256 digest of the canonical JSON. A repeated installation of an identical definition is safe. Changed semantics require a new operation name/version. An installed definition can replace a built-in provider operation only after its active grants and pending work have cleared. The S3 signing primitive is reserved.
@@ -56,11 +69,11 @@ The [Stripe manifest](stripe/stripe.refund.create.v1.json) illustrates a single 
 
 ## Preserve the provider’s contract
 
-Use the provider’s published MCP tool schema or OpenAPI response schema as the source of truth for field names and types. Record the operation, protocol or API version, and source alongside the connector. For a pass-through operation, keep the original names, types, and values of the fields the owner permits. Select the smallest useful subset. If a tool publishes only an input schema, identify any output projection based on documentation or observed responses and test it against a fixture. An example gives evidence of a shape without guaranteeing it. If a required field changes, surface the mismatch for review. [MCP tool output schemas](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#output-schema) · [OpenAPI media type schema](https://spec.openapis.org/oas/v3.1.1.html#media-type-object)
+Use the provider’s published MCP tool schema or OpenAPI response schema as the source of truth for field names and types. Record the operation, protocol or API version, and source alongside the manifest. For a pass-through operation, keep the original names, types, and values of the fields the owner permits. Select the smallest useful subset. If a tool publishes only an input schema, identify any output projection based on documentation or observed responses and test it against a fixture. An example gives evidence of a shape without guaranteeing it. If a required field changes, surface the mismatch for review. [MCP tool output schemas](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#output-schema) · [OpenAPI media type schema](https://spec.openapis.org/oas/v3.1.1.html#media-type-object)
 
-## Patch a connector when a provider changes
+## Patch a manifest when a provider changes
 
-The Linear create connector sends the approved team and title. It passes through the observed provider fields `id`, `title`, and `url` under their original names. Bob supplies the returned `id` directly as the read operation’s `id`. The issue ID identifies a record. Alice’s wallet still checks authorization for the read. These manifests describe the fields observed in Linear’s MCP JSON text result. They do not claim that Linear published this as a formal output schema. Earlier versions remain available for pinned grants. [Create manifest](linear/linear.issue.create.v2.json) · [Read manifest](linear/linear.issue.read.v3.json)
+The Linear create manifest sends the approved team and title. It passes through the observed provider fields `id`, `title`, and `url` under their original names. Bob supplies the returned `id` directly as the read operation’s `id`. The issue ID identifies a record. Alice’s wallet still checks authorization for the read. These manifests describe the fields observed in Linear’s MCP JSON text result. They do not claim that Linear published this as a formal output schema. Earlier versions remain available for pinned grants. [Create manifest](linear/linear.issue.create.v2.json) · [Read manifest](linear/linear.issue.read.v3.json)
 
 Both manifests set `initialize_session: true` for the pinned MCP protocol version. Signet negotiates a fresh session, accepts JSON or bounded SSE replies, and uses the same authenticated endpoint throughout the call. The transport sends the tool invocation once. A disconnection after dispatch leaves an ambiguous write charged. [MCP Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
@@ -87,11 +100,11 @@ On December 5, 2026, a gateway-backed DID agent sent two governed A2A calls agai
 
 The GitHub run used a GitHub CLI bearer credential supplied to the wallet. OAuth discovery, callback validation and refresh rotation were exercised with a loopback test issuer. The test restored staging signing and recipient permissions, revoked the disposable management credential, and removed the disposable tunnel.
 
-The live Linear run verified OAuth-backed provider MCP and an approved read through the same agent-facing A2A interface. [Execution and app handoff](../docs/operations/acceptance.md#declarative-connectors-on-main)
+The live Linear run verified OAuth-backed provider MCP and an approved read through the same agent-facing A2A interface. [Execution and app handoff](../docs/operations/acceptance.md#declarative-manifests-on-main)
 
 Run `cargo test --locked --all-features` to exercise signed A2A, SQLite and file pin changes, export/restore, OpenAPI import, MCP response projection, PKCE, and concurrent refresh.
 
 
 ## Authenticated discovery
 
-The wallet exposes reviewed operations with disclosure-safe input schemas. Declarative input schemas containing literal enums, such as the Stripe refund connector's currency and reason fields, remain usable with explicit invocation. They are ineligible for discovery because arbitrary manifest literals may identify private resources. The wallet preserves the reviewed schema when an operation is eligible for publication. [Discovery contract](../docs/contracts/a2a-v1.md#43-getextendedagentcard)
+The wallet exposes reviewed operations with disclosure-safe input schemas. Declarative input schemas containing literal enums, such as the Stripe refund manifest's currency and reason fields, remain usable with explicit invocation. They are ineligible for discovery because arbitrary manifest literals may identify private resources. The wallet preserves the reviewed schema when an operation is eligible for publication. [Discovery contract](../docs/contracts/a2a-v1.md#43-getextendedagentcard)

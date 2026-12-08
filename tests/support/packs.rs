@@ -3,10 +3,8 @@ use signet_core::packs::Entry;
 use std::collections::BTreeMap;
 
 fn manifest(op: &str) -> Value {
-    let mut m: Value = serde_json::from_str(include_str!(
-        "../../connectors/github/github.issue.read.v1.json"
-    ))
-    .unwrap();
+    let mut m: Value =
+        serde_json::from_str(include_str!("../../packs/github/github.issue.read.v1.json")).unwrap();
     m["operation"] = json!(op);
     m
 }

@@ -47,7 +47,7 @@ cd website && npm ci && npm run build
 
 - **Significant design changes:** Record tradeoffs and verification criteria in a new ADR under `docs/decisions/` (see `docs/decisions/README.md`).
 - **Protocol/security changes:** Review `delegated-use.md` and add or update conformance tests in `tests/wallet.rs`.
-- **Connector manifests:** Follow the review checklist in `docs/manual/pack-maintainers/review.md`.
+- **Manifests:** Follow the review checklist in `docs/manual/pack-maintainers/review.md`.
 
 ## Pull Request Process
 
