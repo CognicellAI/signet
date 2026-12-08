@@ -28,8 +28,9 @@ use std::{
     about = "Portable headless A2A 1.0 wallet agent and standalone signer"
 )]
 struct Cli {
+    /// Wallet directory. Not required by `manifest inspect`.
     #[arg(long)]
-    dir: PathBuf,
+    dir: Option<PathBuf>,
     /// Read the wallet passphrase from a private file. Otherwise prompt on the terminal.
     #[arg(long, global = true)]
     passphrase_file: Option<PathBuf>,
@@ -51,7 +52,14 @@ enum PackCommand {
 }
 #[derive(Subcommand)]
 enum ManifestCommand {
-    Add { input: PathBuf },
+    Add {
+        input: PathBuf,
+    },
+    /// Print the deterministic authority summary for a manifest file
+    /// (no wallet required).
+    Inspect {
+        input: PathBuf,
+    },
 }
 #[derive(Subcommand)]
 enum AccountCommand {
@@ -117,6 +125,19 @@ fn read_policy_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= limit, "file exceeds {limit} byte limit");
     Ok(bytes)
+}
+
+/// Print the deterministic authority summary for a manifest file. Reads only
+/// the file — no wallet, no passphrase (like `history-name`).
+fn inspect_manifest(input: &Path) -> Result<()> {
+    ensure!(
+        fs::metadata(input)?.len() <= 128 * 1024,
+        "manifest too large"
+    );
+    let adapter =
+        signet_core::providers::declarative::DeclarativeAdapter::parse(&fs::read(input)?)?;
+    println!("{}", serde_json::to_string_pretty(&adapter.inspection())?);
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -268,8 +289,15 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<()> {
     let c = Cli::parse();
+    if let Command::Manifest {
+        command: ManifestCommand::Inspect { input },
+    } = &c.cmd
+    {
+        return inspect_manifest(input);
+    }
+    let dir = c.dir.context("--dir is required for this command")?;
     if let Command::Policy { command } = &c.cmd {
-        return policy_command(&c.dir, command).await;
+        return policy_command(&dir, command).await;
     }
     if let Command::HistoryName { did } = &c.cmd {
         println!("{}", runtime::identity_filename(did));
@@ -381,17 +409,17 @@ async fn main() -> Result<()> {
             p256,
             agent_jwk_stdin,
         } => {
-            ensure!(!c.dir.join("wallet.age").exists(), "wallet already exists");
-            if !c.dir.exists() {
+            ensure!(!dir.join("wallet.age").exists(), "wallet already exists");
+            if !dir.exists() {
                 let mut builder = fs::DirBuilder::new();
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::DirBuilderExt;
                     builder.mode(0o700);
                 }
-                builder.create(&c.dir)?;
+                builder.create(&dir)?;
             }
-            ensure_owner_only_dir(&c.dir)?;
+            ensure_owner_only_dir(&dir)?;
             let key = if agent_jwk_stdin {
                 use didwebvh_rs::prelude::Secret;
                 let jwk: Value = serde_json::from_reader(std::io::stdin().take(4096))
@@ -413,8 +441,8 @@ async fn main() -> Result<()> {
                 identity: Some(key),
                 ..Default::default()
             }
-            .save(&c.dir.join("wallet.age"), &pass, true)?;
-            private_write(&c.dir.join("did.jsonl"), history.as_bytes(), false)?;
+            .save(&dir.join("wallet.age"), &pass, true)?;
+            private_write(&dir.join("did.jsonl"), history.as_bytes(), false)?;
             println!("{did}");
         }
         Command::Serve {
@@ -441,8 +469,8 @@ async fn main() -> Result<()> {
                 otel: Some(otel),
                 ..RuntimeConfig::default()
             };
-            let w = runtime::open_with_config(&c.dir, pass, cfg).await?;
-            private_write(&c.dir.join("owner.token"), w.owner_token.as_bytes(), true)?;
+            let w = runtime::open_with_config(&dir, pass, cfg).await?;
+            private_write(&dir.join("owner.token"), w.owner_token.as_bytes(), true)?;
             let wallet_did = w.store.wallet_did();
             let id = didwebvh_rs::url::WebVHURL::parse_did_url(&wallet_did)?;
             let publication =
@@ -505,12 +533,12 @@ async fn main() -> Result<()> {
                 !(ags_typ && rfc9421),
                 "--ags-typ and --rfc9421 are mutually exclusive"
             );
-            let _lock = transfer::lock(&c.dir)?;
-            transfer::active(&c.dir)?;
+            let _lock = transfer::lock(&dir)?;
+            transfer::active(&dir)?;
             let mut body = Vec::new();
             std::io::stdin().take(65_537).read_to_end(&mut body)?;
             ensure!(body.len() <= 65_536, "request body exceeds 64 KiB cap");
-            let key = Vault::open(&c.dir.join("wallet.age"), &pass)?
+            let key = Vault::open(&dir.join("wallet.age"), &pass)?
                 .identity
                 .context("missing signing identity")?;
             if rfc9421 {
@@ -533,9 +561,9 @@ async fn main() -> Result<()> {
             challenge,
             callback_url,
         } => {
-            let _lock = transfer::lock(&c.dir)?;
-            transfer::active(&c.dir)?;
-            let key = Vault::open(&c.dir.join("wallet.age"), &pass)?
+            let _lock = transfer::lock(&dir)?;
+            transfer::active(&dir)?;
+            let key = Vault::open(&dir.join("wallet.age"), &pass)?
                 .identity
                 .context("missing signing identity")?;
             let payload = ConnectPayload {
@@ -562,7 +590,7 @@ async fn main() -> Result<()> {
         Command::Account {
             command: AccountCommand::Add { handle },
         } => {
-            let service = runtime::open(&c.dir, pass, None).await?;
+            let service = runtime::open(&dir, pass, None).await?;
             let mut bytes = zeroize::Zeroizing::new(Vec::new());
             std::io::stdin().take(65537).read_to_end(&mut bytes)?;
             ensure!(bytes.len() <= 65536, "credential exceeds 64 KiB");
@@ -583,13 +611,13 @@ async fn main() -> Result<()> {
             let pack = signet_core::packs::Bundle::from_dir(&directory)?
                 .verify(publisher.as_deref(), allow_unsigned, history_dir.as_deref())
                 .await?;
-            let _lock = transfer::lock(&c.dir)?;
-            transfer::active(&c.dir)?;
-            let id = Vault::open(&c.dir.join("wallet.age"), &pass)?
+            let _lock = transfer::lock(&dir)?;
+            transfer::active(&dir)?;
+            let id = Vault::open(&dir.join("wallet.age"), &pass)?
                 .identity
                 .context("missing wallet identity")?;
             let store = SqlitePolicyStore::open(
-                &c.dir.join("policy.sqlite"),
+                &dir.join("policy.sqlite"),
                 id.did.clone(),
                 id.scid()?,
                 None,
@@ -601,14 +629,26 @@ async fn main() -> Result<()> {
             );
         }
         Command::Manifest {
+            command: ManifestCommand::Inspect { input },
+        } => {
+            anyhow::ensure!(
+                std::fs::metadata(&input)?.len() <= 128 * 1024,
+                "manifest too large"
+            );
+            let adapter = signet_core::providers::declarative::DeclarativeAdapter::parse(
+                &std::fs::read(input)?,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&adapter.inspection())?);
+        }
+        Command::Manifest {
             command: ManifestCommand::Add { input },
         } => {
-            let _lock = transfer::lock(&c.dir)?;
-            transfer::active(&c.dir)?;
-            let vault = Vault::open(&c.dir.join("wallet.age"), &pass)?;
+            let _lock = transfer::lock(&dir)?;
+            transfer::active(&dir)?;
+            let vault = Vault::open(&dir.join("wallet.age"), &pass)?;
             let key = vault.identity.context("missing wallet identity")?;
             let store = SqlitePolicyStore::open(
-                &c.dir.join("policy.sqlite"),
+                &dir.join("policy.sqlite"),
                 key.did.clone(),
                 key.scid()?,
                 None,
@@ -624,9 +664,9 @@ async fn main() -> Result<()> {
             service_url,
             rotate_key,
         } => {
-            let _lock = transfer::lock(&c.dir)?;
-            transfer::active(&c.dir)?;
-            let mut v = Vault::open(&c.dir.join("wallet.age"), &pass)?;
+            let _lock = transfer::lock(&dir)?;
+            transfer::active(&dir)?;
+            let mut v = Vault::open(&dir.join("wallet.age"), &pass)?;
             let mut key = v.identity.take().context("missing identity")?;
             let old_did = key.did.clone();
             key.update_endpoint_or_domain(None, Some(&service_url), rotate_key, None)
@@ -635,11 +675,11 @@ async fn main() -> Result<()> {
             let history = key.history.clone();
             let scid = identity::validate_history(&did, &history)?.scid;
             v.identity = Some(key);
-            v.save(&c.dir.join("wallet.age"), &pass, false)?;
-            private_write(&c.dir.join("did.jsonl"), history.as_bytes(), true)?;
-            if c.dir.join("policy.sqlite").exists() {
+            v.save(&dir.join("wallet.age"), &pass, false)?;
+            private_write(&dir.join("did.jsonl"), history.as_bytes(), true)?;
+            if dir.join("policy.sqlite").exists() {
                 let store = SqlitePolicyStore::open(
-                    &c.dir.join("policy.sqlite"),
+                    &dir.join("policy.sqlite"),
                     did.clone(),
                     scid.clone(),
                     Some(service_url.trim_end_matches("/a2a")),
@@ -649,7 +689,7 @@ async fn main() -> Result<()> {
             }
             emit_portability_event(
                 std::sync::Arc::new(signet_core::custody::LocalCustody::new(
-                    c.dir.join("wallet.age"),
+                    dir.join("wallet.age"),
                     pass.clone(),
                     v,
                 )),
@@ -669,9 +709,9 @@ async fn main() -> Result<()> {
             service_url,
             rotate_key,
         } => {
-            let _lock = transfer::lock(&c.dir)?;
-            transfer::active(&c.dir)?;
-            let mut v = Vault::open(&c.dir.join("wallet.age"), &pass)?;
+            let _lock = transfer::lock(&dir)?;
+            transfer::active(&dir)?;
+            let mut v = Vault::open(&dir.join("wallet.age"), &pass)?;
             let mut key = v.identity.take().context("missing identity")?;
             let old_did = key.did.clone();
             let old_scid = key.scid()?;
@@ -680,11 +720,11 @@ async fn main() -> Result<()> {
             let new_did = key.did.clone();
             let new_history = key.history.clone();
             v.identity = Some(key);
-            v.save(&c.dir.join("wallet.age"), &pass, false)?;
-            private_write(&c.dir.join("did.jsonl"), new_history.as_bytes(), true)?;
-            if c.dir.join("policy.sqlite").exists() {
+            v.save(&dir.join("wallet.age"), &pass, false)?;
+            private_write(&dir.join("did.jsonl"), new_history.as_bytes(), true)?;
+            if dir.join("policy.sqlite").exists() {
                 let store = SqlitePolicyStore::open(
-                    &c.dir.join("policy.sqlite"),
+                    &dir.join("policy.sqlite"),
                     new_did.clone(),
                     old_scid.clone(),
                     Some(service_url.trim_end_matches("/a2a")),
@@ -695,7 +735,7 @@ async fn main() -> Result<()> {
             }
             emit_portability_event(
                 std::sync::Arc::new(signet_core::custody::LocalCustody::new(
-                    c.dir.join("wallet.age"),
+                    dir.join("wallet.age"),
                     pass.clone(),
                     v,
                 )),
@@ -719,17 +759,17 @@ async fn main() -> Result<()> {
                 visibility: Some(CardVisibility::parse(&visibility)?),
                 ..RuntimeConfig::default()
             };
-            let w = runtime::open_with_config(&c.dir, pass, cfg).await?;
+            let w = runtime::open_with_config(&dir, pass, cfg).await?;
             let card: Value = w.build_signed_agent_card().await?;
             println!("{}", serde_json::to_string_pretty(&card)?);
         }
         Command::Export { output, handoff } => {
-            transfer::export(&c.dir, &output, &pass, handoff).await?
+            transfer::export(&dir, &output, &pass, handoff).await?
         }
         Command::Restore {
             input,
             resume_handoff,
-        } => transfer::restore(&c.dir, &input, &pass, resume_handoff).await?,
+        } => transfer::restore(&dir, &input, &pass, resume_handoff).await?,
         Command::Policy { .. }
         | Command::HistoryName { .. }
         | Command::VerifyWallet { .. }

@@ -897,7 +897,7 @@ async fn policy_samples_use_the_installed_manifest_and_validate_example_args() -
         .await?;
     let stripe = store
         .install_manifest(include_bytes!(
-            "../../packs/stripe/stripe.refund.create.v1.json"
+            "../../tests/fixtures/packs/stripe/stripe.refund.create.v1.json"
         ))
         .await?;
     store.pool.close().await;

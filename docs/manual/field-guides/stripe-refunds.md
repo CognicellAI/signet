@@ -11,7 +11,7 @@ Use a Stripe sandbox and a successful unrefunded USD test charge of at least $80
 Follow [public wallet setup](expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history) through `init`. Install the reviewed Stripe manifest while the wallet is stopped. Use a test-mode secret key from the sandbox. A restricted key needs charge read and refund write permissions.
 
 ~~~sh
-"$core" --dir "$wallet" manifest add packs/stripe/stripe.refund.create.v1.json
+"$core" --dir "$wallet" manifest add tests/fixtures/packs/stripe/stripe.refund.create.v1.json
 credential=$(python3 - <<'PY'
 from getpass import getpass
 import json

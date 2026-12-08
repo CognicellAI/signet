@@ -27,9 +27,9 @@ importer=target/debug/signet-import
 work=$(mktemp -d)
 "$importer" inventory openapi tests/fixtures/import/github-issue.json --out "$work/inventory.json"
 "$importer" review "$work/inventory.json" --source-id issues/get \
-  --manifest packs/github/github.issue.read.v1.json --out "$work/reviewed.json"
+  --manifest tests/fixtures/packs/github/github.issue.read.v1.json --out "$work/reviewed.json"
 "$importer" publish "$work/reviewed.json" --pack-id github --version 1 \
-  --manifests packs/github --publisher-wallet "$publisher_wallet" --out "$work/github"
+  --manifests tests/fixtures/packs/github --publisher-wallet "$publisher_wallet" --out "$work/github"
 target/debug/signet-core --dir "$wallet" pack add "$work/github" --publisher "$publisher_did"
 ```
 

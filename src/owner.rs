@@ -649,6 +649,15 @@ async fn list_grants(State(st): State<OwnerState>) -> Response {
     }
 }
 
+/// Deterministic authority summary for an installed operation, computed from
+/// the exact manifest digest the registry will execute.
+async fn operation_inspection(State(st): State<OwnerState>, Path(op): Path<String>) -> Response {
+    match st.service.operation_inspection(&op) {
+        Ok(summary) => Json(summary).into_response(),
+        Err(_) => api_error(StatusCode::NOT_FOUND, "unknown operation"),
+    }
+}
+
 async fn revoke_grant(
     State(st): State<OwnerState>,
     axum::Extension(trace): axum::Extension<TraceContext>,
@@ -810,6 +819,7 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         .route("/connect/confirm", post(confirm_connect))
         .route("/grants", get(list_grants).post(create_grant))
         .route("/grants/{id}/revoke", post(revoke_grant))
+        .route("/operations/{op}/inspection", get(operation_inspection))
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}/approve", post(approve_task))
         .route("/tasks/{id}/deny", post(deny_task))

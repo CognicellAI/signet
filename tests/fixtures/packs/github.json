@@ -1,0 +1,110 @@
+{
+  "pack_id": "github",
+  "operations": [
+    {
+      "manifest": "github.issue.read.v1.json",
+      "account": {
+        "handle": "verify",
+        "credential": {
+          "type": "http_auth",
+          "provider": "github",
+          "origin": "https://api.github.com",
+          "auth": { "scheme": "bearer", "token": "verify-token" }
+        }
+      },
+      "grant": {
+        "target": { "owner": "acme", "repo": "app", "issue": 7 },
+        "limit_calls": 5,
+        "budget_max": null
+      },
+      "cases": [
+        {
+          "name": "read projects only the reviewed field",
+          "args": { "owner": "acme", "repo": "app", "issue": 7 },
+          "requests": [
+            {
+              "expect": {
+                "method": "GET",
+                "path": "/repos/acme/app/issues/7",
+                "headers": { "authorization": "Bearer verify-token" }
+              },
+              "respond": {
+                "status": 200,
+                "json": { "state": "open", "title": "internal", "labels": ["pii"] }
+              }
+            }
+          ],
+          "output": { "state": "open" }
+        },
+        {
+          "name": "issue outside grant bound is rejected before dispatch",
+          "args": { "owner": "acme", "repo": "app", "issue": 8 },
+          "task_state": "TASK_STATE_REJECTED"
+        }
+      ]
+    },
+    {
+      "manifest": "github.issue.comment.v1.json",
+      "account": {
+        "handle": "verify",
+        "credential": {
+          "type": "http_auth",
+          "provider": "github",
+          "origin": "https://api.github.com",
+          "auth": { "scheme": "bearer", "token": "verify-token" }
+        }
+      },
+      "grant": {
+        "target": { "owner": "acme", "repo": "app", "issue": 42 },
+        "limit_calls": 5,
+        "budget_max": null
+      },
+      "cases": [
+        {
+          "name": "comment strips unlisted upstream fields",
+          "args": { "owner": "acme", "repo": "app", "issue": 42, "body": "check" },
+          "requests": [
+            {
+              "expect": {
+                "method": "POST",
+                "path": "/repos/acme/app/issues/42/comments",
+                "headers": { "authorization": "Bearer verify-token" },
+                "json_contains": { "body": "check" }
+              },
+              "respond": {
+                "status": 201,
+                "json": { "id": 7, "html_url": "https://example.org/comment/7", "secret": "do not copy" }
+              }
+            }
+          ],
+          "output": { "comment_id": 7, "url": "https://example.org/comment/7" }
+        },
+        {
+          "name": "standing grant with step_up pauses for owner approval",
+          "args": { "owner": "acme", "repo": "app", "issue": 42, "body": "check" },
+          "step_up": true,
+          "approval_required": true,
+          "requests": [
+            {
+              "expect": {
+                "method": "POST",
+                "path": "/repos/acme/app/issues/42/comments",
+                "json_contains": { "body": "check" }
+              },
+              "respond": {
+                "status": 201,
+                "json": { "id": 8, "html_url": "https://example.org/comment/8" }
+              }
+            }
+          ],
+          "output": { "comment_id": 8, "url": "https://example.org/comment/8" }
+        },
+        {
+          "name": "comment on a different issue is rejected before dispatch",
+          "args": { "owner": "acme", "repo": "app", "issue": 43, "body": "check" },
+          "task_state": "TASK_STATE_REJECTED"
+        }
+      ]
+    }
+  ]
+}

@@ -31,6 +31,7 @@ The default request body limit is **64 KiB**. Pack installation accepts **1 MiB*
 | `PUT /api/v1/agents/{did}/operation-listings` | Replace explicit discovery listings (`{"operations": [...]}`) for `{did}` (`<= 32` `discovery-safe` ops). |
 | `POST /api/v1/agents/{did}/disconnect` | Disconnect `{did}`, revoke its grants, cancel pending tasks, and clear its `operation_listings`. |
 | `GET /api/v1/grants` | List grants (`id`, `manifest_sha256`, `agent_did`, `op`, `target`, `limit_calls`, `used_calls`, `budget_max`, `budget_spent`, `step_up`, `expires_at`, `revoked`). |
+| `GET /api/v1/operations/{op}/inspection` | Deterministic authority summary for an installed operation, computed from the exact manifest digest the registry will execute: upstream call, grant bounds, caller-chosen inputs with destinations, and disclosed upstream fields (`label ← /pointer`). Use it before approving a grant. |
 | `POST /api/v1/grants` | Create a standing grant directly. |
 | `POST /api/v1/grants/{id}/revoke` | Immediately revoke a grant (blocks next invocation; bumps grant `version`). |
 | `GET /api/v1/tasks` | List tasks (`?state=...&iss=...`). For pending invocations, `approval_summary` contains the adapter’s summary of the requested action when available. |

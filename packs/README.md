@@ -17,6 +17,68 @@ The runtime only knows operations, grants, and adapters. "Provider catalog" mean
 
 See the [pack guide](../docs/operations/manifest-packs.md) to inventory a provider, publish a reviewed pack and install several operations together.
 
+## Catalog contents
+
+`packs/` holds only verified, conformant catalog packs:
+
+| Pack | Transport | Verification |
+|---|---|---|
+| [`linear`](linear/pack.json) | Remote MCP (OAuth 2.1, Streamable HTTP) | `live-verified` — recorded signed-agent run plus fixture conformance |
+| Development-era GitHub and Stripe manifests | HTTP REST | Moved to `tests/fixtures/packs/` as conformance fixtures; superseded catalog slots pending reviewed packs |
+
+Every pack records its verification level per operation digest, never as a blanket pack badge:
+
+- **`live-verified`** — passes the mock conformance harness and has recorded end-to-end execution from a signed DID agent against a real provider sandbox.
+- **`fixture-verified`** — authored from an official OpenAPI/MCP contract and passes the full mock conformance harness, ready for live confirmation on first real deployment.
+
+## Verify a pack
+
+The conformance runner executes each manifest against canned mock upstream exchanges through a real wallet service — grant checks, custody, dispatch, projection:
+
+```sh
+cargo build --locked --features import --bin signet-import
+target/debug/signet-import verify-pack --pack packs/linear --fixtures tests/fixtures/packs/linear.json
+```
+
+The runner checks, per operation digest: `pack.json` digest and `discovery_safe` accuracy, the exact upstream request shape (method, path, headers, JSON or form body), the projected output, out-of-bounds denial, preflight fail-closed behavior, and manifest-drift rejection. It exits non-zero when any case fails and prints a per-digest report (`op`, `manifest_sha256`, per-case status and failures). Fixtures live in `tests/fixtures/packs/<pack>.json`; `cargo test --locked --all-features --test pack_conformance` runs the same runner over every catalog pack.
+
+Mock fixtures prove that the wallet constructs the expected request, enforces bounds, and strips unlisted fields. They cannot prove that an author chose appropriate fields to disclose — that remains a human review decision supported by `manifest inspect`.
+
+## Inspect a manifest
+
+`manifest inspect` renders the deterministic authority summary straight from the pinned digest — the same view the owner gets before approving a grant:
+
+```sh
+target/release/signet-core manifest inspect packs/linear/linear.issue.read.v3.json
+```
+
+The summary has four sections: the **upstream call** (method, origin, path template or MCP tool and protocol version, credential scheme, idempotency header), the **grant bounds** (matchers, budget field, step-up rules, preflight), the **caller-chosen inputs** (every input the caller may pick freely, with its schema bounds and destination such as `json_body:/body`), and the **disclosed upstream fields** (`output_label ← /upstream/pointer`, including list projections with `max_items`).
+
+Installed operations serve the same summary at the authenticated `GET /api/v1/operations/{op}/inspection` owner endpoint. Review both sections before installing: an unconstrained caller input and a sensitive upstream pointer are exactly what the digest pins.
+
+## Provider intake checklist
+
+Before a pack enters `packs/`, answer all three questions for every operation and record the evidence:
+
+1. **Inputs** — closed `input_schema` from the provider's published contract; caller-chosen inputs bounded by length/range wherever the API allows.
+2. **Delegation bounds** — `grant_target_schema` + `target_matchers` covering every boundable dimension; `budget_field` and `step_up_rules` for anything priced; a 1-hop read-only `preflight` wherever provider state must be verified first.
+3. **Output** — minimal `output_projection`; no credentials, PII, or unreviewed fields; `upstream_output_schema` pinned for MCP tools.
+4. **Evidence** — `verify-pack` pass on the pack directory, first-time live install on a stock running wallet (no native-operation ID collisions), and dated live sandbox evidence per operation that claims `live-verified`.
+
+## Remote MCP compatibility
+
+A remote MCP server works with the declarative engine when it meets this envelope; anything outside it fails closed:
+
+| Requirement | Detail |
+|---|---|
+| Transport | Streamable HTTP over HTTPS, one JSON-RPC `POST` per authorized call; reply as `application/json` or `text/event-stream` (bounded) |
+| Protocol version | Manifest pins `2025-11-25` or `2026-07-28`; the server must echo the pinned version during `initialize` |
+| Sessions | `initialize_session` optional with `2025-11-25` (notification ack must be `202 Accepted`); `2026-07-28` is stateless with per-request metadata and no handshake |
+| Auth | `bearer`, `basic`, `header_key`, or `oauth2` (pre-registered client; refresh token pasted or PKCE) |
+| Results | `structuredContent` validated against the pinned `upstream_output_schema`, or one text block containing JSON (`parse_text_json`) |
+| Origin | Fixed origin in the manifest — no tenant subdomains |
+
+
 ## Build and install
 
 Run these commands from the repository root. Use an initialized, stopped wallet. The wallet passphrase prompt can also read an owner-only file via the global `--passphrase-file` option.
@@ -24,8 +86,8 @@ Run these commands from the repository root. Use an initialized, stopped wallet.
 ```sh
 cargo build --locked --release --bin signet-core
 cargo build --locked --features import --bin signet-import
-target/release/signet-core --dir "$wallet" manifest add packs/github/github.issue.read.v1.json
-target/release/signet-core --dir "$wallet" manifest add packs/github/github.issue.comment.v1.json
+target/release/signet-core --dir "$wallet" manifest add tests/fixtures/packs/github/github.issue.read.v1.json
+target/release/signet-core --dir "$wallet" manifest add tests/fixtures/packs/github/github.issue.comment.v1.json
 ```
 
 Each installation prints the SHA-256 digest of the canonical JSON. A repeated installation of an identical definition is safe. Changed semantics require a new operation name/version. An installed definition can replace a built-in provider operation only after its active grants and pending work have cleared. The S3 signing primitive is reserved.
@@ -65,7 +127,7 @@ The OpenAPI importer reads one operation's input contract from a local JSON or Y
 
 The MCP importer takes one stateless HTTPS catalog snapshot. A tool annotation is only a review suggestion. Remove `review_suggestions` and resolve every TODO before installation. The executor defaults to a single JSON-RPC POST with a JSON reply. A reviewed manifest can select Streamable HTTP session initialization for a provider that requires negotiation. It validates the pinned structured output before projection. The optional legacy mode accepts one text block containing a JSON object that validates against the same schema.
 
-The [Stripe manifest](stripe/stripe.refund.create.v1.json) illustrates a single same-origin GET before a mutation. It verifies the charge ID, currency and cumulative refunded amount, then assembles an idempotent form POST. The wallet budget and the provider preflight cover distinct limits. Provider and wallet state can change between two separate HTTP requests.
+The [Stripe manifest](../tests/fixtures/packs/stripe/stripe.refund.create.v1.json) illustrates a single same-origin GET before a mutation. It verifies the charge ID, currency and cumulative refunded amount, then assembles an idempotent form POST. The wallet budget and the provider preflight cover distinct limits. Provider and wallet state can change between two separate HTTP requests.
 
 ## Preserve the provider’s contract
 
