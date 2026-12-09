@@ -14,7 +14,10 @@ use crate::{
         RequestProofClaims, SignedConnectRequest,
     },
     packs,
-    providers::{CapabilityAdapter, EgressClient},
+    providers::{
+        CapabilityAdapter, EgressClient,
+        declarative::{DeclarativeAdapter, InspectInput, InspectOutput, InspectPreflight},
+    },
     runtime::{self, RuntimeConfig, WalletService},
     transfer,
     vault::{Credential, Vault},
@@ -29,7 +32,7 @@ use axum::{
     response::IntoResponse,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
     net::SocketAddr,
@@ -612,6 +615,493 @@ fn json_contains(hay: &Value, needle: &Value) -> bool {
         }
         _ => hay == needle,
     }
+}
+
+// ---------- Pack authoring generators (CLI-facing, deterministic) ----------
+
+/// Scan a directory of manifests and produce a checked pack index.
+pub fn build_index(dir: &Path, pack_id: &str, version: u32) -> Result<packs::Index> {
+    let mut entries = Vec::new();
+    for file in std::fs::read_dir(dir)? {
+        let path = file?.path();
+        if path.extension().is_none_or(|e| e != "json")
+            || path.file_name().is_some_and(|n| n == "pack.json")
+        {
+            continue;
+        }
+        let raw = std::fs::read(&path)?;
+        entries.push(
+            packs::Entry::from_manifest(&raw)
+                .with_context(|| format!("{} is not a declarative manifest", path.display()))?,
+        );
+    }
+    entries.sort_by(|a, b| a.op.cmp(&b.op));
+    let index = packs::Index {
+        pack_id: pack_id.to_owned(),
+        version,
+        publisher_did: None,
+        operations: entries,
+        signatures: None,
+    };
+    index.check()?;
+    std::fs::write(
+        dir.join("pack.json"),
+        serde_json::to_string_pretty(&index)? + "\n",
+    )?;
+    Ok(index)
+}
+
+/// Build the fixture document from the pack's own manifests.
+pub fn fixtures_document(pack_dir: &Path) -> Result<(Fixtures, Vec<String>)> {
+    let index: packs::Index = serde_json::from_slice(&std::fs::read(pack_dir.join("pack.json"))?)?;
+    index.check()?;
+    let mut notes = Vec::new();
+    let mut operations = Vec::new();
+    for entry in &index.operations {
+        let raw = std::fs::read(pack_dir.join(&entry.file))?;
+        let adapter = DeclarativeAdapter::parse(&raw)?;
+        let inspection = adapter.inspection();
+        let origin = inspection.upstream.origin.clone();
+        let auth = match inspection.upstream.auth_scheme.as_str() {
+            "bearer" => json!({"scheme":"bearer","token":"<TOKEN>"}),
+            "basic" => json!({"scheme":"basic","username":"verify","password":"<PASSWORD>"}),
+            "header_key" => json!({"scheme":"header_key","header_name":"X-Api-Key","key":"<KEY>"}),
+            "oauth2" => json!({
+                "scheme":"oauth2",
+                "token_url": format!("{}/token", origin.trim_end_matches('/')),
+                "client_id": "<CLIENT_ID>",
+                "client_auth_method": "none",
+                "refresh_token": "<REFRESH_TOKEN>",
+                "access_token": "<ACCESS_TOKEN>",
+                "access_token_expires_at": 4_102_444_800i64
+            }),
+            other => bail!("unsupported auth scheme {other}"),
+        };
+        let credential = json!({
+            "type": "http_auth",
+            "provider": inspection.provider,
+            "origin": origin,
+            "auth": auth
+        });
+        // Args: bound inputs take their target placeholder; caller inputs take
+        // type-plausible values.
+        let mut args = serde_json::Map::new();
+        let mut target = serde_json::Map::new();
+        let grant_schema = adapter.grant_target_schema();
+        for input in inspection
+            .bound_inputs
+            .iter()
+            .chain(&inspection.caller_chosen_inputs)
+        {
+            let bound = inspection.bound_inputs.iter().any(|b| b.name == input.name)
+                && grant_schema["properties"].get(&input.name).is_some();
+            let value = placeholder(&input.name, input);
+            args.insert(input.name.clone(), value.clone());
+            if bound {
+                target.insert(input.name.clone(), value);
+            }
+        }
+        // Grant-required bounds with no matching argument (e.g. max_amount_cents)
+        // still need values for the grant to validate.
+        for name in grant_schema["required"].as_array().into_iter().flatten() {
+            let Some(name) = name.as_str() else { continue };
+            if !target.contains_key(name) {
+                let value = placeholder_typed(name, &grant_schema["properties"][name]);
+                target.insert(name.to_owned(), value);
+            }
+        }
+        // Synthesized upstream response: invert the output projection.
+        let mut respond = serde_json::Map::new();
+        let mut expected = serde_json::Map::new();
+        for output in &inspection.disclosed_outputs {
+            match output {
+                InspectOutput::Field {
+                    label,
+                    upstream_pointer,
+                } => {
+                    let schema = adapter.output_schema();
+                    let value = placeholder_typed(label, &schema["properties"][label]);
+                    set_pointer(&mut respond, upstream_pointer, value.clone());
+                    expected.insert(label.clone(), value);
+                }
+                InspectOutput::List {
+                    label,
+                    array_pointer,
+                    max_items,
+                    item_fields,
+                } => {
+                    let mut item = serde_json::Map::new();
+                    let mut expected_item = serde_json::Map::new();
+                    for (field, pointer) in item_fields {
+                        let schema = adapter.output_schema();
+                        let value = placeholder_typed(
+                            field,
+                            &schema["properties"][label]["items"]["properties"][field],
+                        );
+                        set_pointer(&mut item, pointer, value.clone());
+                        expected_item.insert(field.clone(), value);
+                    }
+                    set_pointer(
+                        &mut respond,
+                        array_pointer,
+                        Value::Array(vec![Value::Object(item)]),
+                    );
+                    expected.insert(
+                        label.clone(),
+                        Value::Array(vec![Value::Object(expected_item)]),
+                    );
+                    let _ = max_items;
+                }
+            }
+        }
+        respond.insert("decoy_unlisted_field".into(), json!("must be stripped"));
+        let respond = Value::Object(respond);
+        let success_status = inspection.upstream.success_status.unwrap_or(200);
+        let expected_output = Value::Object(expected);
+        let transport = inspection.upstream.transport.clone();
+        let method = inspection.upstream.method.clone().unwrap_or_default();
+        let path = fill_template(
+            inspection.upstream.path_template.as_deref().unwrap_or(""),
+            &args,
+        )?;
+        let call = if transport == "mcp_http" {
+            mcp_exchanges(&inspection, &Value::Object(args.clone()), &respond)
+        } else {
+            http_exchanges(
+                &method,
+                &path,
+                &inspection,
+                &Value::Object(args.clone()),
+                &respond,
+                success_status,
+            )
+        };
+        // A declared preflight GET must be answered before the call exchange.
+        let requests = match &inspection.grant_bounds.preflight {
+            Some(preflight) => {
+                let mut pre = vec![MockExchange {
+                    expect: MockExpect {
+                        method: preflight.method.clone(),
+                        path: fill_template(&preflight.path, &args)?,
+                        json_contains: None,
+                        headers: None,
+                        form_contains: None,
+                    },
+                    respond: MockReply {
+                        status: success_status,
+                        json: preflight_response(preflight, &Value::Object(args.clone()), &target),
+                        echo_id: false,
+                    },
+                }];
+                pre.extend(call);
+                pre
+            }
+            None => call,
+        };
+        let happy = CaseFixture {
+            name: "happy path (synthesized; replace placeholder responses with provider-realistic ones)".to_owned(),
+            args: Value::Object(args.clone()),
+            requests,
+            output: Some(expected_output),
+            task_state: None,
+            approval_required: false,
+            step_up: None,
+        };
+        // Out-of-bounds: mutate the first bound argument.
+        let mut oob_args = args.clone();
+        if let Some(first) = inspection.bound_inputs.first()
+            && let Some(value) = oob_args.get_mut(&first.name)
+        {
+            match value {
+                Value::String(s) => s.push_str("-other"),
+                Value::Number(n) => {
+                    let bumped = n.as_i64().unwrap_or(0) + 1_000_000;
+                    *value = json!(bumped);
+                }
+                _ => {}
+            }
+        }
+        let oob = CaseFixture {
+            name: "outside the grant bound is rejected before dispatch".to_owned(),
+            args: Value::Object(oob_args),
+            requests: vec![],
+            output: None,
+            task_state: Some("TASK_STATE_REJECTED".to_owned()),
+            approval_required: false,
+            step_up: None,
+        };
+        notes.push(format!(
+            "{}: review synthesized args '{}' and response before shipping",
+            entry.op,
+            serde_json::to_string(&args)?
+        ));
+        operations.push(OperationFixtures {
+            manifest: entry.file.clone(),
+            account: serde_json::from_value::<AccountFixture>(json!({
+                "handle": "verify",
+                "credential": credential
+            }))?,
+            grant: serde_json::from_value::<GrantFixture>(json!({
+                "target": Value::Object(target),
+                "limit_calls": 5,
+                "budget_max": null
+            }))?,
+            cases: vec![happy, oob],
+        });
+    }
+    Ok((
+        Fixtures {
+            pack_id: index.pack_id,
+            operations,
+        },
+        notes,
+    ))
+}
+
+/// Build the minimal preflight response that satisfies every declared
+/// assertion: exact assertions mirror the compared value, inequalities pass.
+fn preflight_response(
+    preflight: &InspectPreflight,
+    args: &Value,
+    target: &serde_json::Map<String, Value>,
+) -> Value {
+    let mut doc = serde_json::Map::new();
+    for assertion in &preflight.assertions {
+        let value = if let Some(arg) = &assertion.arg {
+            args.get(arg).cloned().unwrap_or_else(|| json!(0))
+        } else if let Some(name) = &assertion.target {
+            target.get(name).cloned().unwrap_or_else(|| json!(0))
+        } else {
+            json!(0)
+        };
+        let satisfied = match assertion.op.as_str() {
+            "exact" => value.clone(),
+            "lte" => json!(0),
+            _ => value.clone(),
+        };
+        set_pointer(&mut doc, &assertion.pointer, satisfied);
+    }
+    Value::Object(doc)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn http_exchanges(
+    method: &str,
+    path: &str,
+    inspection: &crate::providers::declarative::Inspection,
+    args: &Value,
+    respond: &Value,
+    success_status: u16,
+) -> Vec<MockExchange> {
+    let mut expect = MockExpect {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        json_contains: None,
+        headers: None,
+        form_contains: None,
+    };
+    if inspection.upstream.auth_scheme == "bearer" {
+        expect.headers = Some(BTreeMap::from([(
+            "authorization".to_owned(),
+            "Bearer <TOKEN>".to_owned(),
+        )]));
+    }
+    let mut json_body = serde_json::Map::new();
+    let mut form = BTreeMap::new();
+    for input in inspection
+        .bound_inputs
+        .iter()
+        .chain(&inspection.caller_chosen_inputs)
+    {
+        let Some(value) = args.get(&input.name) else {
+            continue;
+        };
+        let destination = input.destination.as_str();
+        if let Some(pointer) = destination.strip_prefix("json_body:") {
+            let key = pointer.trim_start_matches('/');
+            if !key.is_empty() && !key.contains('/') {
+                json_body.insert(key.to_owned(), value.clone());
+            }
+        } else if let Some(name) = destination.strip_prefix("form:") {
+            let rendered = value
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| value.to_string());
+            form.insert(name.to_owned(), rendered);
+        }
+    }
+    if !json_body.is_empty() {
+        expect.json_contains = Some(Value::Object(json_body));
+    }
+    if !form.is_empty() {
+        expect.form_contains = Some(form);
+    }
+    vec![MockExchange {
+        expect,
+        respond: MockReply {
+            status: success_status,
+            json: respond.clone(),
+            echo_id: false,
+        },
+    }]
+}
+
+fn mcp_exchanges(
+    inspection: &crate::providers::declarative::Inspection,
+    args: &Value,
+    respond: &Value,
+) -> Vec<MockExchange> {
+    let tool = inspection.upstream.tool.clone().unwrap_or_default();
+    let initialize = MockExchange {
+        expect: MockExpect {
+            method: "POST".into(),
+            path: inspection
+                .upstream
+                .path_template
+                .clone()
+                .unwrap_or_default(),
+            json_contains: Some(json!({"method": "initialize"})),
+            headers: None,
+            form_contains: None,
+        },
+        respond: MockReply {
+            status: 200,
+            json: json!({"jsonrpc":"2.0","result":{"protocolVersion": inspection.upstream.protocol_version.clone().unwrap_or_default(), "capabilities":{"tools":{}}}}),
+            echo_id: true,
+        },
+    };
+    let initialized = MockExchange {
+        expect: MockExpect {
+            method: "POST".into(),
+            path: inspection
+                .upstream
+                .path_template
+                .clone()
+                .unwrap_or_default(),
+            json_contains: Some(json!({"method": "notifications/initialized"})),
+            headers: None,
+            form_contains: None,
+        },
+        respond: MockReply {
+            status: 202,
+            json: json!({}),
+            echo_id: false,
+        },
+    };
+    let text = serde_json::to_string(respond).unwrap_or_default();
+    let call = MockExchange {
+        expect: MockExpect {
+            method: "POST".into(),
+            path: inspection
+                .upstream
+                .path_template
+                .clone()
+                .unwrap_or_default(),
+            json_contains: Some(json!({
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": args}
+            })),
+            headers: Some(BTreeMap::from([(
+                "mcp-protocol-version".into(),
+                inspection
+                    .upstream
+                    .protocol_version
+                    .clone()
+                    .unwrap_or_default(),
+            )])),
+            form_contains: None,
+        },
+        respond: MockReply {
+            status: 200,
+            json: json!({"jsonrpc":"2.0","result":{"content":[{"type":"text","text": text}]}}),
+            echo_id: true,
+        },
+    };
+    vec![initialize, initialized, call]
+}
+
+fn placeholder(name: &str, input: &InspectInput) -> Value {
+    match input.kind.as_str() {
+        "integer" => {
+            let min = input.minimum.unwrap_or(1).max(1);
+            json!(min)
+        }
+        "boolean" => json!(true),
+        _ => {
+            if !input.choices.is_empty() {
+                input.choices[0].clone()
+            } else {
+                let mut value = String::new();
+                for ch in name.chars() {
+                    let c = if ch.is_ascii_alphanumeric() { ch } else { '-' };
+                    value.push(c);
+                }
+                value.push_str("-value");
+                if let Some(max) = input.max_length {
+                    value = value.chars().take(max).collect();
+                }
+                while value.chars().count() < input.min_length.unwrap_or(0) {
+                    value.push('x');
+                }
+                json!(value)
+            }
+        }
+    }
+}
+
+fn placeholder_typed(label: &str, schema: &Value) -> Value {
+    match schema["type"].as_str() {
+        Some("integer") => json!(schema["minimum"].as_i64().unwrap_or(1).max(1)),
+        Some("boolean") => json!(true),
+        _ => {
+            if let Some(choice) = schema["enum"].as_array().and_then(|a| a.first()) {
+                return choice.clone();
+            }
+            let mut value = format!("{label}-value");
+            if let Some(max) = schema["maxLength"].as_u64() {
+                value = value.chars().take(max as usize).collect();
+            }
+            while value.chars().count() < schema["minLength"].as_u64().unwrap_or(0) as usize {
+                value.push('x');
+            }
+            json!(value)
+        }
+    }
+}
+
+fn set_pointer(target: &mut serde_json::Map<String, Value>, pointer: &str, value: Value) {
+    let mut keys = pointer.trim_start_matches('/').split('/').peekable();
+    let mut cursor = target;
+    while let Some(key) = keys.next() {
+        if keys.peek().is_none() {
+            cursor.insert(key.to_owned(), value);
+            return;
+        }
+        cursor = cursor
+            .entry(key.to_owned())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("pointer conflict");
+    }
+}
+
+fn fill_template(template: &str, args: &serde_json::Map<String, Value>) -> Result<String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some((literal, after)) = rest.split_once('{') {
+        out.push_str(literal);
+        let (key, tail) = after.split_once('}').context("unclosed template")?;
+        let value = args
+            .get(key)
+            .context(format!("no placeholder value for {key}"))?;
+        out.push_str(&match value {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        });
+        rest = tail;
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 /// CLI wrapper: exit non-zero when any case fails.
