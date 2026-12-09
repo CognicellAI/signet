@@ -7,7 +7,7 @@
 
 ## 1. Context & Terraform-Style Scaling Model
 
-Before manifest packs, Signet onboarded third-party `WalletExecuted` capabilities **one operation at a time** (e.g., `packs/github/github.issue.read.v1.json`, `packs/linear/linear.issue.read.v3.json`, `packs/stripe/stripe.refund.create.v1.json`). Each manifest pins its own `input_schema`, `grant_target_schema`, `budget_field`, `output_projection`, and `manifest_sha256` digest inside `policy.sqlite`.
+Before manifest packs, Signet onboarded third-party `WalletExecuted` capabilities **one operation at a time** (e.g., `tests/fixtures/packs/github/github.issue.read.v1.json`, `packs/linear/linear.issue.read.v3.json`, `tests/fixtures/packs/stripe/stripe.refund.create.v1.json`). Each manifest pins its own `input_schema`, `grant_target_schema`, `budget_field`, `output_projection`, and `manifest_sha256` digest inside `policy.sqlite`.
 
 - **Why per-operation curation is mandatory:** Raw vendor OpenAPI specs (300–1,000+ endpoints) and MCP tool catalogs mix safe reads with destructive admin actions and carry no delegation semantics (`grant_target_schema`, `budget_field`, preflight checks, or PII-safe `output_projection`).
 - **Why per-owner hand-authoring does not scale:** Expecting every wallet owner (Alice) to run `signet-import` per operation, resolve `TODO` fields, and install JSON files one at a time does not scale beyond developer demos.
@@ -21,7 +21,7 @@ Before manifest packs, Signet onboarded third-party `WalletExecuted` capabilitie
 Since the original experimental note, three accepted decisions shape how manifest packs must behave:
 
 1. **Authenticated Operation Discovery (`ADR-0012`, `src/discovery.rs`):**
-   - `GetExtendedAgentCard` only publishes operations whose `input_schema` passes `safe_schema` and whose `description` passes `safe_description` (`<= 256` chars, no control characters). Declarative manifests with literal `enum`s (such as `packs/stripe/stripe.refund.create.v1.json`) remain runnable by explicit invocation but are ineligible for discovery.
+   - `GetExtendedAgentCard` only publishes operations whose `input_schema` passes `safe_schema` and whose `description` passes `safe_description` (`<= 256` chars, no control characters). Declarative manifests with literal `enum`s (such as `tests/fixtures/packs/stripe/stripe.refund.create.v1.json`) remain runnable by explicit invocation but are ineligible for discovery.
    - `signet-import` pack linting/publishing must report whether each operation is **`discovery-safe`** vs. **`explicit-invoke-only`**.
    - Installing a pack into a wallet creates **zero grants and zero `operation_listings`**—owners still choose per-agent discoverability and grants explicitly.
 2. **PEP/PDP Policy Separation (`ADR-0010`, `src/pdp.rs`):**

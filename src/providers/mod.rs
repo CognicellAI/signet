@@ -198,6 +198,11 @@ pub trait CapabilityAdapter: Send + Sync {
     fn manifest_digest(&self) -> Option<&str> {
         None
     }
+    /// Deterministic authority summary for owner inspection, rendered from the
+    /// pinned manifest. Declarative adapters always provide one.
+    fn inspection(&self) -> Option<crate::providers::declarative::Inspection> {
+        None
+    }
     fn input_schema(&self) -> Value;
     fn grant_target_schema(&self) -> Value;
     fn output_schema(&self) -> Value;

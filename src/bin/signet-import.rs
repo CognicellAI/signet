@@ -65,6 +65,14 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Execute a pack's manifests against mock fixtures through a real wallet
+    /// and print the per-operation-digest verification report.
+    VerifyPack {
+        #[arg(long)]
+        pack: PathBuf,
+        #[arg(long)]
+        fixtures: PathBuf,
+    },
 }
 fn resolve<'a>(doc: &'a Value, mut v: &'a Value) -> Result<&'a Value> {
     let mut refs = BTreeSet::new();
@@ -404,6 +412,11 @@ async fn snapshot_remote(e: &EgressClient, url: &url::Url, tool: &str) -> Result
 async fn main() -> Result<()> {
     let (m, out) = match Cli::parse().command {
         Command::Inventory(args) => return inventory::import(args).await,
+        Command::VerifyPack { pack, fixtures } => {
+            let report = signet_core::verify::verify_pack(&pack, &fixtures).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return signet_core::verify::bail_if_failed(&report);
+        }
         Command::Diff {
             previous,
             current,
@@ -496,8 +509,9 @@ mod tests {
             let mut m = compile(&doc, "issues/get")?;
             assert!(!m.to_string().contains("repository without"));
             assert!(DeclarativeAdapter::parse(&serde_json::to_vec(&m)?).is_err());
-            let overlay: Value =
-                serde_json::from_str(include_str!("../../packs/github/github.issue.read.v1.json"))?;
+            let overlay: Value = serde_json::from_str(include_str!(
+                "../../tests/fixtures/packs/github/github.issue.read.v1.json"
+            ))?;
             for k in [
                 "operation",
                 "provider",

@@ -11,7 +11,7 @@ use crate::{custody::CustodyBackend, http_auth, identity};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use schema::{Schema, slug};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
@@ -166,6 +166,118 @@ pub struct DeclarativeAdapter {
     output: Schema,
     upstream: Option<Schema>,
     digest: String,
+}
+
+/// Deterministic authority summary rendered strictly from the pinned manifest
+/// digest. Shown to owners before install and at grant approval so they can
+/// see the upstream call, the bounds they may set, the inputs the caller
+/// chooses freely, and exactly which upstream fields are disclosed.
+#[derive(Serialize)]
+pub struct Inspection {
+    pub operation: String,
+    pub provider: String,
+    pub version: u32,
+    pub manifest_sha256: String,
+    pub upstream: InspectUpstream,
+    pub grant_bounds: InspectBounds,
+    pub caller_chosen_inputs: Vec<InspectInput>,
+    pub disclosed_outputs: Vec<InspectOutput>,
+}
+
+#[derive(Serialize)]
+pub struct InspectUpstream {
+    pub transport: String,
+    pub auth_scheme: String,
+    pub origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initialize_session: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idempotency_header: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct InspectMatcher {
+    pub arg: String,
+    pub op: String,
+    pub target: String,
+}
+
+#[derive(Serialize)]
+pub struct InspectAssertion {
+    pub pointer: String,
+    pub op: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub add_arg: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct InspectPreflight {
+    pub method: String,
+    pub path: String,
+    pub assertions: Vec<InspectAssertion>,
+}
+
+#[derive(Serialize)]
+pub struct InspectBounds {
+    pub matchers: Vec<InspectMatcher>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_field: Option<String>,
+    pub step_up_rules: Vec<InspectMatcher>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<InspectPreflight>,
+}
+
+#[derive(Serialize)]
+pub struct InspectInput {
+    pub name: String,
+    pub kind: String,
+    pub required: bool,
+    pub destination: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Value>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum InspectOutput {
+    Field {
+        label: String,
+        upstream_pointer: String,
+    },
+    List {
+        label: String,
+        array_pointer: String,
+        max_items: usize,
+        item_fields: BTreeMap<String, String>,
+    },
+}
+
+impl std::fmt::Debug for InspectOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        serde_json::to_string(self)
+            .map(|s| f.write_str(&s))
+            .unwrap_or_else(|_| f.write_str("<inspection output>"))
+    }
 }
 fn scalar(value: &Value) -> Result<String> {
     match value {
@@ -497,6 +609,136 @@ impl DeclarativeAdapter {
     pub fn version(&self) -> u32 {
         self.m.version
     }
+    /// Deterministic authority summary for owner inspection. Computed purely
+    /// from the parsed manifest behind `manifest_sha256`.
+    pub fn inspection(&self) -> Inspection {
+        let mut bounded: BTreeSet<&str> = self
+            .m
+            .target_matchers
+            .iter()
+            .chain(&self.m.step_up_rules)
+            .map(|r| r.arg.as_str())
+            .collect();
+        if let Some(f) = &self.m.budget_field {
+            bounded.insert(f.as_str());
+        }
+        let caller_chosen_inputs = self
+            .input
+            .properties
+            .iter()
+            .filter(|(k, _)| !bounded.contains(k.as_str()))
+            .map(|(k, s)| InspectInput {
+                name: k.clone(),
+                kind: s.kind.clone(),
+                required: self.input.required.contains(k),
+                destination: if self.m.transport == "mcp_http" {
+                    "mcp tool argument".to_owned()
+                } else {
+                    match self.m.param_bindings.get(k.as_str()) {
+                        Some(b) => match b.location.as_str() {
+                            "query" => format!("query:{}", b.name.as_deref().unwrap_or(k)),
+                            "header" => format!("header:{}", b.name.as_deref().unwrap_or(k)),
+                            "form" => format!("form:{}", b.name.as_deref().unwrap_or(k)),
+                            "json_body" => {
+                                format!("json_body:{}", b.pointer.as_deref().unwrap_or(""))
+                            }
+                            "preflight" => "preflight check (validated, not sent)".to_owned(),
+                            other => other.to_owned(),
+                        },
+                        None => "unused".to_owned(),
+                    }
+                },
+                min_length: s.min_length,
+                max_length: s.max_length,
+                minimum: s.minimum,
+                maximum: s.maximum,
+                choices: s.choices.clone().unwrap_or_default(),
+            })
+            .collect();
+        let upstream = InspectUpstream {
+            transport: self.m.transport.clone(),
+            auth_scheme: self.m.auth_scheme.clone(),
+            origin: self.m.origin.clone(),
+            method: Some(self.m.method.clone()),
+            path_template: Some(self.m.path_template.clone()),
+            tool: self.m.tool.clone(),
+            protocol_version: self.m.protocol_version.clone(),
+            initialize_session: self
+                .m
+                .initialize_session
+                .then_some(self.m.initialize_session),
+            idempotency_header: self.m.idempotency_header.clone(),
+        };
+        let preflight = self.m.preflight.as_ref().map(|p| InspectPreflight {
+            method: p.method.clone(),
+            path: p.path.clone(),
+            assertions: p
+                .assertions
+                .iter()
+                .map(|a| InspectAssertion {
+                    pointer: a.pointer.clone(),
+                    op: a.op.clone(),
+                    arg: a.arg.clone(),
+                    target: a.target.clone(),
+                    add_arg: a.add_arg.clone(),
+                })
+                .collect(),
+        });
+        let disclosed_outputs = self
+            .m
+            .output_projection
+            .iter()
+            .map(|(label, p)| match p {
+                Projection::Field(ptr) => InspectOutput::Field {
+                    label: label.clone(),
+                    upstream_pointer: ptr.clone(),
+                },
+                Projection::List {
+                    pointer,
+                    max_items,
+                    items,
+                } => InspectOutput::List {
+                    label: label.clone(),
+                    array_pointer: pointer.clone(),
+                    max_items: *max_items,
+                    item_fields: items.clone(),
+                },
+            })
+            .collect();
+        Inspection {
+            operation: self.m.operation.clone(),
+            provider: self.m.provider.clone(),
+            version: self.m.version,
+            manifest_sha256: self.digest.clone(),
+            upstream,
+            grant_bounds: InspectBounds {
+                matchers: self
+                    .m
+                    .target_matchers
+                    .iter()
+                    .map(|r| InspectMatcher {
+                        arg: r.arg.clone(),
+                        op: r.op.clone(),
+                        target: r.target.clone(),
+                    })
+                    .collect(),
+                budget_field: self.m.budget_field.clone(),
+                step_up_rules: self
+                    .m
+                    .step_up_rules
+                    .iter()
+                    .map(|r| InspectMatcher {
+                        arg: r.arg.clone(),
+                        op: r.op.clone(),
+                        target: r.target.clone(),
+                    })
+                    .collect(),
+                preflight,
+            },
+            caller_chosen_inputs,
+            disclosed_outputs,
+        }
+    }
     fn url(&self, pattern: &str, args: &Value) -> Result<Url> {
         let p = path(pattern, |k| {
             scalar(args.get(k).context("missing path argument")?)
@@ -631,6 +873,9 @@ impl DeclarativeAdapter {
 impl CapabilityAdapter for DeclarativeAdapter {
     fn manifest_digest(&self) -> Option<&str> {
         Some(&self.digest)
+    }
+    fn inspection(&self) -> Option<Inspection> {
+        Some(self.inspection())
     }
     fn operation(&self) -> &str {
         &self.m.operation
@@ -857,7 +1102,7 @@ mod array_projection_tests {
     #[test]
     fn returns_only_reviewed_fields_per_item_and_enforces_bounds() -> Result<()> {
         let mut m: Value = serde_json::from_str(include_str!(
-            "../../../packs/github/github.issue.read.v1.json"
+            "../../../tests/fixtures/packs/github/github.issue.read.v1.json"
         ))?;
         m["output_schema"] = json!({"type":"object","additionalProperties":false,"required":["rows"],"properties":{
             "rows":{"type":"array","maxItems":2,"items":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"integer"}}}}}});

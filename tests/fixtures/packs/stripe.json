@@ -1,0 +1,129 @@
+{
+  "pack_id": "stripe",
+  "operations": [
+    {
+      "manifest": "stripe.refund.create.v1.json",
+      "account": {
+        "handle": "verify",
+        "credential": {
+          "type": "http_auth",
+          "provider": "stripe",
+          "origin": "https://api.stripe.com",
+          "auth": {
+            "scheme": "bearer",
+            "token": "sk_test_verify"
+          }
+        }
+      },
+      "grant": {
+        "target": {
+          "charge": "ch_123",
+          "currency": "usd",
+          "max_amount_cents": 5000,
+          "step_up_above_cents": 100000
+        },
+        "limit_calls": 5,
+        "budget_max": null
+      },
+      "cases": [
+        {
+          "name": "preflight verifies charge then refund projects allowlisted fields",
+          "args": {
+            "charge": "ch_123",
+            "amount_cents": 2500,
+            "currency": "usd",
+            "reason": "requested_by_customer"
+          },
+          "requests": [
+            {
+              "expect": {
+                "method": "GET",
+                "path": "/v1/charges/ch_123",
+                "headers": {
+                  "authorization": "Bearer sk_test_verify"
+                }
+              },
+              "respond": {
+                "status": 200,
+                "json": {
+                  "id": "ch_123",
+                  "currency": "usd",
+                  "amount_refunded": 0,
+                  "customer": "cus_pii"
+                }
+              }
+            },
+            {
+              "expect": {
+                "method": "POST",
+                "path": "/v1/refunds",
+                "headers": {
+                  "authorization": "Bearer sk_test_verify"
+                },
+                "form_contains": {
+                  "charge": "ch_123",
+                  "amount": "2500",
+                  "reason": "requested_by_customer"
+                }
+              },
+              "respond": {
+                "status": 200,
+                "json": {
+                  "id": "re_1",
+                  "status": "succeeded",
+                  "amount": 2500,
+                  "currency": "usd",
+                  "charge": "ch_123",
+                  "receipt_email": "customer@example.com"
+                }
+              }
+            }
+          ],
+          "output": {
+            "refund_id": "re_1",
+            "status": "succeeded",
+            "amount_cents": 2500,
+            "currency": "usd",
+            "charge": "ch_123"
+          }
+        },
+        {
+          "name": "refund above the grant cap is rejected before dispatch",
+          "args": {
+            "charge": "ch_123",
+            "amount_cents": 6000,
+            "currency": "usd",
+            "reason": "requested_by_customer"
+          },
+          "task_state": "TASK_STATE_REJECTED"
+        },
+        {
+          "name": "preflight rejects a charge in a different currency",
+          "args": {
+            "charge": "ch_123",
+            "amount_cents": 2500,
+            "currency": "usd",
+            "reason": "requested_by_customer"
+          },
+          "requests": [
+            {
+              "expect": {
+                "method": "GET",
+                "path": "/v1/charges/ch_123"
+              },
+              "respond": {
+                "status": 200,
+                "json": {
+                  "id": "ch_123",
+                  "currency": "eur",
+                  "amount_refunded": 0
+                }
+              }
+            }
+          ],
+          "task_state": "TASK_STATE_FAILED"
+        }
+      ]
+    }
+  ]
+}

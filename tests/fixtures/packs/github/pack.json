@@ -1,0 +1,19 @@
+{
+  "pack_id": "github",
+  "version": 1,
+  "publisher_did": null,
+  "operations": [
+    {
+      "op": "github.issue.read.v1",
+      "manifest_sha256": "68527331c4e9851f213765845fc2e8c37a4edff71888dc0cfcb513d93007abcd",
+      "file": "github.issue.read.v1.json",
+      "discovery_safe": true
+    },
+    {
+      "op": "github.issue.comment.v1",
+      "manifest_sha256": "2563580d59446a71afe44f691e4486974a2df40e5e5533068c55dc9549d77ee2",
+      "file": "github.issue.comment.v1.json",
+      "discovery_safe": true
+    }
+  ]
+}

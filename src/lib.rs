@@ -18,3 +18,6 @@ mod manifests;
 mod oauth;
 
 pub mod packs;
+
+#[cfg(feature = "import")]
+pub mod verify;

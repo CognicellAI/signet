@@ -1,0 +1,128 @@
+{
+  "pack_id": "linear",
+  "operations": [
+    {
+      "manifest": "linear.issue.read.v3.json",
+      "account": {
+        "handle": "verify",
+        "credential": {
+          "type": "http_auth",
+          "provider": "linear",
+          "origin": "https://mcp.linear.app",
+          "auth": {
+            "scheme": "oauth2",
+            "token_url": "https://as.example/token",
+            "client_id": "verify-client",
+            "client_auth_method": "none",
+            "refresh_token": "verify-refresh",
+            "access_token": "verify-access",
+            "access_token_expires_at": 4102444800
+          }
+        }
+      },
+      "grant": {
+        "target": { "id": "ENG-42" },
+        "limit_calls": 5,
+        "budget_max": null
+      },
+      "cases": [
+        {
+          "name": "read within grant bounds",
+          "args": { "id": "ENG-42" },
+          "requests": [
+            {
+              "expect": { "method": "POST", "path": "/mcp", "json_contains": { "method": "initialize" } },
+              "respond": {
+                "status": 200,
+                "echo_id": true,
+                "json": { "jsonrpc": "2.0", "result": { "protocolVersion": "2025-11-25", "capabilities": { "tools": {} } } }
+              }
+            },
+            {
+              "expect": { "method": "POST", "path": "/mcp", "json_contains": { "method": "notifications/initialized" } },
+              "respond": { "status": 202, "json": {} }
+            },
+            {
+              "expect": {
+                "method": "POST",
+                "path": "/mcp",
+                "headers": { "authorization": "Bearer verify-access", "mcp-protocol-version": "2025-11-25" },
+                "json_contains": { "method": "tools/call", "params": { "name": "get_issue", "arguments": { "id": "ENG-42" } } }
+              },
+              "respond": {
+                "status": 200,
+                "echo_id": true,
+                "json": { "jsonrpc": "2.0", "result": { "content": [ { "type": "text", "text": "{\"id\":\"ENG-42\",\"extra\":\"stripped\",\"title\":\"Sample issue\",\"url\":\"https://example.org/issue/ENG-42\"}" } ] } }
+              }
+            }
+          ],
+          "output": { "id": "ENG-42", "title": "Sample issue", "url": "https://example.org/issue/ENG-42" }
+        },
+        {
+          "name": "issue outside grant bound is rejected before dispatch",
+          "args": { "id": "ENG-999" },
+          "task_state": "TASK_STATE_REJECTED"
+        }
+      ]
+    },
+    {
+      "manifest": "linear.issue.create.v2.json",
+      "account": {
+        "handle": "verify",
+        "credential": {
+          "type": "http_auth",
+          "provider": "linear",
+          "origin": "https://mcp.linear.app",
+          "auth": {
+            "scheme": "oauth2",
+            "token_url": "https://as.example/token",
+            "client_id": "verify-client",
+            "client_auth_method": "none",
+            "refresh_token": "verify-refresh",
+            "access_token": "verify-access",
+            "access_token_expires_at": 4102444800
+          }
+        }
+      },
+      "grant": {
+        "target": { "team": "example", "title": "Sample issue" },
+        "limit_calls": 5,
+        "budget_max": null
+      },
+      "cases": [
+        {
+          "name": "create projects provider-native fields",
+          "args": { "team": "example", "title": "Sample issue" },
+          "requests": [
+            {
+              "expect": { "method": "POST", "path": "/mcp", "json_contains": { "method": "initialize" } },
+              "respond": {
+                "status": 200,
+                "echo_id": true,
+                "json": { "jsonrpc": "2.0", "result": { "protocolVersion": "2025-11-25", "capabilities": { "tools": {} } } }
+              }
+            },
+            {
+              "expect": { "method": "POST", "path": "/mcp", "json_contains": { "method": "notifications/initialized" } },
+              "respond": { "status": 202, "json": {} }
+            },
+            {
+              "expect": {
+                "method": "POST",
+                "path": "/mcp",
+                "headers": { "authorization": "Bearer verify-access", "mcp-protocol-version": "2025-11-25" },
+                "json_contains": { "method": "tools/call", "params": { "name": "save_issue", "arguments": { "team": "example", "title": "Sample issue" } } }
+              },
+              "respond": {
+                "status": 200,
+                "echo_id": true,
+                "json": { "jsonrpc": "2.0", "result": { "content": [ { "type": "text", "text": "{\"id\":\"DEMO-42\",\"identifier\":\"decoy\",\"title\":\"Sample issue\",\"url\":\"https://example.org/issue/DEMO-42\"}" } ] } }
+              }
+            }
+          ],
+          "output": { "id": "DEMO-42", "title": "Sample issue", "url": "https://example.org/issue/DEMO-42" }
+        }
+      ]
+    }
+  ]
+}

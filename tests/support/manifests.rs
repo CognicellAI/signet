@@ -7,7 +7,8 @@ use signet_core::{
 };
 use std::{collections::HashMap, io::Write, process::Stdio};
 
-const COMMENT_DOC: &str = include_str!("../../packs/github/github.issue.comment.v1.json");
+const COMMENT_DOC: &str =
+    include_str!("../../tests/fixtures/packs/github/github.issue.comment.v1.json");
 
 async fn mock(app: Router) -> Result<EgressClient> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -638,7 +639,7 @@ fn manifest_schema_jcs_grant_bounds_and_header_validation() -> Result<()> {
         .is_err()
     );
     let a = DeclarativeAdapter::parse(include_bytes!(
-        "../../packs/stripe/stripe.refund.create.v1.json"
+        "../../tests/fixtures/packs/stripe/stripe.refund.create.v1.json"
     ))?;
     let args = json!({"charge":"ch_demo","amount_cents":450,"currency":"usd"});
     let target = a.invocation_target(&args)?;
@@ -677,7 +678,7 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
     let wallet = init_wallet_dir(&wd, "https://alice.example", false).await?;
     let bob = init_wallet_dir(&dir.path().join("agent"), "https://bob.example", false).await?;
     write_mirror(&mirror, &bob.did, &bob.history)?;
-    let http = include_bytes!("../../packs/stripe/stripe.refund.create.v1.json");
+    let http = include_bytes!("../../tests/fixtures/packs/stripe/stripe.refund.create.v1.json");
     install(&wd, &wallet, http).await?;
     const MCP_REFUND: &str = "stripe.refund.tool.v1";
     let mut mcp: Value = serde_json::from_slice(http)?;

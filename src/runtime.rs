@@ -248,6 +248,18 @@ impl WalletService {
         self.registry.read().expect("registry lock").clone()
     }
 
+    /// Deterministic authority summary for an installed operation, computed
+    /// from the exact manifest digest the registry will execute.
+    pub fn operation_inspection(
+        &self,
+        op: &str,
+    ) -> Result<crate::providers::declarative::Inspection> {
+        self.registry()
+            .get(op)?
+            .inspection()
+            .ok_or_else(|| anyhow::anyhow!("operation {op} provides no inspection summary"))
+    }
+
     pub async fn list_packs(&self) -> Result<Vec<Value>> {
         let _guard = self.pack_install.lock().await;
         self.pack_store.list_packs().await
