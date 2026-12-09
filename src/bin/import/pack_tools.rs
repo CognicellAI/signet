@@ -217,7 +217,9 @@ pub struct InspectAllArgs {
 pub fn inspect_all(args: &InspectAllArgs) -> Result<()> {
     let index: packs::Index = serde_json::from_slice(&std::fs::read(args.pack.join("pack.json"))?)?;
     for entry in &index.operations {
-        let adapter = signet_core::providers::declarative::DeclarativeAdapter::parse(&std::fs::read(args.pack.join(&entry.file))?)?;
+        let adapter = signet_core::providers::declarative::DeclarativeAdapter::parse(
+            &std::fs::read(args.pack.join(&entry.file))?,
+        )?;
         println!("{}", serde_json::to_string_pretty(&adapter.inspection())?);
     }
     Ok(())

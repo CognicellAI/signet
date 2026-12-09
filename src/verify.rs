@@ -15,8 +15,7 @@ use crate::{
     },
     packs,
     providers::{
-        CapabilityAdapter,
-        EgressClient,
+        CapabilityAdapter, EgressClient,
         declarative::{DeclarativeAdapter, InspectInput, InspectOutput, InspectPreflight},
     },
     runtime::{self, RuntimeConfig, WalletService},
@@ -617,7 +616,6 @@ fn json_contains(hay: &Value, needle: &Value) -> bool {
         _ => hay == needle,
     }
 }
-
 
 // ---------- Pack authoring generators (CLI-facing, deterministic) ----------
 

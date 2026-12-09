@@ -236,7 +236,12 @@ pub fn plain_summary(inspection: &Inspection) -> String {
             }
             _ => String::new(),
         };
-        (input.name.clone(), bounds, destination_phrase(&input.destination), input.required)
+        (
+            input.name.clone(),
+            bounds,
+            destination_phrase(&input.destination),
+            input.required,
+        )
     };
 
     if inspection.bound_inputs.is_empty() {
@@ -279,10 +284,7 @@ pub fn plain_summary(inspection: &Inspection) -> String {
                 }
             })
             .collect();
-        lines.push(format!(
-            "The agent freely chooses:\n{}",
-            items.join("\n")
-        ));
+        lines.push(format!("The agent freely chooses:\n{}", items.join("\n")));
     }
 
     if let Some(preflight) = &inspection.grant_bounds.preflight {
@@ -365,7 +367,6 @@ fn destination_phrase(destination: &str) -> String {
         destination.to_owned()
     }
 }
-
 
 /// Deterministic authority summary rendered strictly from the pinned manifest
 /// digest. Shown to owners before install and at grant approval so they can
@@ -630,9 +631,7 @@ impl DeclarativeAdapter {
                             m.protocol_version.as_deref(),
                             // Servers on these revisions negotiate Streamable
                             // HTTP sessions; 2026-07-28 is stateless.
-                            Some("2025-03-26")
-                                | Some("2025-06-18")
-                                | Some("2025-11-25")
+                            Some("2025-03-26") | Some("2025-06-18") | Some("2025-11-25")
                         ))
                     && upstream.is_some()
                     && m.preflight.is_none(),

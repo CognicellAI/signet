@@ -192,9 +192,8 @@ async fn mcp_protocol_revisions_negotiate_end_to_end() -> Result<()> {
     // Every live protocol revision must pass the full harness: negotiation
     // echo, session handshake, and structured projection. The generated
     // fixtures carry the revision-specific exchanges automatically.
-    let base: Value = serde_json::from_str(include_str!(
-        "../packs/linear/linear.issue.read.v3.json"
-    ))?;
+    let base: Value =
+        serde_json::from_str(include_str!("../packs/linear/linear.issue.read.v3.json"))?;
     for revision in ["2025-03-26", "2025-06-18"] {
         let dir = tempdir()?;
         let mut manifest = base.clone();
@@ -221,9 +220,8 @@ async fn mcp_protocol_revisions_negotiate_end_to_end() -> Result<()> {
 
 #[test]
 fn unsupported_mcp_revisions_fail_closed() -> Result<()> {
-    let mut manifest: Value = serde_json::from_str(include_str!(
-        "../packs/linear/linear.issue.read.v3.json"
-    ))?;
+    let mut manifest: Value =
+        serde_json::from_str(include_str!("../packs/linear/linear.issue.read.v3.json"))?;
     for revision in ["2024-11-05", "1999-01-01"] {
         manifest["protocol_version"] = json!(revision);
         let parsed = signet_core::providers::declarative::DeclarativeAdapter::parse(
