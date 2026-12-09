@@ -13,6 +13,7 @@ Optimize every design choice for four invariants:
 
 ## Working in this repository
 
+- Creating, curating, or verifying a manifest pack: load [skills/pack-authoring/SKILL.md](skills/pack-authoring/SKILL.md) and follow its pipeline.
 - Start scope and architecture work with the [v3 A2A Wallet Agent proposal](docs/v3-a2a-wallet-agent-proposal.md), [A2A 1.0 wire contract](docs/contracts/a2a-v1.md), and [ADR-0007](docs/decisions/0007-a2a-wallet-agent-architecture.md). Earlier v1/v2 context is preserved in git history.
 - For enrollment/Connect, signatures, replay, business idempotency, approval, revocation, or portability changes, read the [delegated-use contract](delegated-use.md) and update the affected conformance cases.
 - For consequential implementation choices, consult the [ADR index](docs/decisions/README.md). Record the tradeoff and how to verify it. Treat **Proposed** as open, **Accepted** as agreed, and linked implementation or test evidence as the basis for claiming a capability works.
