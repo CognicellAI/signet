@@ -34,6 +34,8 @@ Every pack records its verification level per operation digest, never as a blank
 
 ## Author a pack
 
+Agents: load [`skills/pack-authoring/SKILL.md`](../skills/pack-authoring/SKILL.md) — it carries the pipeline, the curation rules, and the completion criteria below.
+
 ```sh
 signet-import pack-scaffold --provider <name> --spec <openapi.json|https://…> \
   --ops op_one,op_two --out packs/<name> [--server https://base.url] [--profile-file profile.json]
