@@ -89,8 +89,8 @@ A remote MCP server works with the declarative engine when it meets this envelop
 | Requirement | Detail |
 |---|---|
 | Transport | Streamable HTTP over HTTPS, one JSON-RPC `POST` per authorized call; reply as `application/json` or `text/event-stream` (bounded) |
-| Protocol version | Manifest pins `2025-11-25` or `2026-07-28`; the server must echo the pinned version during `initialize` |
-| Sessions | `initialize_session` optional with `2025-11-25` (notification ack must be `202 Accepted`); `2026-07-28` is stateless with per-request metadata and no handshake |
+| Protocol version | Manifest pins one of `2025-03-26`, `2025-06-18`, `2025-11-25`, or `2026-07-28`; the server must echo the pinned version during `initialize` ([ADR-0016](../docs/decisions/0016-mcp-revisions-and-inspection-summaries.md)) |
+| Sessions | `initialize_session` optional with `2025-03-26`, `2025-06-18`, or `2025-11-25` (notification ack must be `202 Accepted`); `2026-07-28` is stateless with per-request metadata and no handshake |
 | Auth | `bearer`, `basic`, `header_key`, or `oauth2` (pre-registered client; refresh token pasted or PKCE) |
 | Results | `structuredContent` validated against the pinned `upstream_output_schema`, or one text block containing JSON (`parse_text_json`) |
 | Origin | Fixed origin in the manifest — no tenant subdomains |

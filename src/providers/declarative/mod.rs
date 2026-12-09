@@ -168,6 +168,205 @@ pub struct DeclarativeAdapter {
     digest: String,
 }
 
+/// Render the inspection as a deterministic plain-language authority
+/// summary. Same data as the JSON card — no judgment added, nothing omitted.
+pub fn plain_summary(inspection: &Inspection) -> String {
+    let upstream = &inspection.upstream;
+    let mut lines = Vec::new();
+    if upstream.transport == "mcp_http" {
+        let session = if upstream.initialize_session == Some(true) {
+            "with session negotiation"
+        } else {
+            "stateless"
+        };
+        lines.push(format!(
+            "You are authorizing: an MCP tool call \"{}\" at {}{} (MCP protocol {}, {}).",
+            upstream.tool.clone().unwrap_or_default(),
+            upstream.origin,
+            upstream.path_template.clone().unwrap_or_default(),
+            upstream.protocol_version.clone().unwrap_or_default(),
+            session
+        ));
+    } else {
+        lines.push(format!(
+            "You are authorizing: {} {}{}.",
+            upstream.method.clone().unwrap_or_default(),
+            upstream.origin,
+            upstream.path_template.clone().unwrap_or_default()
+        ));
+    }
+    lines.push(format!(
+        "Credential: {} — supplied by the wallet from sealed custody; it is never an argument.",
+        match upstream.auth_scheme.as_str() {
+            "bearer" => "a bearer token".to_owned(),
+            "basic" => "an HTTP Basic credential".to_owned(),
+            "header_key" => "an API key header".to_owned(),
+            "oauth2" => "an OAuth 2.0 credential the wallet refreshes".to_owned(),
+            other => other.to_owned(),
+        }
+    ));
+
+    let describe = |input: &InspectInput| {
+        let bounds = match input.kind.as_str() {
+            "integer" => match (input.minimum, input.maximum) {
+                (Some(min), Some(max)) => format!("between {min} and {max}"),
+                (Some(min), None) => format!("at least {min}"),
+                (None, Some(max)) => format!("at most {max}"),
+                (None, None) => String::new(),
+            },
+            "string" => {
+                if !input.choices.is_empty() {
+                    let options: Vec<String> = input
+                        .choices
+                        .iter()
+                        .map(|c| c.as_str().unwrap_or_default().to_owned())
+                        .collect();
+                    format!("one of: {}", options.join(", "))
+                } else {
+                    match (input.min_length, input.max_length) {
+                        (Some(min), Some(max)) if min == max => {
+                            format!("exactly {min} characters")
+                        }
+                        (Some(min), Some(max)) => format!("{min} to {max} characters"),
+                        (Some(min), None) => format!("at least {min} characters"),
+                        (None, Some(max)) => format!("up to {max} characters"),
+                        (None, None) => String::new(),
+                    }
+                }
+            }
+            _ => String::new(),
+        };
+        (input.name.clone(), bounds, destination_phrase(&input.destination), input.required)
+    };
+
+    if inspection.bound_inputs.is_empty() {
+        lines.push(
+            "The grant pins no argument values — every argument the agent sends is within its authority.".to_owned(),
+        );
+    } else {
+        let items: Vec<String> = inspection
+            .bound_inputs
+            .iter()
+            .map(|input| {
+                let (name, bounds, destination, _required) = describe(input);
+                if bounds.is_empty() {
+                    format!("- {name} — exactly the value pinned in the grant, sent as {destination}")
+                } else {
+                    format!("- {name} ({bounds}) — exactly the value pinned in the grant, sent as {destination}")
+                }
+            })
+            .collect();
+        lines.push(format!("The agent must send:\n{}", items.join("\n")));
+    }
+
+    if inspection.caller_chosen_inputs.is_empty() {
+        lines.push(
+            "The agent chooses nothing freely — every argument is pinned by the grant.".to_owned(),
+        );
+    } else {
+        let items: Vec<String> = inspection
+            .caller_chosen_inputs
+            .iter()
+            .map(|input| {
+                let (name, bounds, destination, required) = describe(input);
+                let required_note = if required { "" } else { " (optional)" };
+                if bounds.is_empty() {
+                    format!("- {name}{required_note} — the agent picks the value, sent as {destination}")
+                } else {
+                    format!(
+                        "- {name}{required_note} ({bounds}) — the agent picks the value, sent as {destination}"
+                    )
+                }
+            })
+            .collect();
+        lines.push(format!(
+            "The agent freely chooses:\n{}",
+            items.join("\n")
+        ));
+    }
+
+    if let Some(preflight) = &inspection.grant_bounds.preflight {
+        let assertions: Vec<String> = preflight
+            .assertions
+            .iter()
+            .map(|a| {
+                let pointer = a.pointer.trim_start_matches('/');
+                match (a.op.as_str(), a.arg.as_ref(), a.target.as_ref(), a.add_arg.as_ref()) {
+                    ("exact", Some(arg), _, _) => {
+                        format!("\"{pointer}\" must equal the {arg} argument")
+                    }
+                    ("exact", _, Some(target), _) => {
+                        format!("\"{pointer}\" must equal the grant's {target} value")
+                    }
+                    ("lte", _, Some(target), Some(add)) => format!(
+                        "\"{pointer}\" plus the {add} argument must stay within the grant's {target}"
+                    ),
+                    ("lte", _, Some(target), _) => {
+                        format!("\"{pointer}\" must stay within the grant's {target}")
+                    }
+                    ("lte", Some(arg), _, _) => {
+                        format!("\"{pointer}\" must stay within the {arg} argument")
+                    }
+                    ("gte", Some(arg), _, _) => {
+                        format!("\"{pointer}\" must reach at least the {arg} argument")
+                    }
+                    _ => format!("\"{pointer}\" is checked ({})", a.op),
+                }
+            })
+            .collect();
+        lines.push(format!(
+            "Before the call, Signet first sends {} {} and asserts:\n{}",
+            preflight.method,
+            preflight.path,
+            assertions.join("\n")
+        ));
+    }
+
+    let mut outputs = Vec::new();
+    for output in &inspection.disclosed_outputs {
+        match output {
+            InspectOutput::Field { label, .. } => outputs.push(label.clone()),
+            InspectOutput::List {
+                label,
+                max_items,
+                item_fields,
+                ..
+            } => outputs.push(format!(
+                "{label} — at most {max_items} items, each disclosing {}",
+                item_fields.keys().cloned().collect::<Vec<_>>().join(", ")
+            )),
+        }
+    }
+    lines.push(format!(
+        "The provider response is filtered to only: {} — every other response field is discarded.",
+        outputs.join(", ")
+    ));
+    lines.push(format!(
+        "This summary is computed from manifest digest {}; changing anything in the manifest changes the digest and requires new authorization.",
+        inspection.manifest_sha256
+    ));
+    lines.join("\n")
+}
+
+fn destination_phrase(destination: &str) -> String {
+    if let Some(name) = destination.strip_prefix("form:") {
+        format!("form field \"{name}\"")
+    } else if let Some(name) = destination.strip_prefix("query:") {
+        format!("query parameter \"{name}\"")
+    } else if let Some(name) = destination.strip_prefix("header:") {
+        format!("header \"{name}\"")
+    } else if let Some(pointer) = destination.strip_prefix("json_body:") {
+        format!("the JSON body at \"{pointer}\"")
+    } else if destination == "path" {
+        "the URL path".to_owned()
+    } else if destination.starts_with("preflight") {
+        "the preflight check only (never sent with the call)".to_owned()
+    } else {
+        destination.to_owned()
+    }
+}
+
+
 /// Deterministic authority summary rendered strictly from the pinned manifest
 /// digest. Shown to owners before install and at grant approval so they can
 /// see the upstream call, the bounds they may set, the inputs the caller
@@ -183,6 +382,8 @@ pub struct Inspection {
     pub caller_chosen_inputs: Vec<InspectInput>,
     pub bound_inputs: Vec<InspectInput>,
     pub disclosed_outputs: Vec<InspectOutput>,
+    /// The plain-language rendering of this card (plain_summary).
+    pub summary: String,
 }
 
 #[derive(Serialize)]
@@ -422,10 +623,17 @@ impl DeclarativeAdapter {
                     && m.tool.as_deref().is_some_and(slug)
                     && matches!(
                         m.protocol_version.as_deref(),
-                        Some("2025-11-25" | "2026-07-28")
+                        Some("2025-03-26" | "2025-06-18" | "2025-11-25" | "2026-07-28")
                     )
                     && (!m.initialize_session
-                        || m.protocol_version.as_deref() == Some("2025-11-25"))
+                        || matches!(
+                            m.protocol_version.as_deref(),
+                            // Servers on these revisions negotiate Streamable
+                            // HTTP sessions; 2026-07-28 is stateless.
+                            Some("2025-03-26")
+                                | Some("2025-06-18")
+                                | Some("2025-11-25")
+                        ))
                     && upstream.is_some()
                     && m.preflight.is_none(),
                 "invalid pinned MCP tool"
@@ -717,7 +925,7 @@ impl DeclarativeAdapter {
                 },
             })
             .collect();
-        Inspection {
+        let mut inspection = Inspection {
             operation: self.m.operation.clone(),
             provider: self.m.provider.clone(),
             version: self.m.version,
@@ -750,7 +958,10 @@ impl DeclarativeAdapter {
             caller_chosen_inputs,
             bound_inputs,
             disclosed_outputs,
-        }
+            summary: String::new(),
+        };
+        inspection.summary = plain_summary(&inspection);
+        inspection
     }
     fn url(&self, pattern: &str, args: &Value) -> Result<Url> {
         let p = path(pattern, |k| {

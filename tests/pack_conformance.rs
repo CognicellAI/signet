@@ -5,7 +5,7 @@
 
 #![cfg(feature = "import")]
 use anyhow::Result;
-use serde_json::Value;
+use serde_json::{Value, json};
 use signet_core::{
     identity::LocalIdentity, owner, policy::SqlitePolicyStore, runtime, vault::Vault, verify,
 };
@@ -184,5 +184,52 @@ async fn owner_api_serves_inspection_for_installed_operations() -> Result<()> {
         .await?
         .status();
     assert_eq!(missing, 404);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_protocol_revisions_negotiate_end_to_end() -> Result<()> {
+    // Every live protocol revision must pass the full harness: negotiation
+    // echo, session handshake, and structured projection. The generated
+    // fixtures carry the revision-specific exchanges automatically.
+    let base: Value = serde_json::from_str(include_str!(
+        "../packs/linear/linear.issue.read.v3.json"
+    ))?;
+    for revision in ["2025-03-26", "2025-06-18"] {
+        let dir = tempdir()?;
+        let mut manifest = base.clone();
+        manifest["operation"] = json!(format!("test.mcp.{revision}.v1"));
+        manifest["protocol_version"] = json!(revision);
+        std::fs::write(
+            dir.path().join(format!("test.mcp.{revision}.v1.json")),
+            serde_json::to_vec_pretty(&manifest)?,
+        )?;
+        verify::build_index(dir.path(), "mcp-revisions", 1)?;
+        let fixtures = dir.path().join("fixtures.json");
+        let (document, _notes) = verify::fixtures_document(dir.path())?;
+        std::fs::write(&fixtures, serde_json::to_string_pretty(&document)?)?;
+        let report = verify::verify_pack(dir.path(), &fixtures).await?;
+        assert_eq!(
+            report.status,
+            "pass",
+            "revision {revision} failed: {}",
+            serde_json::to_string_pretty(&report)?
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unsupported_mcp_revisions_fail_closed() -> Result<()> {
+    let mut manifest: Value = serde_json::from_str(include_str!(
+        "../packs/linear/linear.issue.read.v3.json"
+    ))?;
+    for revision in ["2024-11-05", "1999-01-01"] {
+        manifest["protocol_version"] = json!(revision);
+        let parsed = signet_core::providers::declarative::DeclarativeAdapter::parse(
+            &serde_json::to_vec(&manifest)?,
+        );
+        assert!(parsed.is_err(), "revision {revision} must fail closed");
+    }
     Ok(())
 }

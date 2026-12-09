@@ -59,6 +59,9 @@ enum ManifestCommand {
     /// (no wallet required).
     Inspect {
         input: PathBuf,
+        /// Print the plain-language rendering instead of the JSON card.
+        #[arg(long)]
+        plain: bool,
     },
 }
 #[derive(Subcommand)]
@@ -129,14 +132,19 @@ fn read_policy_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
 
 /// Print the deterministic authority summary for a manifest file. Reads only
 /// the file — no wallet, no passphrase (like `history-name`).
-fn inspect_manifest(input: &Path) -> Result<()> {
+fn inspect_manifest(input: &Path, plain: bool) -> Result<()> {
     ensure!(
         fs::metadata(input)?.len() <= 128 * 1024,
         "manifest too large"
     );
     let adapter =
         signet_core::providers::declarative::DeclarativeAdapter::parse(&fs::read(input)?)?;
-    println!("{}", serde_json::to_string_pretty(&adapter.inspection())?);
+    let inspection = adapter.inspection();
+    if plain {
+        println!("{}", inspection.summary);
+    } else {
+        println!("{}", serde_json::to_string_pretty(&inspection)?);
+    }
     Ok(())
 }
 
@@ -290,10 +298,10 @@ enum Command {
 async fn main() -> Result<()> {
     let c = Cli::parse();
     if let Command::Manifest {
-        command: ManifestCommand::Inspect { input },
+        command: ManifestCommand::Inspect { input, plain },
     } = &c.cmd
     {
-        return inspect_manifest(input);
+        return inspect_manifest(input, *plain);
     }
     let dir = c.dir.context("--dir is required for this command")?;
     if let Command::Policy { command } = &c.cmd {
@@ -629,16 +637,10 @@ async fn main() -> Result<()> {
             );
         }
         Command::Manifest {
-            command: ManifestCommand::Inspect { input },
+            command: ManifestCommand::Inspect { .. },
         } => {
-            anyhow::ensure!(
-                std::fs::metadata(&input)?.len() <= 128 * 1024,
-                "manifest too large"
-            );
-            let adapter = signet_core::providers::declarative::DeclarativeAdapter::parse(
-                &std::fs::read(input)?,
-            )?;
-            println!("{}", serde_json::to_string_pretty(&adapter.inspection())?);
+            // Handled early in main; unreachable here.
+            unreachable!("manifest inspect is dispatched before wallet setup")
         }
         Command::Manifest {
             command: ManifestCommand::Add { input },
