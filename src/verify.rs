@@ -38,13 +38,13 @@ use std::{
 };
 
 /// Canned conformance cases for one pack directory.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Fixtures {
     pub pack_id: String,
     pub operations: Vec<OperationFixtures>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct OperationFixtures {
     /// Manifest file name inside the pack directory.
     pub manifest: String,
@@ -55,14 +55,14 @@ pub struct OperationFixtures {
     pub cases: Vec<CaseFixture>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct AccountFixture {
     #[serde(default = "default_handle")]
     pub handle: String,
     pub credential: Value,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct GrantFixture {
     pub target: Value,
     #[serde(default = "default_calls")]
@@ -74,7 +74,7 @@ pub struct GrantFixture {
     pub step_up: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct CaseFixture {
     pub name: String,
     pub args: Value,
@@ -95,13 +95,13 @@ pub struct CaseFixture {
     pub step_up: Option<bool>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct MockExchange {
     pub expect: MockExpect,
     pub respond: MockReply,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct MockExpect {
     pub method: String,
     pub path: String,
@@ -116,7 +116,7 @@ pub struct MockExpect {
     pub form_contains: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct MockReply {
     #[serde(default = "default_status")]
     pub status: u16,

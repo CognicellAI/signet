@@ -1,0 +1,181 @@
+{
+  "pack_id": "slack",
+  "operations": [
+    {
+      "manifest": "slack.chat.post.v1.json",
+      "account": {
+        "handle": "verify",
+        "credential": {
+          "type": "http_auth",
+          "provider": "slack",
+          "origin": "https://slack.com",
+          "auth": { "scheme": "bearer", "token": "xoxb-verify-token" }
+        }
+      },
+      "grant": {
+        "target": { "channel": "C-incident" },
+        "limit_calls": 5,
+        "budget_max": null
+      },
+      "cases": [
+        {
+          "name": "post to the pinned channel projects only ts and channel",
+          "args": { "channel": "C-incident", "text": "deploy finished" },
+          "requests": [
+            {
+              "expect": {
+                "method": "POST",
+                "path": "/api/chat.postMessage",
+                "headers": { "authorization": "Bearer xoxb-verify-token" },
+                "form_contains": { "channel": "C-incident", "text": "deploy finished" }
+              },
+              "respond": {
+                "status": 200,
+                "json": { "ok": true, "ts": "1700000000.000100", "channel": "C-incident", "message": { "user": "U123", "text": "deploy finished" } }
+              }
+            }
+          ],
+          "output": { "ts": "1700000000.000100", "channel": "C-incident" }
+        },
+        {
+          "name": "Slack ok:false fails closed on the missing projected field",
+          "args": { "channel": "C-incident", "text": "deploy finished" },
+          "requests": [
+            {
+              "expect": { "method": "POST", "path": "/api/chat.postMessage" },
+              "respond": { "status": 200, "json": { "ok": false, "error": "channel_not_found" } }
+            }
+          ],
+          "task_state": "TASK_STATE_FAILED"
+        },
+        {
+          "name": "post to another channel is rejected before dispatch",
+          "args": { "channel": "C-other", "text": "deploy finished" },
+          "task_state": "TASK_STATE_REJECTED"
+        },
+        {
+          "name": "standing grant with step_up pauses for owner approval",
+          "args": { "channel": "C-incident", "text": "deploy finished" },
+          "step_up": true,
+          "approval_required": true,
+          "requests": [
+            {
+              "expect": {
+                "method": "POST",
+                "path": "/api/chat.postMessage",
+                "form_contains": { "channel": "C-incident", "text": "deploy finished" }
+              },
+              "respond": {
+                "status": 200,
+                "json": { "ok": true, "ts": "1700000000.000200", "channel": "C-incident" }
+              }
+            }
+          ],
+          "output": { "ts": "1700000000.000200", "channel": "C-incident" }
+        }
+      ]
+    },
+    {
+      "manifest": "slack.chat.update.v1.json",
+      "account": {
+        "handle": "verify",
+        "credential": {
+          "type": "http_auth",
+          "provider": "slack",
+          "origin": "https://slack.com",
+          "auth": { "scheme": "bearer", "token": "xoxb-verify-token" }
+        }
+      },
+      "grant": {
+        "target": { "channel": "C-incident" },
+        "limit_calls": 5,
+        "budget_max": null
+      },
+      "cases": [
+        {
+          "name": "update edits the caller-chosen timestamp in the pinned channel",
+          "args": { "channel": "C-incident", "ts": "1700000000.000100", "text": "deploy finished (corrected)" },
+          "requests": [
+            {
+              "expect": {
+                "method": "POST",
+                "path": "/api/chat.update",
+                "headers": { "authorization": "Bearer xoxb-verify-token" },
+                "form_contains": { "channel": "C-incident", "ts": "1700000000.000100", "text": "deploy finished (corrected)" }
+              },
+              "respond": {
+                "status": 200,
+                "json": { "ok": true, "ts": "1700000000.000100", "channel": "C-incident", "message": { "text": "deploy finished (corrected)" } }
+              }
+            }
+          ],
+          "output": { "ts": "1700000000.000100", "channel": "C-incident" }
+        },
+        {
+          "name": "update in another channel is rejected before dispatch",
+          "args": { "channel": "C-other", "ts": "1700000000.000100", "text": "nope" },
+          "task_state": "TASK_STATE_REJECTED"
+        }
+      ]
+    },
+    {
+      "manifest": "slack.conversations.history.v1.json",
+      "account": {
+        "handle": "verify",
+        "credential": {
+          "type": "http_auth",
+          "provider": "slack",
+          "origin": "https://slack.com",
+          "auth": { "scheme": "bearer", "token": "xoxb-verify-token" }
+        }
+      },
+      "grant": {
+        "target": { "channel": "C-incident" },
+        "limit_calls": 5,
+        "budget_max": null
+      },
+      "cases": [
+        {
+          "name": "history projects the allowlisted fields per message",
+          "args": { "channel": "C-incident", "limit": 2 },
+          "requests": [
+            {
+              "expect": {
+                "method": "GET",
+                "path": "/api/conversations.history",
+                "headers": { "authorization": "Bearer xoxb-verify-token" }
+              },
+              "respond": {
+                "status": 200,
+                "json": { "ok": true, "messages": [
+                  { "ts": "1700000000.000001", "text": "first", "user": "U1", "reactions": [{ "name": "eyes", "count": 9 }] },
+                  { "ts": "1700000000.000002", "text": "second", "user": "U2", "edited": { "user": "U2" } }
+                ], "has_more": false, "channel": "C-incident" }
+              }
+            }
+          ],
+          "output": { "messages": [
+            { "ts": "1700000000.000001", "text": "first", "user": "U1" },
+            { "ts": "1700000000.000002", "text": "second", "user": "U2" }
+          ] }
+        },
+        {
+          "name": "history without the optional limit defaults cleanly",
+          "args": { "channel": "C-incident" },
+          "requests": [
+            {
+              "expect": { "method": "GET", "path": "/api/conversations.history" },
+              "respond": { "status": 200, "json": { "ok": true, "messages": [], "has_more": false } }
+            }
+          ],
+          "output": { "messages": [] }
+        },
+        {
+          "name": "history of another channel is rejected before dispatch",
+          "args": { "channel": "C-other" },
+          "task_state": "TASK_STATE_REJECTED"
+        }
+      ]
+    }
+  ]
+}

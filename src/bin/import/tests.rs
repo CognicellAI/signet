@@ -153,3 +153,51 @@ fn openapi_referenced_contracts_change_only_affected_reviews() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn pack_build_reproduces_the_catalog_index() -> Result<()> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/slack");
+    let before = std::fs::read(dir.join("pack.json"))?;
+    pack_tools::build(&pack_tools::BuildArgs {
+        dir: dir.clone(),
+        pack_id: "slack".to_owned(),
+        version: 1,
+    })?;
+    let after = std::fs::read(dir.join("pack.json"))?;
+    assert_eq!(
+        before, after,
+        "pack build must be deterministic for a curated pack"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn generated_fixture_skeletons_pass_their_own_conformance() -> Result<()> {
+    let packs: &[(&str, &str)] = &[
+        ("linear", "packs/linear"),
+        ("github", "tests/fixtures/packs/github"),
+        ("stripe", "tests/fixtures/packs/stripe"),
+        ("slack", "packs/slack"),
+    ];
+    for (pack_id, dir) in packs {
+        let pack_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
+        let out = std::env::temp_dir().join(format!(
+            "signet-generated-{}-{}.json",
+            pack_id,
+            signet_core::identity::nonce()
+        ));
+        pack_tools::fixtures(&pack_tools::FixturesArgs {
+            pack: pack_dir.clone(),
+            out: out.clone(),
+        })?;
+        let report = signet_core::verify::verify_pack(&pack_dir, &out).await?;
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(
+            report.status,
+            "pass",
+            "{pack_id} generated fixtures failed: {}",
+            serde_json::to_string_pretty(&report)?
+        );
+    }
+    Ok(())
+}

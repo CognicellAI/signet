@@ -24,12 +24,27 @@ See the [pack guide](../docs/operations/manifest-packs.md) to inventory a provid
 | Pack | Transport | Verification |
 |---|---|---|
 | [`linear`](linear/pack.json) | Remote MCP (OAuth 2.1, Streamable HTTP) | `live-verified` — recorded signed-agent run plus fixture conformance |
+| [`slack`](slack/pack.json) | HTTP REST (bearer, OpenAPI-imported) | `fixture-verified` — conformance green; live sandbox run pending |
 | Development-era GitHub and Stripe manifests | HTTP REST | Moved to `tests/fixtures/packs/` as conformance fixtures; superseded catalog slots pending reviewed packs |
 
 Every pack records its verification level per operation digest, never as a blanket pack badge:
 
 - **`live-verified`** — passes the mock conformance harness and has recorded end-to-end execution from a signed DID agent against a real provider sandbox.
 - **`fixture-verified`** — authored from an official OpenAPI/MCP contract and passes the full mock conformance harness, ready for live confirmation on first real deployment.
+
+## Author a pack
+
+```sh
+signet-import pack-scaffold --provider <name> --spec <openapi.json|https://…> \
+  --ops op_one,op_two --out packs/<name> [--server https://base.url] [--profile-file profile.json]
+# curate the TODOs: operation names, grant bounds, output projections
+signet-import pack-build --pack-id <name> --dir packs/<name>
+signet-import pack-fixtures --pack packs/<name> --out tests/fixtures/packs/<name>.json
+# edit the canned responses to match the real provider, then:
+signet-import verify-pack --pack packs/<name> --fixtures tests/fixtures/packs/<name>.json
+```
+
+`pack-scaffold` strips credential-shaped parameters, skips unsupported optional parameters with notes, and seeds descriptions from an optional provider-profile metadata file (fetched out-of-band; the tool never fetches). `pack-build` computes digests and `discovery_safe`; `pack-fixtures` synthesizes response skeletons by inverting the output projection and adds an out-of-bounds case automatically. Curation stays human: bounds, minimal outputs, and preflights are the decisions the digest pins.
 
 ## Verify a pack
 
@@ -64,6 +79,8 @@ Before a pack enters `packs/`, answer all three questions for every operation an
 2. **Delegation bounds** — `grant_target_schema` + `target_matchers` covering every boundable dimension; `budget_field` and `step_up_rules` for anything priced; a 1-hop read-only `preflight` wherever provider state must be verified first.
 3. **Output** — minimal `output_projection`; no credentials, PII, or unreviewed fields; `upstream_output_schema` pinned for MCP tools.
 4. **Evidence** — `verify-pack` pass on the pack directory, first-time live install on a stock running wallet (no native-operation ID collisions), and dated live sandbox evidence per operation that claims `live-verified`.
+
+Onboarding a new provider follows the [onboarding trial protocol](../docs/operations/onboarding-trial.md), which records measured stage timings and per-digest evidence.
 
 ## Remote MCP compatibility
 
