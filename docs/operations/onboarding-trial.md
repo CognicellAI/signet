@@ -2,6 +2,8 @@
 
 This protocol operationalizes the authoring-trial gates in the [provider catalog proposal](../proposals/provider-catalog-and-manifest-authoring.md). Its purpose is to measure — not assert — whether a builder who has never touched Signet can take a provider from spec to a governed invocation, and whether an owner can understand a permission from the digest-bound inspection card alone.
 
+**Prerequisites:** Rust + Cargo; Python 3.11+, `curl`, `jq`; the provider's published docs/spec; a test account or sandbox for the live stage. Spec sources publishing Swagger 2.0 or loose schema keywords: run `python3 scripts/sanitize-openapi.py <spec> <clean.json>` first (record that you did).
+
 ## What gets measured
 
 Each stage is a separate clock. No stage may borrow time from another.
@@ -15,6 +17,22 @@ Each stage is a separate clock. No stage may borrow time from another.
 | **Owner review** | Owner opens the inspection card | Owner states, unprompted: what the agent may choose, what is bounded, what fields return — then approves |
 
 Record wall-clock minutes per stage, the number of `verify-pack` iterations, and every place the author needed repository documentation.
+
+### Stage-timing template
+
+~~~markdown
+Provider: <name>        Author: <you>        Date: <date>
+
+Setup:            ___ min   (binaries, wallet init)
+Spec study:       ___ min   (docs/spec -> inventory written)
+Drafting/curation:___ min   (hardened drafts -> all TODOs resolved)
+Fixtures:         ___ min   (skeleton -> verify-pack first run)
+Verification:     ___ n iters (issues found, each fixed)
+Owner review:     ___ min   (three questions answered unprompted: Y/N)
+
+Asked for help at: <list every point>
+~~~
+
 
 ## The owner comprehension check (pass/fail, untimed)
 

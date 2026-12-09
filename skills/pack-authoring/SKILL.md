@@ -11,7 +11,14 @@ Turn one provider into a reviewed manifest pack. Every operation answers the thr
 
 scaffold → curate (the squeeze) → pack-build → pack-fixtures → verify-pack → live run
 
-Commands assume built binaries (`cargo build --locked --bin signet-core --features import --bin signet-import` adjusts to release as needed) and run from the repository root. Deep references — the [pack guide](../../packs/README.md) (conventions, MCP compatibility matrix), the [trial protocol](../../docs/operations/onboarding-trial.md) (known frictions, evidence rules) — are consulted on demand, not read start to finish.
+**Prerequisites:** Rust + Cargo; Python 3.11+, `curl`, `jq` (live stage); the binaries built from the repository root:
+
+~~~sh
+cargo build --locked --bin signet-core
+cargo build --locked --features import --bin signet-import
+~~~
+
+All commands run from the repository root. An initialized wallet (`signet-core --dir "$wallet" init --address https://your-wallet.example`) is needed only for the live stage. Deep references — the [pack guide](../../packs/README.md) (conventions, MCP compatibility matrix), the [trial protocol](../../docs/operations/onboarding-trial.md) (known frictions, evidence rules) — are consulted on demand, not read start to finish.
 
 ## 1. Scaffold
 
@@ -20,7 +27,7 @@ signet-import pack-scaffold --provider <name> --spec <openapi.json|https://…> 
   --ops op_id_one,op_id_two --out packs/<name> [--server https://base.url]
 ~~~
 
-The scaffold hardens drafts: credential-shaped parameters are stripped (the wallet injects them from sealed custody), unsupported optional parameters are skipped with notes instead of failing the operation. Read the printed notes — they are curation input. Known source frictions (Swagger 2.0 sources, `pattern`/`anyOf` keywords, `number`-typed timestamps) are recorded in the trial protocol; a sanitizer pass over the spec before scaffolding is the established fix.
+The scaffold hardens drafts: credential-shaped parameters are stripped (the wallet injects them from sealed custody), unsupported optional parameters are skipped with notes instead of failing the operation. Read the printed notes — they are curation input. Known source frictions (Swagger 2.0 sources, `pattern`/`anyOf`/`uniqueItems` keywords, `number`-typed timestamps, missing schema types) are recorded in the trial protocol. If the scaffold fails on schema keywords, run the in-repo sanitizer first and scaffold from the cleaned spec: `python3 scripts/sanitize-openapi.py <spec> <spec>.clean.json`.
 
 **Done when:** one hardened draft per requested operation exists in `packs/<name>/` and every compile note has been read.
 
@@ -72,6 +79,14 @@ Iterate until exit zero. Generated skeletons already pass unmodified — failure
 
 ## 5. Live evidence
 
-Commit the pack as `fixture-verified`. Claiming `live-verified` requires more, in this order: install on a stock **running** wallet through `POST /api/v1/packs` (first-install gate — no native-operation collisions), a signed agent invocation against the real provider (one allowed, one out-of-bounds), an independent provider-side confirmation outside the wallet, and dated per-digest evidence recorded in [acceptance](../../docs/operations/acceptance.md). The owner — not you — performs the comprehension check on the `manifest inspect --plain` card. Separate from all of it: a `did:webvh` publisher-signing pass (sign → install with `--publisher` → tamper and impostor rejection).
+Commit the pack as `fixture-verified`. Claiming `live-verified` requires more, in this order:
+
+1. Initialize a wallet, connect the provider account (`account add` with your token), and start `serve` per the [wallet setup recipe](../../docs/manual/field-guides/expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history).
+2. Install on the stock **running** wallet through `POST /api/v1/packs` (first-install gate — no native-operation collisions); the inline-bundle recipe is in [pack-build guide](../../docs/operations/manifest-packs.md#install-on-a-running-wallet).
+3. Pair a caller per [pairing](../../docs/manual/field-guides/expose-wallet.md#3-pair-from-a-second-machine), list the operations for the paired agent, create the grant pinned to a real target.
+4. Signed invocations: one allowed, one out-of-bounds; plus an independent provider-side confirmation outside the wallet (raw API read).
+5. Record dated per-digest evidence in [acceptance](../../docs/operations/acceptance.md) — run date, task IDs, each operation's `manifest_sha256`.
+
+The owner — not you — performs the comprehension check on the `manifest inspect --plain` card. Separate from all of it: a `did:webvh` publisher-signing pass (sign → install with `--publisher` → tamper and impostor rejection).
 
 **Done when:** acceptance evidence names the run date, task IDs, and each operation's `manifest_sha256`.
