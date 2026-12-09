@@ -24,7 +24,7 @@ See the [pack guide](../docs/operations/manifest-packs.md) to inventory a provid
 | Pack | Transport | Verification |
 |---|---|---|
 | [`linear`](linear/pack.json) | Remote MCP (OAuth 2.1, Streamable HTTP) | `live-verified` — recorded signed-agent run plus fixture conformance |
-| [`slack`](slack/pack.json) | HTTP REST (bearer, OpenAPI-imported) | `fixture-verified` — conformance green; live sandbox run pending |
+| [`slack`](slack/pack.json) | HTTP REST (bearer, OpenAPI-imported) | [`live-verified`](../docs/operations/acceptance.md#slack-pack-live-verification--8-december-2026) — live signed-agent run plus fixture conformance |
 | Development-era GitHub and Stripe manifests | HTTP REST | Moved to `tests/fixtures/packs/` as conformance fixtures; superseded catalog slots pending reviewed packs |
 
 Every pack records its verification level per operation digest, never as a blanket pack badge:

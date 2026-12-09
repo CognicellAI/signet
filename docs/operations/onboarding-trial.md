@@ -42,7 +42,7 @@ Executed by the Signet maintainer as the reference implementation (not an indepe
 4. **Slack's always-200 envelope** (`{"ok":false,"error":…}`) cannot be expressed as a preflight assertion (assertions compare arg/target, not constants). Fail-closed still holds — required projected fields (`ts`) go missing and the task fails — but the failure reads as a validation error rather than "provider said not-ok". A literal-response assertion primitive would make the contract explicit.
 5. **Curation is the value-add**: the draft offered 16 inputs for `chat.postMessage`; the reviewed manifest keeps 2. Minimal-subset proposal is the highest-value drafting automation target.
 
-**Reference timings (maintainer, excludes branch/tooling detours):** spec study + inventory ≈ 5 min (plus ~10 min conversion debugging); drafting + curation of 3 manifests ≈ 20 min; fixture writing ≈ 15 min; verification to green ≈ 2 iterations. Owner review card rendered as designed; live confirmation pending.
+**Reference timings (maintainer, excludes branch/tooling detours):** spec study + inventory ≈ 5 min (plus ~10 min conversion debugging); drafting + curation of 3 manifests ≈ 20 min; fixture writing ≈ 15 min; verification to green ≈ 2 iterations. Owner review card rendered as designed. Live confirmation completed 8 December 2026 — recorded with task IDs and the independent provider check in [acceptance evidence](acceptance.md#slack-pack-live-verification--8-december-2026).
 
 **Automation pulled forward by these findings** (all in `signet-import`, behind `--features import`; the wallet binary stays lean):
 

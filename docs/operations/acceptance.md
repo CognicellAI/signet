@@ -1,5 +1,24 @@
 # Signet Acceptance Evidence
 
+## Slack pack live verification · 8 December 2026
+
+Executed on `feat/slack-pack` at commit `f260b2e` against the live `https://slack.com` API (workspace `CognicellAI`, channel `#general`, `C0BP9S7FAJ0`), using the bot token sealed into the wallet's custody. The wallet signed every transmission with its `did:webvh` identity; the agent paired through the browser-mediated Connect flow and invoked over the public A2A surface. Reproducible via the `#[ignore]`-gated [live test](../../tests/live_slack.rs).
+
+**Pack installation (running wallet, owner API).** `POST /api/v1/packs` accepted the three-operation Slack pack on a stock running wallet — no native-operation collisions. Receipt: `pack_id: slack`, `version: 1`, `pack_sha256: 2d0e3672041150d319d7e40be037352a92075eb40e5ca5ad33f77a8affa19295`.
+
+| Operation | Grant | Task | Result |
+| --- | --- | --- | --- |
+| `slack.chat.post.v1` | `grt_vvuhgEKioYo_kjLgl0VgnA` (channel-pinned, 3 calls) | `tsk_4HPhDPsodJs8m1lR0EAGEA` | `TASK_STATE_COMPLETED`; artifact `{channel, ts: 1796781120.972179}` |
+| Out-of-bounds post (different channel) | same grant | — (no task) | JSON-RPC rejection `target outside grant` before any Slack traffic; channel message count unchanged |
+| `slack.chat.update.v1` | `grt_3rFL83p6QOSJ7wBr42nvqg` | `tsk_RL3qajjT5WXt3iq8xYwiMA` | `TASK_STATE_COMPLETED`; posted message edited |
+| `slack.conversations.history.v1` | `grt_dTtLt0T8Lx8jNVedYLAjbg` | `tsk_pxF0vuVveuKimCp2sT7sSQ` | `TASK_STATE_COMPLETED`; 4 projected messages incl. the corrected one |
+
+**Independent provider check.** Outside the wallet, a raw `conversations.history` call confirmed the posted `ts` and exact text (`ts_matches: true`) and that the channel was unchanged during the out-of-bounds attempt. Output fields matched the manifest's projection: only `ts`/`channel` from the post, only per-message `ts`/`text`/`user` from the history read.
+
+**Publisher signing check (separate from the live run).** A disposable publisher wallet (`did:webvh:QmRbEAsDogZuNx5X4J41Lob2tTTQDRPK7KZbShYVAe1UeS:signet-publisher.example`) signed the same pack through `inventory` → `review` × 3 → `publish`. A fresh stopped wallet verified the signature against an offline DID-history mirror and installed with `--publisher`: receipt `pack_sha256: ed04be998a31a860f91f38501bf4cb74df6f7a73fd92571f271902b6b863fae0`. A tampered manifest (edited description) was rejected with `manifest mismatch`; the identical pack under an impostor publisher DID was rejected with `publisher mismatch`.
+
+**Status:** `packs/slack` is `live-verified`.
+
 ## Manifest packs · 6 December 2026
 
 The local CLI run imported the GitHub OpenAPI fixture, reviewed the issue-read manifest, compared a second inventory, and signed the pack with a disposable publisher wallet. A second wallet verified the publisher against a local DID history mirror. Installing the same pack twice returned the same receipt. The checked-in unsigned Linear pack installed through explicit local acceptance. [Reproducible CLI commands](manifest-packs.md)
