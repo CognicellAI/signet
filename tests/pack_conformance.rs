@@ -12,7 +12,7 @@ use signet_core::{
 use std::path::Path;
 use tempfile::tempdir;
 
-const CATALOG_PACKS: &[(&str, &str)] = &[("linear", "packs/linear")];
+const CATALOG_PACKS: &[(&str, &str)] = &[("linear", "packs/linear"), ("slack", "packs/slack")];
 const FIXTURE_PACKS: &[(&str, &str)] = &[
     ("github", "tests/fixtures/packs/github"),
     ("stripe", "tests/fixtures/packs/stripe"),

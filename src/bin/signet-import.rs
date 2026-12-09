@@ -1,6 +1,8 @@
 //! Inventory, review, and package declarative provider contracts.
 #[path = "import/inventory.rs"]
 mod inventory;
+#[path = "import/pack_tools.rs"]
+mod pack_tools;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use serde_json::{Map, Value, json};
@@ -51,10 +53,14 @@ enum Command {
         passphrase_file: Option<PathBuf>,
     },
 
+    /// Draft one operation from an OpenAPI 3.x spec (local file or HTTPS URL).
     Openapi {
-        spec: PathBuf,
+        spec: String,
         #[arg(long)]
         op_id: String,
+        /// Explicit server base URL for specs without a servers block.
+        #[arg(long)]
+        server: Option<String>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -73,6 +79,16 @@ enum Command {
         #[arg(long)]
         fixtures: PathBuf,
     },
+    /// Write or refresh pack.json (canonical digests + discovery_safe) for a
+    /// directory of manifests.
+    PackBuild(pack_tools::BuildArgs),
+    /// Generate a skeleton fixture document from a pack's own manifests.
+    PackFixtures(pack_tools::FixturesArgs),
+    /// Scaffold a new pack from an OpenAPI spec: hardened drafts, computed
+    /// pack.json, and a skeleton fixture document.
+    PackScaffold(pack_tools::ScaffoldArgs),
+    /// Print the digest-bound inspection card for every manifest in a pack.
+    PackInspect(pack_tools::InspectAllArgs),
 }
 fn resolve<'a>(doc: &'a Value, mut v: &'a Value) -> Result<&'a Value> {
     let mut refs = BTreeSet::new();
@@ -225,7 +241,30 @@ fn schema(doc: &Value, v: &Value, depth: usize, budget: &mut usize) -> Result<Va
 fn draft() -> Value {
     json!({"version":1,"operation":"TODO","provider":"TODO","transport":"http","auth_scheme":"TODO","redirects":false,"supports_idempotency_key":false,"idempotency_header":null,"param_bindings":{},"input_schema":closed(),"grant_target_schema":"TODO","target_matchers":"TODO","budget_field":"TODO","step_up_rules":"TODO","target_ref_template":"TODO","output_schema":"TODO","output_projection":"TODO"})
 }
-fn compile(doc: &Value, id: &str) -> Result<Value> {
+/// Parameters the wallet injects from sealed custody; never caller inputs.
+fn credential_parameter(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "token"
+            | "access_token"
+            | "api_key"
+            | "apikey"
+            | "api_token"
+            | "authorization"
+            | "auth"
+            | "password"
+            | "secret"
+            | "client_secret"
+            | "private_key"
+            | "refresh_token"
+            | "id_token"
+            | "session"
+    ) || lower.ends_with("_token")
+        || lower.ends_with("-token")
+}
+
+fn compile(doc: &Value, id: &str, server: Option<&str>) -> Result<Value> {
     let ver = doc["openapi"].as_str().context("OpenAPI version missing")?;
     ensure!(
         ["3.0.", "3.1.", "3.2."].iter().any(|s| ver.starts_with(s)),
@@ -245,7 +284,7 @@ fn compile(doc: &Value, id: &str) -> Result<Value> {
         }
     }
     let (path, item, method, op) = matched.context("operationId not found")?;
-    compile_operation(doc, path, item, method, op)
+    compile_operation(doc, path, item, method, op, server)
 }
 fn compile_operation(
     doc: &Value,
@@ -253,36 +292,46 @@ fn compile_operation(
     item: &Value,
     method: &str,
     op: &Value,
+    server: Option<&str>,
 ) -> Result<Value> {
-    let servers = op
-        .get("servers")
-        .or_else(|| item.get("servers"))
-        .unwrap_or(&doc["servers"])
-        .as_array()
-        .context("explicit HTTPS server required")?;
-    ensure!(servers.len() == 1, "select one server before importing");
-    let server = &servers[0];
-    let mut base = server["url"]
-        .as_str()
-        .context("missing server URL")?
-        .to_owned();
-    for (k, s) in server
-        .get("variables")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-    {
-        ensure!(
-            s["enum"]
+    let base = match server {
+        Some(url) => url.to_owned(),
+        None => {
+            let servers = op
+                .get("servers")
+                .or_else(|| item.get("servers"))
+                .unwrap_or(&doc["servers"])
                 .as_array()
-                .is_some_and(|values| values.contains(&s["default"])),
-            "unconstrained server variable"
-        );
-        base = base.replace(
-            &format!("{{{k}}}"),
-            s["default"].as_str().context("invalid server default")?,
-        );
-    }
+                .context("explicit HTTPS server required (pass --server)")?;
+            ensure!(
+                servers.len() == 1,
+                "select one server before importing (--server)"
+            );
+            let server = &servers[0];
+            let mut base = server["url"]
+                .as_str()
+                .context("missing server URL")?
+                .to_owned();
+            for (k, s) in server
+                .get("variables")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                ensure!(
+                    s["enum"]
+                        .as_array()
+                        .is_some_and(|values| values.contains(&s["default"])),
+                    "unconstrained server variable"
+                );
+                base = base.replace(
+                    &format!("{{{k}}}"),
+                    s["default"].as_str().context("invalid server default")?,
+                );
+            }
+            base
+        }
+    };
     ensure!(!base.contains(['{', '}']), "unresolved server variable");
     let base = https_url(&base)?;
     ensure!(base.query().is_none(), "invalid server URL");
@@ -312,17 +361,46 @@ fn compile_operation(
         }
     }
     for (k, p) in params {
-        ensure!(
-            p.get("style").is_none()
-                && p.get("explode").is_none()
-                && p.get("allowReserved").is_none_or(|x| x == false),
-            "unsupported serialization"
-        );
-        let s = schema(doc, &p["schema"], 0, &mut budget)?;
-        ensure!(
-            matches!(s["type"].as_str(), Some("integer" | "string" | "boolean")),
-            "only scalar parameters supported"
-        );
+        // Path parameters cannot be skipped: the path template needs them.
+        let in_path = p["in"] == "path";
+        if credential_parameter(&k) {
+            ensure!(!in_path, "credential parameter {k} is part of the path");
+            eprintln!(
+                "note: removed credential parameter \"{k}\" (the wallet injects it from sealed custody)"
+            );
+            continue;
+        }
+        let unsupported = |reason: String| {
+            if in_path {
+                bail!("path parameter {k} {reason}");
+            }
+            eprintln!("note: skipped parameter \"{k}\" ({reason})");
+            Ok(())
+        };
+        if p.get("style").is_some()
+            || p.get("explode").is_some()
+            || p.get("allowReserved").is_some_and(|x| x != false)
+        {
+            unsupported("uses unsupported serialization".to_owned())?;
+            continue;
+        }
+        if let Some(raw) = p["schema"]["type"].as_str()
+            && !matches!(raw, "integer" | "string" | "boolean")
+        {
+            unsupported(format!("has unsupported type {raw}"))?;
+            continue;
+        }
+        let s = match schema(doc, &p["schema"], 0, &mut budget) {
+            Ok(s) => s,
+            Err(e) => {
+                unsupported(format!("schema unsupported: {e:#}"))?;
+                continue;
+            }
+        };
+        if !matches!(s["type"].as_str(), Some("integer" | "string" | "boolean")) {
+            unsupported(format!("has unsupported type {}", s["type"]))?;
+            continue;
+        }
         m["input_schema"]["properties"][&k] = s;
         m["param_bindings"][&k] = json!({"in":p["in"]});
         if p["required"] == true || p["in"] == "path" {
@@ -346,6 +424,23 @@ fn compile_operation(
             .as_object()
             .context("body must be an object")?
         {
+            if credential_parameter(k) {
+                eprintln!(
+                    "note: removed credential parameter \"{k}\" (the wallet injects it from sealed custody)"
+                );
+                continue;
+            }
+            let supported = matches!(
+                v["type"].as_str(),
+                Some("integer" | "string" | "boolean" | "array" | "object")
+            );
+            if !supported {
+                eprintln!(
+                    "note: skipped body property \"{k}\" (unsupported type {})",
+                    v["type"]
+                );
+                continue;
+            }
             ensure!(
                 m["param_bindings"].get(k).is_none(),
                 "ambiguous body property"
@@ -361,6 +456,23 @@ fn compile_operation(
             .as_array_mut()
             .unwrap()
             .extend(s["required"].as_array().unwrap().clone());
+    }
+    // Required entries may reference properties removed during hardening.
+    let names: Vec<String> = m["input_schema"]["properties"]
+        .as_object()
+        .map(|properties| properties.keys().cloned().collect())
+        .unwrap_or_default();
+    if let Some(required) = m["input_schema"]["required"].as_array_mut() {
+        let retained: Vec<String> = required
+            .iter()
+            .filter_map(|name| name.as_str())
+            .filter(|name| names.contains(&name.to_string()))
+            .map(str::to_owned)
+            .collect();
+        *required = retained
+            .into_iter()
+            .map(serde_json::Value::String)
+            .collect();
     }
     Ok(m)
 }
@@ -417,6 +529,10 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             return signet_core::verify::bail_if_failed(&report);
         }
+        Command::PackBuild(args) => return pack_tools::build(&args),
+        Command::PackFixtures(args) => return pack_tools::fixtures(&args),
+        Command::PackScaffold(args) => return pack_tools::scaffold(&args).await,
+        Command::PackInspect(args) => return pack_tools::inspect_all(&args),
         Command::Diff {
             previous,
             current,
@@ -449,18 +565,40 @@ async fn main() -> Result<()> {
             )
             .await;
         }
-        Command::Openapi { spec, op_id, out } => {
-            ensure!(
-                fs::metadata(&spec)?.len() <= 64 * 1024 * 1024,
-                "spec too large"
-            );
-            let bytes = fs::read(&spec)?;
-            let doc = if spec.extension().is_some_and(|s| s == "json") {
+        Command::Openapi {
+            spec,
+            op_id,
+            server,
+            out,
+        } => {
+            let bytes = if spec.starts_with("https://") {
+                let e = EgressClient::hardened()?;
+                let mut response = e
+                    .send(e.client().get(https_url(&spec)?.clone()).build()?)
+                    .await?
+                    .error_for_status()?;
+                let mut bytes = Vec::new();
+                while let Some(chunk) = response.chunk().await? {
+                    ensure!(
+                        bytes.len() + chunk.len() <= 64 * 1024 * 1024,
+                        "spec too large"
+                    );
+                    bytes.extend_from_slice(&chunk);
+                }
+                bytes
+            } else {
+                ensure!(
+                    fs::metadata(&spec)?.len() <= 64 * 1024 * 1024,
+                    "spec too large"
+                );
+                fs::read(&spec)?
+            };
+            let doc: Value = if serde_json::from_slice::<Value>(&bytes).is_ok() {
                 serde_json::from_slice(&bytes)?
             } else {
                 serde_yaml_ng::from_slice(&bytes)?
             };
-            (compile(&doc, &op_id)?, out)
+            (compile(&doc, &op_id, server.as_deref())?, out)
         }
         Command::Mcp { url, tool, out } => {
             let url = https_url(&url)?;
@@ -506,7 +644,7 @@ mod tests {
         for version in ["3.0.3", "3.1.1", "3.2.0"] {
             let mut doc = doc.clone();
             doc["openapi"] = json!(version);
-            let mut m = compile(&doc, "issues/get")?;
+            let mut m = compile(&doc, "issues/get", None)?;
             assert!(!m.to_string().contains("repository without"));
             assert!(DeclarativeAdapter::parse(&serde_json::to_vec(&m)?).is_err());
             let overlay: Value = serde_json::from_str(include_str!(
@@ -545,7 +683,7 @@ mod tests {
             json!({"in":"path","name":"owner","schema":{"oneOf":[]}}),
         ] {
             *doc.pointer_mut(node).unwrap() = bad;
-            assert!(compile(&doc, "issues/get").is_err())
+            assert!(compile(&doc, "issues/get", None).is_err())
         }
         let value = json!({"allOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},{"type":"object","properties":{"b":{"type":"integer"}}}]});
         assert_eq!(

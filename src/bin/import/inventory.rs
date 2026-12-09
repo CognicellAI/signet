@@ -275,7 +275,7 @@ fn openapi(inv: &mut Inventory, doc: &Value) -> Result<()> {
                     matches!(method, "get" | "post" | "put" | "patch" | "delete"),
                     "unsupported HTTP method"
                 );
-                let mut draft = compile_operation(doc, path, item, method, op)?;
+                let mut draft = compile_operation(doc, path, item, method, op, None)?;
                 signet_core::providers::declarative::source_path_shape(
                     draft["path_template"]
                         .as_str()

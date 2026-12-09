@@ -1,6 +1,6 @@
 # Proposal: Provider Catalog, Conformance Harness, and Self-Service Manifest Authoring
 
-> **Status:** Proposed · 8 December 2026
+> **Status:** Accepted · Milestone 1 implemented; Milestone 2 trial in progress ([trial protocol & findings](../operations/onboarding-trial.md)) · 8 December 2026
 > **Related:** [Manifest & pack guide](../../packs/README.md) · [Manifest packs operations guide](../operations/manifest-packs.md) · [Scalable manifest packs](scalable-manifest-packs.md) · [Policy starter kit](policy-starter-kit.md) · [Owner companion](owner-companion.md) · [Use cases](../use-cases.md) · [`ADR-0009 (Accepted)`](../decisions/0009-declarative-capability-manifests.md) · [`ADR-0010 (Accepted)`](../decisions/0010-pluggable-pep-pdp-boundary.md) · [`ADR-0014 (Accepted)`](../decisions/0014-manifest-pack-installation.md)
 
 ---

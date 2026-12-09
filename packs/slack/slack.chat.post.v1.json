@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "operation": "slack.chat.post.v1",
+  "description": "Post one message to a Slack channel the owner pinned in the grant. The agent chooses the message text.",
+  "provider": "slack",
+  "transport": "http",
+  "auth_scheme": "bearer",
+  "origin": "https://slack.com",
+  "method": "POST",
+  "path_template": "/api/chat.postMessage",
+  "redirects": false,
+  "supports_idempotency_key": false,
+  "idempotency_header": null,
+  "budget_field": null,
+  "param_bindings": {
+    "channel": { "in": "form" },
+    "text": { "in": "form" }
+  },
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["channel", "text"],
+    "properties": {
+      "channel": { "type": "string", "minLength": 1, "maxLength": 80, "asciiClass": "slug" },
+      "text": { "type": "string", "minLength": 1, "maxLength": 3000 }
+    }
+  },
+  "grant_target_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["channel"],
+    "properties": {
+      "channel": { "type": "string", "minLength": 1, "maxLength": 80 }
+    }
+  },
+  "target_matchers": [
+    { "arg": "channel", "target": "channel", "op": "exact" }
+  ],
+  "step_up_rules": [],
+  "target_ref_template": "slack:channel:{channel}",
+  "output_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["ts", "channel"],
+    "properties": {
+      "ts": { "type": "string", "minLength": 1, "maxLength": 64 },
+      "channel": { "type": "string", "minLength": 1, "maxLength": 80 }
+    }
+  },
+  "output_projection": {
+    "ts": "/ts",
+    "channel": "/channel"
+  },
+  "success_status": 200
+}

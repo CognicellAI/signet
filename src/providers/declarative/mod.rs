@@ -181,6 +181,7 @@ pub struct Inspection {
     pub upstream: InspectUpstream,
     pub grant_bounds: InspectBounds,
     pub caller_chosen_inputs: Vec<InspectInput>,
+    pub bound_inputs: Vec<InspectInput>,
     pub disclosed_outputs: Vec<InspectOutput>,
 }
 
@@ -201,6 +202,8 @@ pub struct InspectUpstream {
     pub initialize_session: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotency_header: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub success_status: Option<u16>,
 }
 
 #[derive(Serialize)]
@@ -622,38 +625,46 @@ impl DeclarativeAdapter {
         if let Some(f) = &self.m.budget_field {
             bounded.insert(f.as_str());
         }
+        let input_view = |name: &str, s: &Schema| InspectInput {
+            name: name.to_owned(),
+            kind: s.kind.clone(),
+            required: self.input.required.iter().any(|r| r == name),
+            destination: if self.m.transport == "mcp_http" {
+                "mcp tool argument".to_owned()
+            } else {
+                match self.m.param_bindings.get(name) {
+                    Some(b) => match b.location.as_str() {
+                        "query" => format!("query:{}", b.name.as_deref().unwrap_or(name)),
+                        "header" => format!("header:{}", b.name.as_deref().unwrap_or(name)),
+                        "form" => format!("form:{}", b.name.as_deref().unwrap_or(name)),
+                        "json_body" => {
+                            format!("json_body:{}", b.pointer.as_deref().unwrap_or(""))
+                        }
+                        "preflight" => "preflight check (validated, not sent)".to_owned(),
+                        other => other.to_owned(),
+                    },
+                    None => "unused".to_owned(),
+                }
+            },
+            min_length: s.min_length,
+            max_length: s.max_length,
+            minimum: s.minimum,
+            maximum: s.maximum,
+            choices: s.choices.clone().unwrap_or_default(),
+        };
         let caller_chosen_inputs = self
             .input
             .properties
             .iter()
             .filter(|(k, _)| !bounded.contains(k.as_str()))
-            .map(|(k, s)| InspectInput {
-                name: k.clone(),
-                kind: s.kind.clone(),
-                required: self.input.required.contains(k),
-                destination: if self.m.transport == "mcp_http" {
-                    "mcp tool argument".to_owned()
-                } else {
-                    match self.m.param_bindings.get(k.as_str()) {
-                        Some(b) => match b.location.as_str() {
-                            "query" => format!("query:{}", b.name.as_deref().unwrap_or(k)),
-                            "header" => format!("header:{}", b.name.as_deref().unwrap_or(k)),
-                            "form" => format!("form:{}", b.name.as_deref().unwrap_or(k)),
-                            "json_body" => {
-                                format!("json_body:{}", b.pointer.as_deref().unwrap_or(""))
-                            }
-                            "preflight" => "preflight check (validated, not sent)".to_owned(),
-                            other => other.to_owned(),
-                        },
-                        None => "unused".to_owned(),
-                    }
-                },
-                min_length: s.min_length,
-                max_length: s.max_length,
-                minimum: s.minimum,
-                maximum: s.maximum,
-                choices: s.choices.clone().unwrap_or_default(),
-            })
+            .map(|(k, s)| input_view(k, s))
+            .collect();
+        let bound_inputs = self
+            .input
+            .properties
+            .iter()
+            .filter(|(k, _)| bounded.contains(k.as_str()))
+            .map(|(k, s)| input_view(k, s))
             .collect();
         let upstream = InspectUpstream {
             transport: self.m.transport.clone(),
@@ -668,6 +679,7 @@ impl DeclarativeAdapter {
                 .initialize_session
                 .then_some(self.m.initialize_session),
             idempotency_header: self.m.idempotency_header.clone(),
+            success_status: self.m.success_status,
         };
         let preflight = self.m.preflight.as_ref().map(|p| InspectPreflight {
             method: p.method.clone(),
@@ -736,6 +748,7 @@ impl DeclarativeAdapter {
                 preflight,
             },
             caller_chosen_inputs,
+            bound_inputs,
             disclosed_outputs,
         }
     }
