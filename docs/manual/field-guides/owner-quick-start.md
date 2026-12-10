@@ -141,11 +141,19 @@ Re-running the exact same `invoke` command with `--request-id quickstart-step-1`
 
 ## 8. Revoke — the kill switch
 
+Revoke the step-up grant, then try one more post — with a **new request ID** so it's a fresh call, not a retry recovery:
+
 ~~~sh
-signet --dir ./wallet owner grants revoke "$grant_id"
+signet --dir ./wallet owner grants revoke "$step_grant_id"
+
+signet --dir ./wallet owner invoke \
+  --wallet-did "$wallet_did" --agent-dir ./agent \
+  --grant-id "$step_grant_id" --op slack.chat.post.v1 \
+  --args "{\"channel\":\"$channel\",\"text\":\"After revoke\"}" \
+  --request-id quickstart-revoked-1
 ~~~
 
-Any further invocation on `$grant_id` fails immediately while your Slack token stays sealed in the wallet.
+Expect rejection before Slack is contacted (the exact message varies: `no matching active grant` or `target outside grant`), while the token stays sealed. Note the deliberate semantics: a **retry** with the same request ID still recovers the earlier completed result — idempotency blocks *new* calls, not retries of completed ones.
 
 ### Clean up
 
