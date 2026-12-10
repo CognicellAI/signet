@@ -165,6 +165,6 @@ rm -rf ./wallet ./agent ./mirror ./connect.json
 
 ## Next steps
 
-- **Contextual policies** — add office-hours step-up, weekend freezes, or kill switches from the [starter policy library](../../../policies/library/).
-- **Signed packs** — publish under a `did:webvh` publisher identity and install with `--expected-publisher` ([pack operations guide](../../operations/manifest-packs.md)).
-- **Backup & transfer** — export and restore your wallet, packs, grants, and sealed accounts ([ADR-0004](../../../docs/decisions/0004-offline-wallet-transfer.md)).
+- **Contextual policies** — add office-hours step-up, weekend freezes, or kill switches from the [starter policy library](../wallet-owners/policies.md) and the [policy reference](../reference/cli.md).
+- **Signed packs** — publish under a `did:webvh` publisher identity and install with `--expected-publisher`; see `signet-owner packs add --help` and the pack maintainer reference ([manifest & pack](../reference/manifest-and-pack.md)).
+- **Backup & transfer** — export and restore your wallet, packs, grants, and sealed accounts (ADR-0004, [CLI reference](../reference/cli.md)).
