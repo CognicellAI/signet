@@ -1,0 +1,84 @@
+{
+  "auth_scheme": "bearer",
+  "budget_field": null,
+  "grant_target_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "customer": {
+        "maxLength": 128,
+        "type": "string",
+        "minLength": 1,
+        "asciiClass": "slug"
+      }
+    },
+    "required": [
+      "customer"
+    ],
+    "type": "object"
+  },
+  "idempotency_header": null,
+  "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "customer": {
+        "maxLength": 128,
+        "type": "string",
+        "minLength": 1,
+        "asciiClass": "slug"
+      }
+    },
+    "required": [
+      "customer"
+    ],
+    "type": "object"
+  },
+  "method": "GET",
+  "operation": "stripe.customer.read.v1",
+  "origin": "https://api.stripe.com",
+  "output_projection": {
+    "id": "/id",
+    "object": "/object"
+  },
+  "output_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "object"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "object": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 32
+      }
+    }
+  },
+  "param_bindings": {
+    "customer": {
+      "in": "path"
+    }
+  },
+  "path_template": "/v1/customers/{customer}",
+  "provider": "stripe",
+  "redirects": false,
+  "step_up_rules": [],
+  "supports_idempotency_key": false,
+  "target_matchers": [
+    {
+      "arg": "customer",
+      "target": "customer",
+      "op": "exact"
+    }
+  ],
+  "target_ref_template": "stripe:customer:{customer}",
+  "transport": "http",
+  "version": 1,
+  "description": "Check one owner-pinned Stripe customer. Return only its identifier and object type.",
+  "success_status": 200
+}
