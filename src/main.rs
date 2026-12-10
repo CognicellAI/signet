@@ -513,6 +513,16 @@ async fn main() -> Result<()> {
                 otel: Some(otel),
                 ..RuntimeConfig::default()
             };
+            // Bind both listeners before touching wallet state: a failed bind
+            // (port already in use by a running instance) must exit without
+            // invalidating owner.token for the healthy wallet still serving.
+            let owner_listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("binding owner interface {addr} (already in use?)"))?;
+            let bound_owner = owner_listener.local_addr()?;
+            let public_listener = tokio::net::TcpListener::bind(listen)
+                .await
+                .with_context(|| format!("binding public interface {listen} (already in use?)"))?;
             let w = runtime::open_with_config(&dir, pass, cfg).await?;
             private_write(&dir.join("owner.token"), w.owner_token.as_bytes(), true)?;
             let wallet_did = w.store.wallet_did();
@@ -533,9 +543,6 @@ async fn main() -> Result<()> {
                     }),
                 );
             }
-            let owner_listener = tokio::net::TcpListener::bind(addr).await?;
-            let bound_owner = owner_listener.local_addr()?;
-            let public_listener = tokio::net::TcpListener::bind(listen).await?;
             eprintln!(
                 "Owner Control API at http://{bound_owner}/api/v1 · Bearer token in owner.token · A2A 1.0 Wallet Agent at {listen}"
             );
