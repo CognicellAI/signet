@@ -17,7 +17,7 @@ export PATH="$PWD/target/debug:$PATH"
 channel=C0123ABCDEF        # your test channel ID from Slack
 ~~~
 
-Everything else below flows from these commands — paste each block in order.
+Everything else below flows from these commands — paste each block in order. If `serve` later fails with `Address already in use`, a previous `serve` is still running: `pkill -f "signet.*serve"` and start again.
 
 ## 1. Initialize and start your wallet
 
