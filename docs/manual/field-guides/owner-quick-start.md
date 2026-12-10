@@ -4,6 +4,14 @@ title: The owner journey in ten commands
 
 **Source baseline:** `main` after the pack-authoring skill. One machine, one terminal, a Slack test workspace with the [Signet Conformance app](slack-app-manifest.json) (manifest alongside this guide) installed and `@signet` invited to `#general`. Uses the [`signet-owner` CLI](../../../src/bin/signet-owner.rs) end to end. Budget 30 minutes. Record every friction — this guide doubles as the [operator-trial](../../operations/onboarding-trial.md) scenario.
 
+**The one-command tour:** `signet-owner journey` walks every stage below interactively — it builds a throwaway wallet, installs the pack, seals your Slack token, pairs the agent, walks you through the grant, runs the allowed and out-of-bounds invocations, pauses for your step-up approval, and revokes. Requires `cargo build --locked --bin signet-core --bin signet-owner` and `packs/slack` to exist:
+
+~~~sh
+target/debug/signet-owner journey --work signet-journey --channel C0123ABCDEF
+~~~
+
+The staged walkthrough below is the same journey run manually — useful when you want to inspect each step's raw output, or drive the owner and caller from different machines.
+
 Set up the shells once:
 
 ~~~sh

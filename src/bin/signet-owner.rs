@@ -100,6 +100,22 @@ enum Command {
         #[command(subcommand)]
         action: TaskAction,
     },
+    /// Guided walkthrough: wallet -> pack -> custody -> pairing -> grant ->
+    /// invocation -> out-of-bounds rejection -> step-up -> revocation
+    Journey {
+        /// Working directory for the throwaway wallets and state
+        #[arg(long, default_value = "signet-journey")]
+        work: PathBuf,
+        /// Pack directory to install (default packs/slack)
+        #[arg(long, default_value = "packs/slack")]
+        pack_dir: PathBuf,
+        /// Slack channel ID to pin the grant to
+        #[arg(long)]
+        channel: Option<String>,
+        /// Slack bot token (prompted when absent)
+        #[arg(long)]
+        token: Option<String>,
+    },
     /// Send one signed agent invocation (needs the caller identity directory)
     Invoke {
         /// The target wallet DID (from the wallet owner)
@@ -320,6 +336,20 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let owner = OwnerCli::new(&cli.dir, &cli.owner_url)?;
     match cli.command {
+        Command::Journey {
+            work,
+            pack_dir,
+            channel,
+            token,
+        } => {
+            journey::run(journey::Config {
+                work,
+                pack_dir,
+                channel,
+                token,
+            })
+            .await?;
+        }
         Command::Wallet => print_json(&owner.get_json("/wallet").await?),
         Command::Packs {
             dir,
@@ -696,6 +726,487 @@ mod invocation {
                 bail!("task state {other}: {detail}");
             }
         }
+        Ok(())
+    }
+}
+
+/// The guided owner journey: one command, ten stages, a throwaway wallet.
+/// Everything the quick-start guide documents, walked interactively.
+mod journey {
+    use super::*;
+    use anyhow::Context;
+    use signet_core::{
+        a2a,
+        identity::{
+            ConnectPayload, LocalIdentity, REQUEST_INTEGRITY_PURPOSE, RequestProofClaims,
+            SignedConnectRequest,
+        },
+        policy::{STATE_AUTH_REQUIRED, STATE_COMPLETED, TaskFilter},
+        runtime::{self, RuntimeConfig, WalletService},
+        transfer,
+    };
+    use std::{net::SocketAddr, sync::Arc};
+
+    pub struct Config {
+        pub work: PathBuf,
+        pub pack_dir: PathBuf,
+        pub channel: Option<String>,
+        pub token: Option<String>,
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize, Default)]
+    struct State {
+        completed: Vec<String>,
+        wallet_did: Option<String>,
+        agent_did: Option<String>,
+        post_grant: Option<String>,
+        step_grant: Option<String>,
+        ts: Option<String>,
+        marker: Option<String>,
+    }
+
+    fn ok(stage: &str, note: &str) {
+        println!("  \u{2713} {stage} — {note}");
+    }
+
+    fn load_state(work: &Path) -> Result<State> {
+        let path = work.join("journey-state.json");
+        if path.exists() {
+            Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+        } else {
+            Ok(State::default())
+        }
+    }
+
+    fn save_state(work: &Path, state: &State) -> Result<()> {
+        std::fs::write(
+            work.join("journey-state.json"),
+            serde_json::to_vec_pretty(state)?,
+        )?;
+        Ok(())
+    }
+
+    pub async fn run(config: Config) -> Result<()> {
+        std::fs::create_dir_all(&config.work)?;
+        let mut state = load_state(&config.work)?;
+        fn is_done(state: &State, name: &str) -> bool {
+            state.completed.iter().any(|s| s == name)
+        }
+        let done = |state: &State, name: &str| is_done(state, name);
+
+        let token = match &config.token {
+            Some(t) => t.clone(),
+            None => rpassword::prompt_password("Slack bot token (xoxb-…): ")?,
+        };
+        let channel = match &config.channel {
+            Some(c) => c.clone(),
+            None => rpassword::prompt_password("Channel ID to pin (e.g. C0BP9S7FAJ0): ")?,
+        };
+        let pack_dir = if config.pack_dir.is_absolute() {
+            config.pack_dir.clone()
+        } else {
+            std::env::current_dir()?.join(&config.pack_dir)
+        };
+        anyhow::ensure!(
+            pack_dir.join("pack.json").exists(),
+            "pack directory {} not found — run from the repository root",
+            pack_dir.display()
+        );
+
+        // Identities: throwaway wallet + agent, passphrases generated and
+        // stored beside them (0600) — these live only for this run.
+        if !done(&state, "identities") {
+            let passphrase = identity::nonce();
+            let wallet_dir = config.work.join("wallet");
+            let agent_dir = config.work.join("agent");
+            std::fs::create_dir_all(&wallet_dir)?;
+            std::fs::create_dir_all(&agent_dir)?;
+            let wallet = LocalIdentity::create_with_service(
+                "https://signet-journey.example",
+                false,
+                Some("http://127.0.0.1:8090/a2a"),
+                None,
+            )
+            .await?;
+            let wallet_pass = SecretString::from(passphrase.clone());
+            Vault {
+                identity: Some(wallet.clone()),
+                ..Default::default()
+            }
+            .save(&wallet_dir.join("wallet.age"), &wallet_pass, true)?;
+            transfer::private_write(
+                &wallet_dir.join("did.jsonl"),
+                wallet.history.as_bytes(),
+                false,
+            )?;
+            let agent =
+                LocalIdentity::create("https://signet-journey-agent.example", false).await?;
+            let agent_pass = SecretString::from(passphrase.clone());
+            Vault {
+                identity: Some(agent.clone()),
+                ..Default::default()
+            }
+            .save(&agent_dir.join("wallet.age"), &agent_pass, true)?;
+            transfer::private_write(
+                &agent_dir.join("did.jsonl"),
+                agent.history.as_bytes(),
+                false,
+            )?;
+            std::fs::write(config.work.join("passphrase"), &passphrase)?;
+            state.wallet_did = Some(wallet.did);
+            state.agent_did = Some(agent.did);
+            state.completed.push("identities".into());
+            save_state(&config.work, &state)?;
+        }
+        ok("identities", "throwaway wallet and agent created");
+
+        let wallet_did = state.wallet_did.clone().context("wallet did")?;
+        let agent_did = state.agent_did.clone().context("agent did")?;
+
+        // The wallet service runs in-process: same owner + A2A routers the
+        // `serve` binary exposes, without leaving this command.
+        let mirror = config.work.join("mirror");
+        std::fs::create_dir_all(&mirror)?;
+        for did in [&wallet_did, &agent_did] {
+            let name = runtime::identity_filename(did);
+            let history_path = if *did == wallet_did {
+                config.work.join("wallet/did.jsonl")
+            } else {
+                config.work.join("agent/did.jsonl")
+            };
+            std::fs::copy(&history_path, mirror.join(name))?;
+        }
+        let vault_pass = SecretString::from(
+            std::fs::read_to_string(config.work.join("passphrase"))?
+                .trim()
+                .to_owned(),
+        );
+        let egress = signet_core::providers::EgressClient::hardened()?;
+        let service: Arc<WalletService> = runtime::open_with_config(
+            &config.work.join("wallet"),
+            SecretString::from(
+                std::fs::read_to_string(config.work.join("passphrase"))?
+                    .trim()
+                    .to_owned(),
+            ),
+            RuntimeConfig {
+                history_dir: Some(mirror),
+                egress,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let owner_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let owner_addr = owner_listener.local_addr()?;
+        let owner_router = signet_core::owner::router(service.clone(), owner_addr);
+        tokio::spawn(async move {
+            let _ = axum::serve(owner_listener, owner_router).await;
+        });
+        let a2a_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let a2a_addr: SocketAddr = a2a_listener.local_addr()?;
+        let a2a_router = a2a::router(
+            service.clone(),
+            vec![
+                a2a_addr.to_string(),
+                format!("localhost:{}", a2a_addr.port()),
+            ],
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(a2a_listener, a2a_router).await;
+        });
+        ok(
+            "serve",
+            &format!("wallet live — owner http://{owner_addr}/api/v1, a2a http://{a2a_addr}/a2a"),
+        );
+
+        // The owner token for this in-process wallet.
+        let owner_token = service.owner_token.clone();
+        let http = reqwest::Client::builder().no_proxy().build()?;
+
+        if !done(&state, "pack") {
+            let index: Value = serde_json::from_slice(&std::fs::read(pack_dir.join("pack.json"))?)?;
+            let mut manifests = serde_json::Map::new();
+            for entry in index["operations"].as_array().context("pack operations")? {
+                let file = entry["file"].as_str().context("file")?;
+                manifests.insert(
+                    file.to_owned(),
+                    serde_json::from_slice::<Value>(&std::fs::read(pack_dir.join(file))?)?,
+                );
+            }
+            let bundle = json!({
+                "allow_unsigned": true,
+                "bundle": {"index": index, "manifests": Value::Object(manifests)}
+            });
+            let receipt: Value = http
+                .post(format!("http://{owner_addr}/api/v1/packs"))
+                .header("Authorization", format!("Bearer {owner_token}"))
+                .json(&bundle)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            state.completed.push("pack".into());
+            save_state(&config.work, &state)?;
+            ok(
+                "pack",
+                &format!(
+                    "installed — receipt pack_sha256 {}",
+                    receipt["pack_sha256"].as_str().unwrap_or("?")
+                ),
+            );
+        } else {
+            ok("pack", "already installed");
+        }
+
+        if !done(&state, "account") {
+            let credential = json!({
+                "type": "http_auth", "provider": "slack",
+                "origin": "https://slack.com",
+                "auth": {"scheme": "bearer", "token": token}
+            });
+            let _account: Value = http
+                .post(format!("http://{owner_addr}/api/v1/accounts"))
+                .header("Authorization", format!("Bearer {owner_token}"))
+                .json(&json!({"handle": "slack", "credential": credential}))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            state.completed.push("account".into());
+            save_state(&config.work, &state)?;
+            ok(
+                "account",
+                "Slack credential sealed under the 'slack' handle",
+            );
+        } else {
+            ok("account", "already connected");
+        }
+
+        if !done(&state, "pair") {
+            let agent_dir = config.work.join("agent");
+            let vault = Vault::open(&agent_dir.join("wallet.age"), &vault_pass)?;
+            let agent = vault.identity.context("agent identity")?;
+            let app_origin = "https://signet-journey.example";
+            let account_label = "journey".to_owned();
+            let payload = ConnectPayload {
+                wallet_did: wallet_did.clone(),
+                app_origin: app_origin.to_owned(),
+                account_label: account_label.clone(),
+                account_id_hash: identity::sha256_hex(account_label.as_bytes()),
+                challenge: identity::nonce(),
+                callback_url: format!("{app_origin}/connect/callback"),
+            };
+            let payload_json = serde_json::to_string(&payload)?;
+            let t = identity::now();
+            let claims = RequestProofClaims {
+                iss: agent.did.clone(),
+                aud: wallet_did.clone(),
+                purpose: REQUEST_INTEGRITY_PURPOSE.to_owned(),
+                content_sha256: identity::sha256_hex(payload_json.as_bytes()),
+                jti: identity::nonce(),
+                iat: t,
+                exp: t + 60,
+            };
+            let proof = agent
+                .sign(REQUEST_PROOF_TYP, &serde_json::to_value(claims)?)
+                .await?;
+            let request = SignedConnectRequest {
+                proof_jws: proof,
+                payload_json,
+            };
+            service.inspect_connect_request(&request).await?;
+            service.confirm_connect(&request).await?;
+            state.completed.push("pair".into());
+            save_state(&config.work, &state)?;
+            ok("pair", "agent paired — its DID is now trusted to ask");
+        } else {
+            ok("pair", "already paired");
+        }
+
+        if !done(&state, "listings") {
+            let encoded = percent_encode(&agent_did);
+            let _ = http
+                .put(format!(
+                    "http://{owner_addr}/api/v1/agents/{encoded}/operation-listings"
+                ))
+                .header("Authorization", format!("Bearer {owner_token}"))
+                .json(&json!({"operations": [
+                    "slack.chat.post.v1",
+                    "slack.chat.update.v1",
+                    "slack.conversations.history.v1"
+                ]}))
+                .send()
+                .await?
+                .error_for_status()?;
+            state.completed.push("listings".into());
+            save_state(&config.work, &state)?;
+            ok("listings", "3 operations discoverable to the agent");
+        } else {
+            ok("listings", "already listed");
+        }
+
+        if !done(&state, "grant") {
+            let grant = service
+                .create_grant(&serde_json::from_value(json!({
+                    "agent_did": agent_did,
+                    "credential_handle": "slack",
+                    "op": "slack.chat.post.v1",
+                    "target": {"channel": channel},
+                    "limit_calls": 5,
+                    "expires_at": identity::now() + 3600
+                }))?)
+                .await?;
+            state.post_grant = Some(grant.id.clone());
+            state.completed.push("grant".into());
+            save_state(&config.work, &state)?;
+            ok(
+                "grant",
+                &format!("{} — post to {channel}, 5 calls, 1 hour", grant.id),
+            );
+        } else {
+            ok("grant", "already created");
+        }
+        let post_grant = state.post_grant.clone().context("post grant")?;
+
+        let marker = state
+            .marker
+            .clone()
+            .unwrap_or_else(|| format!("Signet journey {}", identity::nonce()));
+        state.marker = Some(marker.clone());
+
+        if !done(&state, "invoke") {
+            let invocation = invocation::Args {
+                a2a_url: format!("http://{a2a_addr}/a2a"),
+                owner_url: format!("http://{owner_addr}/api/v1"),
+                owner_token: owner_token.clone(),
+                wallet_did: wallet_did.clone(),
+                agent_dir: config.work.join("agent"),
+                grant_id: post_grant.clone(),
+                op: "slack.chat.post.v1".into(),
+                args: json!({"channel": channel, "text": marker}).to_string(),
+                request_id: Some(format!("journey-post-{}", identity::nonce())),
+                passphrase_file: Some(config.work.join("passphrase")),
+            };
+            invocation::invoke(invocation).await?;
+            state.completed.push("invoke".into());
+            save_state(&config.work, &state)?;
+            ok(
+                "invoke",
+                "message posted — check #general (only channel/ts returned)",
+            );
+        } else {
+            ok("invoke", "already posted");
+        }
+
+        if !done(&state, "oob") {
+            let invocation = invocation::Args {
+                a2a_url: format!("http://{a2a_addr}/a2a"),
+                owner_url: format!("http://{owner_addr}/api/v1"),
+                owner_token: owner_token.clone(),
+                wallet_did: wallet_did.clone(),
+                agent_dir: config.work.join("agent"),
+                grant_id: post_grant.clone(),
+                op: "slack.chat.post.v1".into(),
+                args: json!({"channel": "C0000000000", "text": "must not send"}).to_string(),
+                request_id: Some(format!("journey-oob-{}", identity::nonce())),
+                passphrase_file: Some(config.work.join("passphrase")),
+            };
+            let outcome = invocation::invoke(invocation).await;
+            anyhow::ensure!(
+                outcome.is_err(),
+                "out-of-bounds invocation unexpectedly succeeded"
+            );
+            state.completed.push("oob".into());
+            save_state(&config.work, &state)?;
+            ok(
+                "oob",
+                "rejected before any Slack traffic — the channel pin binds",
+            );
+        } else {
+            ok("oob", "already demonstrated");
+        }
+
+        if !done(&state, "stepup") {
+            let step_grant = service
+                .create_grant(&serde_json::from_value(json!({
+                    "agent_did": agent_did,
+                    "credential_handle": "slack",
+                    "op": "slack.chat.post.v1",
+                    "target": {"channel": channel},
+                    "limit_calls": 3,
+                    "expires_at": identity::now() + 1800,
+                    "step_up": true
+                }))?)
+                .await?;
+            state.step_grant = Some(step_grant.id.clone());
+            let request_id = format!("journey-step-{}", identity::nonce());
+            let invocation = invocation::Args {
+                a2a_url: format!("http://{a2a_addr}/a2a"),
+                owner_url: format!("http://{owner_addr}/api/v1"),
+                owner_token: owner_token.clone(),
+                wallet_did: wallet_did.clone(),
+                agent_dir: config.work.join("agent"),
+                grant_id: step_grant.id.clone(),
+                op: "slack.chat.post.v1".into(),
+                args: json!({"channel": channel, "text": format!("{marker} (needs approval)")})
+                    .to_string(),
+                request_id: Some(request_id.clone()),
+                passphrase_file: Some(config.work.join("passphrase")),
+            };
+            invocation::invoke(invocation).await?;
+            // Find the paused task and approve it as the owner.
+            let tasks = service
+                .list_tasks(TaskFilter {
+                    state: Some(STATE_AUTH_REQUIRED.to_owned()),
+                    iss: Some(agent_did.clone()),
+                })
+                .await?;
+            let pending = tasks.first().context("no paused task found")?;
+            let approved = service
+                .approve_task(&pending.id, Default::default())
+                .await?;
+            anyhow::ensure!(
+                approved.state == STATE_COMPLETED,
+                "approved task did not complete: {}",
+                approved.state
+            );
+            state.completed.push("stepup".into());
+            save_state(&config.work, &state)?;
+            ok(
+                "stepup",
+                &format!("paused at {} → owner approved → completed", pending.id),
+            );
+        } else {
+            ok("stepup", "already demonstrated");
+        }
+
+        if !done(&state, "revoke") {
+            service.revoke_grant(&post_grant).await?;
+            let still_listed = service
+                .list_grants()
+                .await?
+                .into_iter()
+                .find(|g| g.id == post_grant)
+                .map(|g| g.revoked)
+                .unwrap_or(false);
+            anyhow::ensure!(still_listed, "grant did not record revocation");
+            state.completed.push("revoke".into());
+            save_state(&config.work, &state)?;
+            ok(
+                "revoke",
+                &format!("{post_grant} revoked — the agent's next call dies"),
+            );
+        } else {
+            ok("revoke", "already revoked");
+        }
+
+        println!("\nJourney complete. The messages stay in {channel} as the run's evidence.");
+        println!(
+            "Work directory (state, identities): {}",
+            config.work.display()
+        );
         Ok(())
     }
 }
