@@ -12,7 +12,7 @@ Run a local Signet wallet, inspect and install the Slack pack, seal your Slack b
 Build the two binaries once and put them on `PATH`:
 
 ~~~sh
-cargo build --locked --bin signet --bin signet-owner
+cargo build --locked --bin signet
 export PATH="$PWD/target/debug:$PATH"
 ~~~
 
@@ -31,8 +31,8 @@ signet --dir ./wallet serve --history-dir ./mirror &
 ### 2. Install and inspect the Slack pack
 
 ~~~sh
-signet-owner --dir ./wallet packs add packs/slack --allow-unsigned
-signet-owner --dir ./wallet inspect slack.chat.post.v1 --plain
+signet --dir ./wallet owner packs add packs/slack --allow-unsigned
+signet --dir ./wallet owner inspect slack.chat.post.v1 --plain
 ~~~
 
 Installing a pack creates **zero grants**. `inspect --plain` renders the exact authority contract from the pinned manifest digest: the upstream call, what your grant pins (`channel`), what the agent chooses freely (`text`, up to 3,000 characters), and which response fields come back (`channel`, `ts` — everything else is discarded).
@@ -40,7 +40,7 @@ Installing a pack creates **zero grants**. `inspect --plain` renders the exact a
 ### 3. Connect your Slack account
 
 ~~~sh
-signet-owner --dir ./wallet accounts add slack \
+signet --dir ./wallet owner accounts add slack \
   --provider slack \
   --origin https://slack.com
 ~~~
@@ -55,9 +55,9 @@ Create a local caller identity, mirror its public `did.jsonl` into `./mirror` so
 signet --dir ./agent init --address https://bob.example
 cp ./agent/did.jsonl "./mirror/$(signet --dir ./wallet history-name <AGENT_DID>)"
 
-signet-owner --dir ./agent pair-start --wallet-did <WALLET_DID> --out ./connect.json
-signet-owner --dir ./wallet pair --request ./connect.json
-signet-owner --dir ./wallet listings set <AGENT_DID> slack.chat.post.v1 slack.conversations.history.v1
+signet --dir ./agent owner pair-start --wallet-did <WALLET_DID> --out ./connect.json
+signet --dir ./wallet owner pair --request ./connect.json
+signet --dir ./wallet owner listings set <AGENT_DID> slack.chat.post.v1 slack.conversations.history.v1
 ~~~
 
 Pairing authenticates the agent’s `did:webvh` identity; `listings set` controls which operations appear in that agent’s discovery card.
@@ -65,7 +65,7 @@ Pairing authenticates the agent’s `did:webvh` identity; `listings set` control
 ### 5. Create a channel-pinned grant
 
 ~~~sh
-signet-owner --dir ./wallet grants create \
+signet --dir ./wallet owner grants create \
   --agent <AGENT_DID> \
   --account slack \
   --op slack.chat.post.v1 \
@@ -81,7 +81,7 @@ Save the printed grant `id` as `<GRANT_ID>`. This agent can now post to `<CHANNE
 Allowed call (posts to your pinned channel and returns only `channel` and `ts`):
 
 ~~~sh
-signet-owner --dir ./wallet invoke \
+signet --dir ./wallet owner invoke \
   --wallet-did <WALLET_DID> \
   --agent-dir ./agent \
   --grant-id <GRANT_ID> \
@@ -92,7 +92,7 @@ signet-owner --dir ./wallet invoke \
 Out-of-bounds call (different channel — rejected with `target outside grant` before Slack is ever contacted):
 
 ~~~sh
-signet-owner --dir ./wallet invoke \
+signet --dir ./wallet owner invoke \
   --wallet-did <WALLET_DID> \
   --agent-dir ./agent \
   --grant-id <GRANT_ID> \
@@ -105,7 +105,7 @@ signet-owner --dir ./wallet invoke \
 Create a grant with `--step-up`, invoke it, and approve the paused task:
 
 ~~~sh
-signet-owner --dir ./wallet grants create \
+signet --dir ./wallet owner grants create \
   --agent <AGENT_DID> \
   --account slack \
   --op slack.chat.post.v1 \
@@ -118,7 +118,7 @@ signet-owner --dir ./wallet grants create \
 Invoke using that new `<STEP_GRANT_ID>` with a stable `--request-id`:
 
 ~~~sh
-signet-owner --dir ./wallet invoke \
+signet --dir ./wallet owner invoke \
   --wallet-did <WALLET_DID> \
   --agent-dir ./agent \
   --grant-id <STEP_GRANT_ID> \
@@ -130,8 +130,8 @@ signet-owner --dir ./wallet invoke \
 It pauses with `TASK_STATE_AUTH_REQUIRED` and prints `<TASK_ID>`. Approve it as the owner:
 
 ~~~sh
-signet-owner --dir ./wallet tasks ls --state TASK_STATE_AUTH_REQUIRED
-signet-owner --dir ./wallet tasks approve <TASK_ID>
+signet --dir ./wallet owner tasks ls --state TASK_STATE_AUTH_REQUIRED
+signet --dir ./wallet owner tasks approve <TASK_ID>
 ~~~
 
 Re-running the exact same `invoke` command with `--request-id step-demo-1` recovers the completed result without double-posting.
@@ -139,7 +139,7 @@ Re-running the exact same `invoke` command with `--request-id step-demo-1` recov
 ### 8. Revoke
 
 ~~~sh
-signet-owner --dir ./wallet grants revoke <GRANT_ID>
+signet --dir ./wallet owner grants revoke <GRANT_ID>
 ~~~
 
 Any further invocation on `<GRANT_ID>` fails immediately while your Slack token stays sealed in the wallet.
