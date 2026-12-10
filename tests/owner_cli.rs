@@ -16,6 +16,9 @@ use std::net::SocketAddr;
 use std::{path::Path, process::Command, sync::Arc};
 use tempfile::tempdir;
 
+#[allow(unused_imports)]
+use axum::http::Request;
+
 fn pass() -> String {
     "owner-cli-passphrase-15".to_owned()
 }
@@ -393,5 +396,170 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
 
     // Silence unused warnings for the a2a harness handle.
     let _ = a2a_addr;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "diagnostic: prints the true pairing verification error"]
+async fn diagnostic_pairing_verification() -> Result<()> {
+    let mirror = Path::new("/tmp/qs-clean/mirror");
+    let agent_dir = Path::new("/tmp/qs-clean/agent");
+    let pass = std::fs::read_to_string(Path::new("/tmp/qs-clean/pass"))?.trim().to_owned();
+    let vault = Vault::open(&agent_dir.join("wallet.age"), &age::secrecy::SecretString::from(pass))?;
+    let agent = vault.identity.context("no identity")?;
+    let wallet_did = "did:webvh:QmX3RpKtFCsVv2THe37BvsxqZVP8Gy1PauMjXHebL1ukLv:alice.example";
+    let payload = signet_core::identity::ConnectPayload {
+        wallet_did: wallet_did.to_owned(),
+        app_origin: "https://pairing.example".to_owned(),
+        account_label: "quickstart".to_owned(),
+        account_id_hash: identity::sha256_hex(b"quickstart"),
+        challenge: identity::nonce(),
+        callback_url: "https://pairing.example/connect/callback".to_owned(),
+    };
+    let payload_json = serde_json::to_string(&payload)?;
+    let t = identity::now();
+    let claims = identity::RequestProofClaims {
+        iss: agent.did.clone(),
+        aud: wallet_did.to_owned(),
+        purpose: identity::REQUEST_INTEGRITY_PURPOSE.to_owned(),
+        content_sha256: identity::sha256_hex(payload_json.as_bytes()),
+        jti: identity::nonce(),
+        iat: t,
+        exp: t + 60,
+    };
+    let proof = agent
+        .sign(identity::REQUEST_PROOF_TYP, &serde_json::to_value(claims)?)
+        .await?;
+    let request = signet_core::identity::SignedConnectRequest { proof_jws: proof, payload_json };
+    let hist_name = runtime::identity_filename(&agent.did);
+    println!("looking up {}", mirror.join(&hist_name).display());
+    let raw = std::fs::read_to_string(mirror.join(hist_name))?;
+    let history = identity::validate_history(&agent.did, &raw)?;
+    println!("agent history ok, deactivated={}", history.deactivated);
+    let (hdr, _claims) = identity::inspect::<identity::RequestProofClaims>(&request.proof_jws)?;
+    match identity::verify(&request.proof_jws, &hdr, identity::REQUEST_PROOF_TYP, &history) {
+        Ok(()) => println!("pairing verification OK"),
+        Err(e) => println!("pairing verification FAILED: {e:#}"),
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "diagnostic: surfaces the real pairing verification error"]
+async fn diagnostic_pairing_error() -> Result<()> {
+    let work = Path::new("/tmp/qs-clean");
+    let pass = std::fs::read_to_string(work.join("pass"))?.trim().to_owned();
+    let egress = signet_core::providers::EgressClient::hardened()?;
+    let service: Arc<WalletService> = runtime::open_with_config(
+        &work.join("wallet"),
+        age::secrecy::SecretString::from(pass.clone()),
+        RuntimeConfig {
+            history_dir: Some(work.join("mirror")),
+            egress,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let agent_dir = work.join("agent");
+    let vault = Vault::open(&agent_dir.join("wallet.age"), &age::secrecy::SecretString::from(pass))?;
+    let agent = vault.identity.context("no identity")?;
+    println!("agent did: {}", agent.did);
+    let payload = signet_core::identity::ConnectPayload {
+        wallet_did: service.store.wallet_did(),
+        app_origin: "https://quickstart.example".to_owned(),
+        account_label: "quickstart".to_owned(),
+        account_id_hash: identity::sha256_hex(b"quickstart"),
+        challenge: identity::nonce(),
+        callback_url: "https://quickstart.example/connect/callback".to_owned(),
+    };
+    let payload_json = serde_json::to_string(&payload)?;
+    let t = identity::now();
+    let claims = identity::RequestProofClaims {
+        iss: agent.did.clone(),
+        aud: payload.wallet_did.clone(),
+        purpose: identity::REQUEST_INTEGRITY_PURPOSE.to_owned(),
+        content_sha256: identity::sha256_hex(payload_json.as_bytes()),
+        jti: identity::nonce(),
+        iat: t,
+        exp: t + 60,
+    };
+    let proof = agent
+        .sign(identity::REQUEST_PROOF_TYP, &serde_json::to_value(claims)?)
+        .await?;
+    let request = signet_core::identity::SignedConnectRequest { proof_jws: proof, payload_json };
+    let dummy = axum::http::Request::builder()
+        .uri("https://quickstart.example/a2a")
+        .body(axum::body::Body::empty())
+        .expect("static request");
+    match service.inspect_connect_request_traced(
+        &request,
+        &signet_core::telemetry::TraceContext::ingress(&dummy, "test"),
+    )
+    .await
+    {
+        Ok(inspected) => {
+            println!("pairing verified: {} at {}", inspected.agent_did, inspected.app_origin)
+        }
+        Err(e) => println!("pairing FAILED: {e:#}"),
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "diagnostic: surfaces the real grant creation error"]
+async fn diagnostic_grant_error() -> Result<()> {
+    let work = Path::new("/tmp/qs-clean");
+    let pass = std::fs::read_to_string(work.join("pass"))?.trim().to_owned();
+    let egress = signet_core::providers::EgressClient::hardened()?;
+    let service: Arc<WalletService> = runtime::open_with_config(
+        &work.join("wallet"),
+        age::secrecy::SecretString::from(pass),
+        RuntimeConfig {
+            history_dir: Some(work.join("mirror")),
+            egress,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let agent_did = "did:webvh:QmYrNxBGvSViRx1dLbUCygCehip1ZUyx1ZnB7zTw5kXi3D:bob.example";
+    let grant: Value = json!({
+        "agent_did": agent_did,
+        "credential_handle": "slack",
+        "op": "slack.chat.post.v1",
+        "target": {"channel": "C0BP9S7FAJ0"},
+        "limit_calls": 5,
+        "expires_at": identity::now() + 3600
+    });
+    match service
+        .create_grant(&serde_json::from_value(grant.clone()).context("parse")?)
+        .await
+    {
+        Ok(summary) => println!("grant OK: {} digest {:?}", summary.id, summary.manifest_sha256),
+        Err(e) => println!("grant FAILED: {e:#}"),
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "diagnostic: list accounts in the trial wallet"]
+async fn diagnostic_accounts() -> Result<()> {
+    let work = Path::new("/tmp/qs-clean");
+    let pass = std::fs::read_to_string(work.join("pass"))?.trim().to_owned();
+    let egress = signet_core::providers::EgressClient::hardened()?;
+    let service: Arc<WalletService> = runtime::open_with_config(
+        &work.join("wallet"),
+        age::secrecy::SecretString::from(pass),
+        RuntimeConfig {
+            history_dir: Some(work.join("mirror")),
+            egress,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let accounts = service.list_accounts().await;
+    println!("total accounts: {}", accounts.len());
+    for account in &accounts {
+        println!("account: {} ({})", account.handle, account.provider);
+    }
     Ok(())
 }
