@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use signet_core::{
     a2a,
-    identity::{self, LocalIdentity, RequestProofClaims},
+    identity::{self, LocalIdentity},
     runtime::{self, RuntimeConfig, WalletService},
     transfer,
     vault::Vault,
@@ -62,7 +62,9 @@ fn run_cli(dir: &Path, owner_addr: &SocketAddr, args: &[&str]) -> Result<Value> 
     if stdout.trim().is_empty() {
         Ok(json!({}))
     } else {
-        Ok(serde_json::from_str(&stdout)?)
+        // Human-readable commands (e.g. pair-start) print text, not JSON;
+        // callers assert on the fields they need.
+        Ok(serde_json::from_str(&stdout).unwrap_or(json!({"stdout": stdout})))
     }
 }
 
@@ -155,35 +157,28 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
         "slack account missing: {accounts}"
     );
 
-    // 4. Pair the caller: build a signed connect request, confirm via CLI pair.
-    let app_origin = "https://cli-agent.example";
-    let account_label = "cli".to_owned();
-    let payload = signet_core::identity::ConnectPayload {
-        wallet_did: service.store.wallet_did(),
-        app_origin: app_origin.to_owned(),
-        account_label: account_label.clone(),
-        account_id_hash: identity::sha256_hex(account_label.as_bytes()),
-        challenge: identity::nonce(),
-        callback_url: format!("{app_origin}/connect/callback"),
-    };
-    let payload_json = serde_json::to_string(&payload)?;
-    let t = identity::now();
-    let claims = RequestProofClaims {
-        iss: agent.did.clone(),
-        aud: payload.wallet_did.clone(),
-        purpose: identity::REQUEST_INTEGRITY_PURPOSE.to_owned(),
-        content_sha256: identity::sha256_hex(payload_json.as_bytes()),
-        jti: identity::nonce(),
-        iat: t,
-        exp: t + 60,
-    };
-    let proof = agent
-        .sign(identity::REQUEST_PROOF_TYP, &serde_json::to_value(claims)?)
-        .await?;
+    // 4. Pair the caller: the CLI produces the signed connect request from
+    // the agent identity dir (caller-side, no owner token needed), then the
+    // owner confirms it — exactly the quick-start guide's stage 4.
+    let passphrase_file = dir.path().join("agent-pass");
+    std::fs::write(&passphrase_file, pass())?;
     let request_file = dir.path().join("connect-request.json");
-    std::fs::write(
-        &request_file,
-        serde_json::to_vec(&json!({"proof_jws": proof, "payload_json": payload_json}))?,
+    run_cli(
+        &agent_dir,
+        &owner_addr,
+        &[
+            "pair-start",
+            "--wallet-did",
+            &wallet.did,
+            "--app-origin",
+            "https://cli-agent.example",
+            "--account-label",
+            "cli",
+            "--out",
+            request_file.to_str().unwrap(),
+            "--passphrase-file",
+            passphrase_file.to_str().unwrap(),
+        ],
     )?;
     let confirmation_file = dir.path().join("connect-confirmation.json");
     run_cli(
@@ -240,8 +235,6 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
     assert_eq!(grant["manifest_sha256"].as_str().unwrap_or("").len(), 64);
 
     // 7. Signed invocation through the CLI (agent-side signing).
-    let passphrase_file = dir.path().join("agent-pass");
-    std::fs::write(&passphrase_file, pass())?;
     let args_file = dir.path().join("args.json");
     std::fs::write(
         &args_file,

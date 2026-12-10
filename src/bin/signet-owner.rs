@@ -210,6 +210,58 @@ enum TaskAction {
     },
 }
 
+/// Caller side of pairing: sign a connect request with the identity in
+/// `--dir`. No owner API access, no owner token.
+async fn pair_start(args: pair_start::Args) -> Result<()> {
+    let passphrase = match args.passphrase_file.as_deref() {
+        Some(path) => SecretString::from(std::fs::read_to_string(path)?.trim().to_owned()),
+        None => SecretString::from(rpassword::prompt_password("Identity passphrase: ")?),
+    };
+    let vault = Vault::open(&args.dir.join("wallet.age"), &passphrase)?;
+    let agent = vault
+        .identity
+        .context("identity directory has no identity")?;
+    let callback_url = format!("{}/connect/callback", args.app_origin);
+    let payload = ConnectPayload {
+        wallet_did: args.wallet_did,
+        app_origin: args.app_origin.clone(),
+        account_label: args.account_label.clone(),
+        account_id_hash: identity::sha256_hex(args.account_label.as_bytes()),
+        challenge: identity::nonce(),
+        callback_url,
+    };
+    let payload_json = serde_json::to_string(&payload)?;
+    let t = identity::now();
+    let claims = RequestProofClaims {
+        iss: agent.did.clone(),
+        aud: payload.wallet_did.clone(),
+        purpose: REQUEST_INTEGRITY_PURPOSE.to_owned(),
+        content_sha256: identity::sha256_hex(payload_json.as_bytes()),
+        jti: identity::nonce(),
+        iat: t,
+        exp: t + 60,
+    };
+    let proof = agent
+        .sign(REQUEST_PROOF_TYP, &serde_json::to_value(claims)?)
+        .await?;
+    let request = json!({"proof_jws": proof, "payload_json": payload_json});
+    std::fs::write(&args.out, serde_json::to_vec_pretty(&request)?)?;
+    println!("signed connect request written to {}", args.out.display());
+    Ok(())
+}
+
+mod pair_start {
+    use super::*;
+    pub struct Args {
+        pub dir: PathBuf,
+        pub wallet_did: String,
+        pub app_origin: String,
+        pub account_label: String,
+        pub out: PathBuf,
+        pub passphrase_file: Option<PathBuf>,
+    }
+}
+
 fn read_owner_token(dir: &Path) -> Result<String> {
     let path = dir.join("owner.token");
     let token = std::fs::read_to_string(&path)
@@ -334,6 +386,27 @@ fn percent_encode(value: &str) -> String {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    // Pair-start runs caller-side: it signs with the local identity and
+    // never touches the owner API, so it must not require owner.token.
+    // Pair-start runs caller-side before any owner access: it signs with
+    // the local identity and never touches the owner API or owner.token.
+    if let Command::PairStart {
+        wallet_did,
+        app_origin,
+        account_label,
+        out,
+    } = &cli.command
+    {
+        return pair_start(pair_start::Args {
+            dir: cli.dir.clone(),
+            wallet_did: wallet_did.clone(),
+            app_origin: app_origin.clone(),
+            account_label: account_label.clone(),
+            out: out.clone(),
+            passphrase_file: cli.passphrase_file.clone(),
+        })
+        .await;
+    }
     let owner = OwnerCli::new(&cli.dir, &cli.owner_url)?;
     match cli.command {
         Command::Journey {
@@ -422,45 +495,8 @@ async fn main() -> Result<()> {
                 );
             }
         },
-        Command::PairStart {
-            wallet_did,
-            app_origin,
-            account_label,
-            out,
-        } => {
-            let passphrase = match cli.passphrase_file.as_deref() {
-                Some(path) => SecretString::from(std::fs::read_to_string(path)?.trim().to_owned()),
-                None => SecretString::from(rpassword::prompt_password("Identity passphrase: ")?),
-            };
-            let vault = Vault::open(&cli.dir.join("wallet.age"), &passphrase)?;
-            let agent = vault
-                .identity
-                .context("identity directory has no identity")?;
-            let payload = ConnectPayload {
-                wallet_did: wallet_did.clone(),
-                app_origin: app_origin.clone(),
-                account_label: account_label.clone(),
-                account_id_hash: identity::sha256_hex(account_label.as_bytes()),
-                challenge: identity::nonce(),
-                callback_url: format!("{app_origin}/connect/callback"),
-            };
-            let payload_json = serde_json::to_string(&payload)?;
-            let t = identity::now();
-            let claims = RequestProofClaims {
-                iss: agent.did.clone(),
-                aud: wallet_did,
-                purpose: REQUEST_INTEGRITY_PURPOSE.to_owned(),
-                content_sha256: identity::sha256_hex(payload_json.as_bytes()),
-                jti: identity::nonce(),
-                iat: t,
-                exp: t + 60,
-            };
-            let proof = agent
-                .sign(REQUEST_PROOF_TYP, &serde_json::to_value(claims)?)
-                .await?;
-            let request = json!({"proof_jws": proof, "payload_json": payload_json});
-            std::fs::write(&out, serde_json::to_vec_pretty(&request)?)?;
-            println!("signed connect request written to {}", out.display());
+        Command::PairStart { .. } => {
+            unreachable!("pair-start is dispatched before owner setup")
         }
         Command::Pair { request, out } => {
             let request: Value = serde_json::from_slice(&std::fs::read(&request)?)?;

@@ -52,10 +52,10 @@ Expect a receipt: `pack_id: slack`, `pack_sha256: …`. Note what is absent: **g
 ## 3. Connect the provider account (custody)
 
 ~~~sh
-jq -n --arg token "$token" '{handle:"slack", credential:{
+jq -n --arg token "$token" '{
   type:"http_auth", provider:"slack", origin:"https://slack.com",
-  auth:{scheme:"bearer", token:$token}}}' > "$work/slack-account.json"
-"$own" --dir "$work/wallet" accounts add --file "$work/slack-account.json"
+  auth:{scheme:"bearer", token:$token}}' > "$work/slack-credential.json"
+"$own" --dir "$work/wallet" accounts add slack --file "$work/slack-credential.json"
 ~~~
 
 Expect an account summary. The token is now sealed in the wallet's custody — delete your copy when convenient; the wallet never releases it.
@@ -105,8 +105,9 @@ Expect a grant ID. Read it as a sentence: *this agent may post to this one chann
 ## 7. Invoke (the agent's call)
 
 ~~~sh
-"$own" --dir "$work/agent" --a2a-url http://127.0.0.1:8090/a2a invoke \
-  --wallet-did "$wallet_did" --agent-dir "$work/agent" --grant-id "$grant_id" \
+"$own" --dir "$work/wallet" --agent-dir "$work/agent" \
+  --a2a-url http://127.0.0.1:8090/a2a invoke \
+  --wallet-did "$wallet_did" --grant-id "$grant_id" \
   --op slack.chat.post.v1 --args '{"channel":"'"$channel"'","text":"Hello from Signet"}' \
   --request-id quickstart-post-1
 ~~~
@@ -116,8 +117,9 @@ Expect `TASK_STATE_COMPLETED` and an artifact `{channel, ts}` — nothing else f
 ## 8. Out-of-bounds dies before the provider
 
 ~~~sh
-"$own" --dir "$work/agent" --a2a-url http://127.0.0.1:8090/a2a invoke \
-  --wallet-did "$wallet_did" --agent-dir "$work/agent" --grant-id "$grant_id" \
+"$own" --dir "$work/wallet" --agent-dir "$work/agent" \
+  --a2a-url http://127.0.0.1:8090/a2a invoke \
+  --wallet-did "$wallet_did" --grant-id "$grant_id" \
   --op slack.chat.post.v1 --args '{"channel":"C-other","text":"should not appear"}' \
   --request-id quickstart-oob-1
 ~~~
@@ -134,8 +136,9 @@ step_grant=$(jq -n --arg did "$agent_did" --arg channel "$channel" \
   "$own" --dir "$work/wallet" grants create --from - | jq -er .id)
 printf '%s\n' "$step_grant"
 ~~~
-"$own" --dir "$work/agent" --a2a-url http://127.0.0.1:8090/a2a invoke \
-  --wallet-did "$wallet_did" --agent-dir "$work/agent" --grant-id "$step_grant" \
+"$own" --dir "$work/wallet" --agent-dir "$work/agent" \
+  --a2a-url http://127.0.0.1:8090/a2a invoke \
+  --wallet-did "$wallet_did" --grant-id "$step_grant" \
   --op slack.chat.post.v1 --args '{"channel":"'"$channel"'","text":"needs approval"}' \
   --request-id quickstart-step-1
 ~~~
@@ -153,7 +156,7 @@ Then the caller re-runs the same invoke command — same request ID recovers the
 
 ~~~sh
 "$own" --dir "$work/wallet" grants revoke "$grant_id"
-"$own" --dir "$work/agent" --a2a-url http://127.0.0.1:8090/a2a invoke … # next call dies
+"$own" --dir "$work/wallet" --agent-dir "$work/agent" --a2a-url http://127.0.0.1:8090/a2a invoke … # next call dies
 ~~~
 
 Expect the next invocation rejected. The token stays sealed; the agent is simply out of authority.
