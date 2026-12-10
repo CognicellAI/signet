@@ -21,14 +21,14 @@ Every Signet wallet directory (`--dir DIRECTORY`) requires owner-only permission
 
 ## Exposing the public A2A surface safely
 
-`signet-core serve` runs two separate HTTP listeners:
+`signet serve` runs two separate HTTP listeners:
 - **Public Agent Surface (`--listen`, default `127.0.0.1:8090`):** Serves `/.well-known/did.json`, `/.well-known/did.jsonl`, signed `/.well-known/agent-card.json`, and `POST /a2a`.
 - **Owner Control API (`--owner`, default `127.0.0.1:8091`):** Loopback-only (`Host`-validated, CSRF-protected) administrative API. **Never expose port 8091 to the public internet.**
 
 When placing a wallet behind an HTTPS reverse proxy or tunnel (such as nginx, Caddy, Cloudflare Tunnel, or Tailscale Funnel):
 
 ```sh
-signet-core --dir "$wallet" serve \
+signet --dir "$wallet" serve \
   --listen 127.0.0.1:8090 \
   --owner 127.0.0.1:8091 \
   --public-url https://alice-wallet.example \
@@ -39,7 +39,7 @@ signet-core --dir "$wallet" serve \
 - Set `--public-url` to the exact external HTTPS origin so `/.well-known/agent-card.json` advertises `https://alice-wallet.example/a2a`.
 - Set `--allowed-host` to match the `Host` header your reverse proxy forwards (requests with unrecognized `Host` headers are rejected with `403`).
 - Keep `--visibility minimal` (the default) so unauthenticated scanners only see `signet.grant.request.v1`; paired agents discover permitted operations via authenticated `GetExtendedAgentCard`.
-- If running in an isolated or air-gapped network where the wallet cannot fetch external `did:webvh` histories over public HTTPS, pass `--history-dir DIR` containing validated `.jsonl` files named by `signet-core history-name <did>`.
+- If running in an isolated or air-gapped network where the wallet cannot fetch external `did:webvh` histories over public HTTPS, pass `--history-dir DIR` containing validated `.jsonl` files named by `signet history-name <did>`.
 
 ## Observability and telemetry
 
@@ -54,7 +54,7 @@ Signet does not store long-term audit logs in SQLite. Instead, it maintains a bo
 
 Stop the wallet before exporting or migrating. Restore into a **new empty directory**.
 
-| Situation | Commands after `signet-core --dir DIRECTORY` | What to expect |
+| Situation | Commands after `signet --dir DIRECTORY` | What to expect |
 | --- | --- | --- |
 | Disaster recovery | Source: `export backup.signet`. Destination: `restore backup.signet`. | Restores vault, packs, manifests, and Rego policies; revokes restored grants and clears `operation_listings`. |
 | Planned host cutover | Source: `export move.signet --handoff`. Destination: `restore move.signet --resume-handoff`. | Fences the source directory (`handed-off` marker), preserves active grants/counters/listings, and re-validates AuthZEN discovery if configured. |

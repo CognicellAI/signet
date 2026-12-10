@@ -4,15 +4,15 @@
 
 ## Context
 
-`ADR-0007` and `ADR-0012` established Signet’s A2A 1.0 wire surface and authenticated `GetExtendedAgentCard` operation discovery. While hosted gateway + delegated-signer integration was proven in staging, independent callers faced high integration friction: no shared client library existed, `signet-core sign-request` acquired an exclusive directory lock and decrypted `wallet.age` on every invocation, `SendStreamingMessage` kept SSE streams open across `TASK_STATE_AUTH_REQUIRED`, Protobuf-backed A2A v1.x SDKs (`google.protobuf.Struct`) turned integer bounds into floats (`1.0`), `discovery::verify_card` rejected 1-second future `issued_at` clock skew, and `AgentCard` advertised both `Bearer` and `SignetProof`.
+`ADR-0007` and `ADR-0012` established Signet’s A2A 1.0 wire surface and authenticated `GetExtendedAgentCard` operation discovery. While hosted gateway + delegated-signer integration was proven in staging, independent callers faced high integration friction: no shared client library existed, `signet sign-request` acquired an exclusive directory lock and decrypted `wallet.age` on every invocation, `SendStreamingMessage` kept SSE streams open across `TASK_STATE_AUTH_REQUIRED`, Protobuf-backed A2A v1.x SDKs (`google.protobuf.Struct`) turned integer bounds into floats (`1.0`), `discovery::verify_card` rejected 1-second future `issued_at` clock skew, and `AgentCard` advertised both `Bearer` and `SignetProof`.
 
 Full diagnosis and design are recorded in [SDK & Cross-Runtime Interoperability Proposal](../proposals/sdk-and-runtime-interoperability.md) and Google ADK Interop Research.
 
 ## Decision
 
-1. **Keep `signet-core` as the single authoritative verifier behind a thin Python SDK (`sdk/python/`):**
-   - Do not reimplement `did:webvh` log validation or JCS card verification in Python. `signet-client` wraps `signet-core verify-wallet` and `signet-core verify-discovery` behind `CardVerifier` (`RustCliVerifier`) and enforces client-side description/schema/count bounds (`<= 256` chars, closed schemas, `<= 32` operations).
-   - Separate hot-path request signing from DID verification via `ProofSigner` (`LocalKeySigner` in-process Ed25519/P-256 via `cryptography`, `SignetCliSigner`, and `HttpProofSigner`) plus `signet-core init --agent-jwk-stdin` so callers can provision a `did:webvh` identity from an existing Ed25519 key without per-call vault locks.
+1. **Keep `signet` as the single authoritative verifier behind a thin Python SDK (`sdk/python/`):**
+   - Do not reimplement `did:webvh` log validation or JCS card verification in Python. `signet-client` wraps `signet verify-wallet` and `signet verify-discovery` behind `CardVerifier` (`RustCliVerifier`) and enforces client-side description/schema/count bounds (`<= 256` chars, closed schemas, `<= 32` operations).
+   - Separate hot-path request signing from DID verification via `ProofSigner` (`LocalKeySigner` in-process Ed25519/P-256 via `cryptography`, `SignetCliSigner`, and `HttpProofSigner`) plus `signet init --agent-jwk-stdin` so callers can provision a `did:webvh` identity from an existing Ed25519 key without per-call vault locks.
    - Provide an `A2aTransport` seam (`DirectA2aTransport` and `SignetHttpxAuth`) so both direct callers and outbound signing gateways (which compute `content_sha256` on egress) share `CardVerifier`, `TaskOutcome`, and tool projection.
 2. **Tighten Signet’s A2A 1.0 wire interoperability on `main`:**
    - Standardize on `Authorization: Bearer <compact_jws>` (`bearerFormat: "request-proof+jwt"`) in `AgentCard.securitySchemes` / `securityRequirements`, retaining `SignetProof` only as a compatibility alias in request verification.

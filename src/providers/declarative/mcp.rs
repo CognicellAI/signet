@@ -130,7 +130,7 @@ pub async fn open_session<F: std::future::Future<Output = Result<Request>> + Sen
     let id = identity::nonce();
     let init = post().json(&json!({"jsonrpc":"2.0","id":id,"method":"initialize",
             "params":{"protocolVersion":version,"capabilities":{},"clientInfo":{
-                "name":"signet-core","version":env!("CARGO_PKG_VERSION")}}}));
+                "name":"signet","version":env!("CARGO_PKG_VERSION")}}}));
     let response = e.send(authenticate(init).await?).await?;
     let mut session = response.headers().get(SESSION).cloned();
     let reply = rpc_result(response, &id).await?;

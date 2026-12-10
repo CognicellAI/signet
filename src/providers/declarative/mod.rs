@@ -986,7 +986,7 @@ impl DeclarativeAdapter {
         e: &EgressClient,
         h: &str,
     ) -> Result<reqwest::Request> {
-        let mut req = req.header("User-Agent", "signet-core").build()?;
+        let mut req = req.header("User-Agent", "signet").build()?;
         c.inject_http_auth(h, &self.m.provider, &self.m.auth_scheme, &mut req, e)
             .await?;
         Ok(req)

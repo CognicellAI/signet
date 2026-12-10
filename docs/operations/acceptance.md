@@ -126,7 +126,7 @@ Verifies [ADR-0007](../decisions/0007-a2a-wallet-agent-architecture.md) and [`do
 | `TargetEnforced` S3 expiry redaction | After a 2-second grant/URL TTL expired, both `GetTask` and identical `request_id` retries returned `{ "expired": true }` with `presigned_url` omitted and zero silent re-minting. |
 | Two-case `did:webvh` portability | Backup restore revoked all grants; `--resume-handoff` preserved active & revoked grants and fenced source. Case 5A (Service Host Move, same DID + rotated key) and Case 5B (Portable Domain Rename `old-host.example` → `new-home.example`, immutable `wallet_scid`, `validate_rename_continuity`, old DID `aud` rejected `401`, active grant succeeded & revoked grant rejected under new DID) all passed. |
 | Multi-owner concurrency isolation | Concurrent Alice and Carol S3 invocations against Bob’s shared `did:webvh` agent DID succeeded independently while cross-wallet misrouting failed `401`. |
-| Delegated signer zero-coupling + live cross-process E2E | Live cross-process test booted an external HTTP signing API + `target/release/signet-core`, obtained real `ags-request-proof+jwt` over HTTP for a previously unseen wallet, rejected a 1-byte tampered body with `401`, approved via Owner API, and retrieved a SigV4 S3 URL via signed `GetTask`. |
+| Delegated signer zero-coupling + live cross-process E2E | Live cross-process test booted an external HTTP signing API + `target/release/signet`, obtained real `ags-request-proof+jwt` over HTTP for a previously unseen wallet, rejected a 1-byte tampered body with `401`, approved via Owner API, and retrieved a SigV4 S3 URL via signed `GetTask`. |
 | Live split-screen A2A GUI demo | Automated E2E run verified browser Connect (`201`) → A2A `request_grant` (`TASK_STATE_AUTH_REQUIRED`) → narrow (`2 -> 1`) & approve (`TASK_STATE_COMPLETED`) → A2A `invoke` + live SigV4 S3 download → prompt injection (`403`) → tampered S3 URL (`403`) → proof replay (`401`). |
 
 ### FinBrief two-customer live run · December 4, 2026
@@ -146,7 +146,7 @@ The portable local-signer/analyzer mode also passed the two-customer browser tes
 
 | Component | Verification |
 |---|---|
-| Signet (`signet-core`) | `cargo test --locked --all-features`, `cargo clippy --locked --all-targets -- -D warnings`, `8.7 MB` release build, `verify-wire.py` |
+| Signet (`signet`) | `cargo test --locked --all-features`, `cargo clippy --locked --all-targets -- -D warnings`, `8.7 MB` release build, `verify-wire.py` |
 | Delegated HTTP signer | Generic `purpose: "request-integrity"` + `did:webvh:*` recipient grant verified live cross-process with zero Signet-specific code |
 | Agent control plane | App-Orchestrated Outbound uses the peer agent's existing A2A 1.0 interface unmodified |
 

@@ -61,8 +61,8 @@ Set `public_url` to `https://wallet.example.org` using your own hostname. Preser
 On the wallet machine, set `public_url` to the origin you obtained above, with no trailing slash.
 
 ~~~sh
-cargo build --locked --bin signet-core
-core="$PWD/target/debug/signet-core"
+cargo build --locked --bin signet
+core="$PWD/target/debug/signet"
 umask 077
 work=$(mktemp -d)
 wallet="$work/wallet"
@@ -97,15 +97,15 @@ With standard HTTPS, use `wallet.example.org` in the allowlist without `:443`. A
 
 With the root-domain DID used above, Signet serves its public history at `$public_url/.well-known/did.jsonl`. You can instead use a static HTTPS host you control as `init --address` and publish the exact `$wallet/did.jsonl` there. Use `/.well-known/did.jsonl` at the root or `/your/did/path/did.jsonl` for a path-based DID. Keep `--service-url` at the public wallet `/a2a` URL. The DID history and signed Agent Card must agree on that URL. The caller needs public wallet identity history for the public exposure check.
 
-The `--history-dir` mirror supplies peer histories to the wallet without network resolution. Obtain a caller's history over an authenticated channel and name it with `signet-core --dir . history-name "$agent_did"`. Only copy public `did.jsonl` files there.
+The `--history-dir` mirror supplies peer histories to the wallet without network resolution. Obtain a caller's history over an authenticated channel and name it with `signet --dir . history-name "$agent_did"`. Only copy public `did.jsonl` files there.
 
 ## 3. Pair from a second machine
 
 On the caller machine, build the same source, install the SDK, and create a disposable signing identity. The example labels identify a test CLI session. Set `wallet_did` and `public_url` using the values received from the owner.
 
 ~~~sh
-cargo build --locked --bin signet-core
-core="$PWD/target/debug/signet-core"
+cargo build --locked --bin signet
+core="$PWD/target/debug/signet"
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install ./sdk/python

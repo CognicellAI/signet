@@ -28,12 +28,21 @@ use std::{
     about = "Portable headless A2A 1.0 wallet agent and standalone signer"
 )]
 struct Cli {
-    /// Wallet directory. Not required by `manifest inspect`.
-    #[arg(long)]
+    /// Wallet directory. Not required by `manifest inspect` or `owner invoke`.
+    #[arg(long, global = true)]
     dir: Option<PathBuf>,
+    /// Caller identity directory for `owner invoke` (paired agent wallet)
+    #[arg(long, global = true)]
+    agent_dir: Option<PathBuf>,
     /// Read the wallet passphrase from a private file. Otherwise prompt on the terminal.
     #[arg(long, global = true)]
     passphrase_file: Option<PathBuf>,
+    /// Owner Control API base for `owner` commands (loopback)
+    #[arg(long, global = true, default_value = "http://127.0.0.1:8091/api/v1")]
+    owner_url: String,
+    /// Public A2A endpoint for `owner invoke` (loopback)
+    #[arg(long, global = true, default_value = "http://127.0.0.1:8090/a2a")]
+    a2a_url: String,
     #[command(subcommand)]
     cmd: Command,
 }
@@ -169,6 +178,11 @@ enum Command {
         #[command(subcommand)]
         command: ManifestCommand,
     },
+    /// Drive a running wallet: packs, accounts, pairing, listings, grants, tasks, invocations
+    Owner {
+        #[command(subcommand)]
+        command: signet_core::owner_cli::Command,
+    },
     /// Create a portable wallet or standalone signing identity and write its public DID history.
     Init {
         #[arg(long)]
@@ -303,6 +317,25 @@ async fn main() -> Result<()> {
     {
         return inspect_manifest(input, *plain);
     }
+    // Owner-journey commands drive a RUNNING wallet's Owner Control API:
+    // no passphrase, no lock, dispatched before any wallet access. --dir
+    // holds owner.token; --agent-dir holds the caller's signing identity.
+    if let Command::Owner { command } = &c.cmd {
+        let dir = c
+            .dir
+            .as_deref()
+            .context("--dir is required for owner commands")?;
+        let agent_dir = c.agent_dir.clone().unwrap_or_else(|| dir.join("agent"));
+        return signet_core::owner_cli::run(
+            dir,
+            &agent_dir,
+            &c.owner_url,
+            &c.a2a_url,
+            c.passphrase_file.clone(),
+            command.clone(),
+        )
+        .await;
+    }
     let dir = c.dir.context("--dir is required for this command")?;
     if let Command::Policy { command } = &c.cmd {
         return policy_command(&dir, command).await;
@@ -411,6 +444,9 @@ async fn main() -> Result<()> {
     }
     let pass = read_pass(c.passphrase_file.as_deref())?;
     match c.cmd {
+        Command::Owner { .. } => {
+            unreachable!("owner commands are dispatched before wallet setup")
+        }
         Command::Init {
             address,
             service_url,
@@ -477,6 +513,16 @@ async fn main() -> Result<()> {
                 otel: Some(otel),
                 ..RuntimeConfig::default()
             };
+            // Bind both listeners before touching wallet state: a failed bind
+            // (port already in use by a running instance) must exit without
+            // invalidating owner.token for the healthy wallet still serving.
+            let owner_listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("binding owner interface {addr} (already in use?)"))?;
+            let bound_owner = owner_listener.local_addr()?;
+            let public_listener = tokio::net::TcpListener::bind(listen)
+                .await
+                .with_context(|| format!("binding public interface {listen} (already in use?)"))?;
             let w = runtime::open_with_config(&dir, pass, cfg).await?;
             private_write(&dir.join("owner.token"), w.owner_token.as_bytes(), true)?;
             let wallet_did = w.store.wallet_did();
@@ -497,9 +543,6 @@ async fn main() -> Result<()> {
                     }),
                 );
             }
-            let owner_listener = tokio::net::TcpListener::bind(addr).await?;
-            let bound_owner = owner_listener.local_addr()?;
-            let public_listener = tokio::net::TcpListener::bind(listen).await?;
             eprintln!(
                 "Owner Control API at http://{bound_owner}/api/v1 · Bearer token in owner.token · A2A 1.0 Wallet Agent at {listen}"
             );

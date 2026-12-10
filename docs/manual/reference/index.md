@@ -5,7 +5,7 @@ Use these pages to look up exact commands, endpoints, wire schemas, and manifest
 
 | Reference | Covers |
 | --- | --- |
-| [CLI commands](cli.md) | `signet-core` wallet, signing, pack, backup, and migration commands; `signet-import` inventory, review, diff, and publish commands. |
+| [CLI commands](cli.md) | `signet` wallet, signing, pack, backup, and migration commands; `signet-import` inventory, review, diff, and publish commands. |
 | [Owner Control API](owner-api.md) | Authenticated loopback `:8091/api/v1/*` routes, OAuth 2.1 PKCE setup, Rego/AuthZEN configuration, grants, approvals, packs, and SSE/OTel endpoints. |
 | [A2A 1.0 wire contract](a2a-wire.md) | Public `:8090` discovery endpoints, request proofs (RFC 9421 + RFC 9530 headers, `Authorization: Bearer <request-proof+jwt>`), JSON-RPC methods, `Task` states, and error codes. |
 | [Manifest and pack schema](manifest-and-pack.md) | Declarative HTTP/MCP manifest fields, `pack.json` format, bounded list projections, and discovery eligibility. |
@@ -14,7 +14,7 @@ Use these pages to look up exact commands, endpoints, wire schemas, and manifest
 
 | Identifier | Format / Role | Where it comes from |
 | --- | --- | --- |
-| `wallet_did` | `did:webvh:<SCID>:<host>[:path]` | Wallet identity (`signet-core init`); changes on domain rename (`migrate-domain`). |
+| `wallet_did` | `did:webvh:<SCID>:<host>[:path]` | Wallet identity (`signet init`); changes on domain rename (`migrate-domain`). |
 | `wallet_scid` | Immutable self-certifying identifier | Derived at `did:webvh` genesis; anchors grants, policies, and manifests across domain moves. |
 | `agent_did` | `did:webvh:...` | External agent's verifiable identity (`iss` in `request-proof+jwt`). |
 | `op` | Versioned operation ID (e.g. `github.issue.read.v1`) | Installed manifest or built-in capability (`s3.presign.get.v1`). |

@@ -71,14 +71,14 @@ Start with a template from the [Signet policy library](https://github.com/Cognic
 Generate editable facts for an operation and copy a template into your working directory:
 
 ```sh
-signet-core --dir "$wallet" policy sample --op stripe.refund.create.v1 > sample-input.json
+signet --dir "$wallet" policy sample --op stripe.refund.create.v1 > sample-input.json
 cp policies/library/amount-step-up.rego candidate.rego
 ```
 
 For installed manifests, supply the same arguments you would use for a real invocation. For example, with the Linear pack installed, save `{"id":"ENG-42"}` in `args.json` and run:
 
 ```sh
-signet-core --dir "$wallet" policy sample --op linear.issue.read.v3 --args args.json > linear-input.json
+signet --dir "$wallet" policy sample --op linear.issue.read.v3 --args args.json > linear-input.json
 ```
 
 The sample uses the installed operation's provider, manifest digest, grant target, and budget amount. S3 presigning, GitHub comments, and Stripe refunds have built-in example arguments. Use `--args` when an installed manifest changes their input requirements.
@@ -86,7 +86,7 @@ The sample uses the installed operation's provider, manifest digest, grant targe
 Edit the candidate's thresholds and the sample's `resource.budget_amount`. Run the command once below the review threshold and again above the ceiling.
 
 ```sh
-signet-core --dir "$wallet" policy test --input sample-input.json --policy candidate.rego
+signet --dir "$wallet" policy test --input sample-input.json --policy candidate.rego
 ```
 
 With `--policy`, Signet evaluates the candidate with the built-in rule. Omit `--policy` to run the enabled modules installed in the wallet. The CLI reads the policy database and works while the wallet is running. It does not need a vault passphrase. Sample facts are synthetic, with the wallet's current labels copied in. Edit them to reflect the request and agent you want to model.

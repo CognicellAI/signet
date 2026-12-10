@@ -55,7 +55,7 @@ checks use a disposable wallet, synthetic credentials, and Chrome for the browse
 flow. The test for the interactive CLI uses a pseudoterminal.
 
 ```sh
-cargo build --locked --bin signet-core
+cargo build --locked --bin signet
 python -m pip install -e './sdk/owner[web]' pytest playwright pexpect
-SIGNET_CORE=target/debug/signet-core python -m pytest -q sdk/owner/tests
+SIGNET_BIN=target/debug/signet python -m pytest -q sdk/owner/tests
 ```

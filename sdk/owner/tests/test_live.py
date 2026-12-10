@@ -1,6 +1,6 @@
-"""Acceptance checks against a disposable signet-core wallet.
+"""Acceptance checks against a disposable signet wallet.
 
-Run with SIGNET_CORE pointing at a local binary. The browser test uses installed Chrome.
+Run with SIGNET_BIN pointing at a local binary. The browser test uses installed Chrome.
 """
 
 import asyncio
@@ -137,9 +137,9 @@ class WalletFixture:
 
 @pytest.fixture
 def wallet(tmp_path):
-    binary = os.environ.get("SIGNET_CORE")
+    binary = os.environ.get("SIGNET_BIN")
     if not binary:
-        pytest.skip("Set SIGNET_CORE to run the live owner checks")
+        pytest.skip("Set SIGNET_BIN to run the live owner checks")
     instance = WalletFixture(tmp_path, str(Path(binary).resolve()))
     try:
         instance.start()

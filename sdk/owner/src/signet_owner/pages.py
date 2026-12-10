@@ -287,12 +287,12 @@ async def policies_page(client: OwnerClient, csrf: str, did: str) -> str:
 async def migration_page(client: OwnerClient, csrf: str, did: str) -> str:
     return """<p>Stop the wallet first. Run the command for your move in a terminal with access to the wallet directory.
 The wallet prompts for its passphrase. A planned handoff fences the old source.</p>
-<h2>Back up a stopped wallet</h2><pre>signet-core --dir ./wallet export ./backup.signet
-signet-core --dir ./wallet-new restore ./backup.signet</pre>
-<h2>Hand off to another host</h2><pre>signet-core --dir ./wallet export ./handoff.signet --handoff
-signet-core --dir ./wallet-new restore ./handoff.signet --resume-handoff
-signet-core --dir ./wallet-new migrate-service --service-url https://new-box.example/a2a --rotate-key</pre>
-<h2>Rename the DID domain</h2><pre>signet-core --dir ./wallet-new migrate-domain --new-address https://new-home.example --service-url https://new-home.example/a2a --rotate-key</pre>
+<h2>Back up a stopped wallet</h2><pre>signet --dir ./wallet export ./backup.signet
+signet --dir ./wallet-new restore ./backup.signet</pre>
+<h2>Hand off to another host</h2><pre>signet --dir ./wallet export ./handoff.signet --handoff
+signet --dir ./wallet-new restore ./handoff.signet --resume-handoff
+signet --dir ./wallet-new migrate-service --service-url https://new-box.example/a2a --rotate-key</pre>
+<h2>Rename the DID domain</h2><pre>signet --dir ./wallet-new migrate-domain --new-address https://new-home.example --service-url https://new-home.example/a2a --rotate-key</pre>
 <p>Publish the updated DID log before sending requests to the destination. Verify active and revoked grants there.</p>"""
 
 

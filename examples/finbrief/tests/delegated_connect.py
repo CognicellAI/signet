@@ -25,7 +25,7 @@ def rejected(fn):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live-config", required=True)
-    parser.add_argument("--binary", default=REPO / "target/debug/signet-core")
+    parser.add_argument("--binary", default=REPO / "target/debug/signet")
     args = parser.parse_args()
     args.overview_port, args.port, args.wallet_port, args.week_seconds = port(), port(), port(), 604800
     os.umask(0o077)

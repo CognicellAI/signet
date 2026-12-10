@@ -9,7 +9,7 @@
 
 An owner should be able to say, “This external agent—even one operated by someone else—may perform these exact operations, within these call, spend, and time limits, and ask my device before doing anything sensitive.” The agent can run anywhere. The wallet can run in the cloud, on a home server, on a phone, or backed by dedicated hardware. The owner can narrow limits, approve in one tap, revoke permission instantly, or move the wallet to another host or domain while retaining cryptographic continuity.
 
-Signet v3 pairs **one lightweight deterministic Rust core (`signet-core`, zero LLM in the trust path, best-effort minimal footprint)** with **one strict A2A 1.0 JSON-RPC surface** (`/.well-known/agent-card.json` + `/a2a`), **content-bound request proofs (`RFC 9421` + `RFC 9530` `Content-Digest` as the primary profile per [ADR-0015](docs/decisions/0015-rfc9421-http-message-signatures.md), plus `request-proof+jwt`)**, **one pluggable `CapabilityAdapter` seam**, and **stateless 5-Ws OpenTelemetry observability ([ADR-0008](docs/decisions/0008-wallet-security-observability.md))**:
+Signet v3 pairs **one lightweight deterministic Rust core (`signet`, zero LLM in the trust path, best-effort minimal footprint)** with **one strict A2A 1.0 JSON-RPC surface** (`/.well-known/agent-card.json` + `/a2a`), **content-bound request proofs (`RFC 9421` + `RFC 9530` `Content-Digest` as the primary profile per [ADR-0015](docs/decisions/0015-rfc9421-http-message-signatures.md), plus `request-proof+jwt`)**, **one pluggable `CapabilityAdapter` seam**, and **stateless 5-Ws OpenTelemetry observability ([ADR-0008](docs/decisions/0008-wallet-security-observability.md))**:
 
 - **`WalletExecuted` adapters** (e.g., `stripe.refund.create.v1`, `github.issue.comment.v1`): the wallet constructs the upstream HTTP request from scratch from validated typed inputs, injects the owner's credential only at dispatch through a hardened SSRF-safe `EgressClient`, tracks cumulative budgets atomically, and returns only allowlisted output fields.
 - **`TargetEnforced` adapters** (e.g., `s3.presign.get.v1`): the wallet mints a short-lived cryptographic capability (such as a 60-second pure-Rust AWS SigV4 presigned URL) enforced mathematically by the downstream provider or verifier, redacting expired artifacts without silent re-minting.
@@ -34,7 +34,7 @@ See [Comparing agent authorization approaches](docs/comparing-approaches.md) for
 ```bash
 cargo test --locked --all-features
 cargo clippy --locked --all-features --all-targets -- -D warnings
-cargo build --release --locked --bin signet-core
+cargo build --release --locked --bin signet
 uv run --script scripts/verify-wire.py
 ```
 
@@ -64,7 +64,7 @@ A minimal distroless-style runtime container (`debian:bookworm-slim`, non-root u
 ```bash
 docker pull ghcr.io/cognicellai/signet:0.2.0
 # Or build locally:
-# docker build -t signet-core .
+# docker build -t signet .
 docker run --rm ghcr.io/cognicellai/signet:0.2.0 --help
 ```
 

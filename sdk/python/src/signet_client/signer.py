@@ -160,7 +160,7 @@ class SignetCliSigner:
     agent_did: str
     directory: Path
     passphrase_file: Path = field(repr=False)
-    binary: str = "signet-core"
+    binary: str = "signet"
 
     async def sign_request(self, wallet_did: str, raw_body: bytes) -> str:
         result = await invoke_core(

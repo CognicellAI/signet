@@ -4,6 +4,7 @@ pub mod custody;
 pub mod discovery;
 pub mod identity;
 pub mod owner;
+pub mod owner_cli;
 pub mod pdp;
 pub mod policy;
 pub mod providers;

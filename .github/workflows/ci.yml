@@ -72,8 +72,8 @@ jobs:
         with:
           python-version: '3.11'
       - uses: astral-sh/setup-uv@v5
-      - name: Build signet-core and sdk_fixture
-        run: cargo build --locked --bin signet-core --example sdk_fixture
+      - name: Build signet and sdk_fixture
+        run: cargo build --locked --bin signet --example sdk_fixture
       - name: Verify wire fixtures
         run: uv run --script scripts/verify-wire.py
       - name: Run Python unit tests (scripts & FinBrief)
@@ -81,13 +81,13 @@ jobs:
       - name: Test Python SDK and runtime adapters
         env:
           PYTHONPATH: ${{ github.workspace }}/sdk/python/examples
-          SIGNET_CORE: ${{ github.workspace }}/target/debug/signet-core
+          SIGNET_CORE: ${{ github.workspace }}/target/debug/signet
         run: |
           uv pip install --system pytest pytest-asyncio -e ./sdk/python -e ./adapters/google_adk -e ./adapters/langchain
           python3 -m pytest sdk/python/tests adapters/google_adk/tests adapters/langchain/tests
       - name: Test Owner Companion (separate dependency environment)
         env:
-          SIGNET_CORE: ${{ github.workspace }}/target/debug/signet-core
+          SIGNET_CORE: ${{ github.workspace }}/target/debug/signet
         run: |
           uv pip install --system pytest pytest-asyncio -e './sdk/owner[web]'
           python3 -m pytest sdk/owner/tests

@@ -29,7 +29,7 @@ class CardVerifier(Protocol):
 
 
 class RustCliVerifier:
-    def __init__(self, binary="signet-core"):
+    def __init__(self, binary="signet"):
         self.binary = binary
 
     async def inspect(self, wallet, endpoint):

@@ -77,7 +77,7 @@ impl Comment {
         );
         Ok(client
             .post(destination)
-            .header("User-Agent", "signet-core")
+            .header("User-Agent", "signet")
             .json(&json!({"body": self.body}))
             .build()?)
     }
