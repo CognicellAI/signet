@@ -16,21 +16,7 @@ cargo build --locked --bin signet-core --bin signet-owner
 export PATH="$PWD/target/debug:$PATH"
 ~~~
 
-## Fast path: one-command tour
-
-Run the entire lifecycle end to end in a disposable `./signet-journey` directory:
-
-~~~sh
-signet-owner journey --channel C0123ABCDEF
-~~~
-
-It prompts for your Slack bot token, runs all stages against the live Slack API, and prints each result.
-
----
-
-## Step by step
-
-Run each owner command yourself. Replace `<CHANNEL_ID>`, `<WALLET_DID>`, `<AGENT_DID>`, `<GRANT_ID>`, and `<TASK_ID>` with the values printed by the previous command.
+Replace `<CHANNEL_ID>`, `<WALLET_DID>`, `<AGENT_DID>`, `<GRANT_ID>`, and `<TASK_ID>` with the values printed by the previous command.
 
 ### 1. Initialize and start your wallet
 
