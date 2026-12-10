@@ -802,7 +802,7 @@ async fn starter_policy_fixtures() -> Result<()> {
 }
 
 fn policy_cli(wallet_dir: &Path, args: &[&str]) -> Result<std::process::Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_signet-core"))
+    Ok(Command::new(env!("CARGO_BIN_EXE_signet"))
         .arg("--dir")
         .arg(wallet_dir)
         .arg("--passphrase-file")

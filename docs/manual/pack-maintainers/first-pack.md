@@ -13,7 +13,7 @@ A pack maintainer translates a provider's published API or MCP catalog into revi
    Complete each selected manifest with `grant_target_schema`, `target_matchers`, `budget_field`, `target_ref_template`, and PII-safe `output_projection`. Test an allowed call, a denied target, extra private upstream fields, and missing required fields. See [Review a provider's operations](review.md).
 3. **Publish a versioned, signed pack (`signet-import publish`).**
    Generate `pack.json` and member `<op>.json` files, signed with your publisher `did:webvh` wallet (or unsigned for local testing). Publish the expected publisher DID alongside the pack.
-4. **Verify installation as an owner (`signet-core pack add`).**
+4. **Verify installation as an owner (`signet pack add`).**
    Install the pack in a test wallet (`--publisher <did>` or `--allow-unsigned`), confirm the receipt and zero-grant default, connect a test credential, list `discovery-safe` operations, and run one allowed and one denied invocation.
 5. **Re-import and diff on provider updates (`signet-import diff`).**
    Compare new complete inventories against your reviewed baseline to detect added, changed, and removed provider operations while preserving existing owner grant pins. See [Ship updates and handle provider changes](releases.md).

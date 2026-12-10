@@ -7,7 +7,7 @@ The client pairs with a Signet wallet, discovers callable operations from a veri
 From the Signet checkout, with Python 3.11 or later and a Rust toolchain already installed:
 
 ```sh
-cargo build --locked --bin signet-core --example sdk_fixture
+cargo build --locked --bin signet --example sdk_fixture
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install ./sdk/python
@@ -21,13 +21,13 @@ The terminal plays the wallet owner in this example. It exercises the actual Con
 ## Integrate the client
 
 - Construct `LocalKeySigner` with the Ed25519 or P-256 authentication key for the agent DID. `SignetCliSigner` can use an existing Signet signing directory. `HttpProofSigner` accepts a remote signer's request and response functions. The HTTP signer receives the body digest and uses the caller-configured service authentication.
-- Pass the signer to `DirectA2aTransport` with an asynchronous `httpx` client. Use `verify_peer()` before contacting an HTTPS wallet. The default verifier runs the installed `signet-core` for DID history and card verification. `verify_local_peer()` is the explicit numeric-loopback path.
+- Pass the signer to `DirectA2aTransport` with an asynchronous `httpx` client. Use `verify_peer()` before contacting an HTTPS wallet. The default verifier runs the installed `signet` for DID history and card verification. `verify_local_peer()` is the explicit numeric-loopback path.
 - Use `ConnectAttempt` to sign the application's challenge and verify the wallet's return proof. Keep the challenge in the user's session and consume it once. Persist single-use state in the application if the callback can reach several workers.
 - Pass the verified history to `discover()`. The returned operations describe requestable capabilities. Submit one with `invoke()` and a caller-generated business request ID. Persist that ID and use it again for a retry of the same invocation. Allocate a fresh ID for a new operation.
 - When a task returns `TASK_STATE_AUTH_REQUIRED`, surface the wallet approval and retain the task ID. Retrieve it with `get_task()` or consume `subscribe()` to observe its updates. `TaskOutcome` carries the wire state, task and context IDs, artifact, and any reason.
 - A governed host can supply its own `A2aTransport`. It must return the digest of the final request authenticated by the wallet, including if a signing gateway serializes it again. The application or an authorized signer still signs Connect separately.
 
-`signet-core init --agent-jwk-stdin` supports provisioning a fresh standalone identity with an existing Ed25519 key. Pass the private JWK on stdin and supply a private passphrase file. The CLI seals a copy in the agent directory and writes the public DID log. The Python signer can reuse its original key in process.
+`signet init --agent-jwk-stdin` supports provisioning a fresh standalone identity with an existing Ed25519 key. Pass the private JWK on stdin and supply a private passphrase file. The CLI seals a copy in the agent directory and writes the public DID log. The Python signer can reuse its original key in process.
 
 ## Reproduce interoperability checks
 

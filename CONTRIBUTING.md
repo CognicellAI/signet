@@ -33,7 +33,7 @@ uv run --script scripts/verify-wire.py
 If you modify `sdk/python/` or `adapters/`:
 
 ```bash
-cargo build --locked --bin signet-core --example sdk_fixture
+cargo build --locked --bin signet --example sdk_fixture
 python3 -m pytest sdk/python/tests adapters/google_adk/tests adapters/langchain/tests
 ```
 

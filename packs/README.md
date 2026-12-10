@@ -66,7 +66,7 @@ Mock fixtures prove that the wallet constructs the expected request, enforces bo
 `manifest inspect` renders the deterministic authority summary straight from the pinned digest — the same view the owner gets before approving a grant:
 
 ```sh
-target/release/signet-core manifest inspect packs/linear/linear.issue.read.v3.json
+target/release/signet manifest inspect packs/linear/linear.issue.read.v3.json
 ```
 
 The summary has four sections: the **upstream call** (method, origin, path template or MCP tool and protocol version, credential scheme, idempotency header), the **grant bounds** (matchers, budget field, step-up rules, preflight), the **caller-chosen inputs** (every input the caller may pick freely, with its schema bounds and destination such as `json_body:/body`), and the **disclosed upstream fields** (`output_label ← /upstream/pointer`, including list projections with `max_items`).
@@ -103,10 +103,10 @@ A remote MCP server works with the declarative engine when it meets this envelop
 Run these commands from the repository root. Use an initialized, stopped wallet. The wallet passphrase prompt can also read an owner-only file via the global `--passphrase-file` option.
 
 ```sh
-cargo build --locked --release --bin signet-core
+cargo build --locked --release --bin signet
 cargo build --locked --features import --bin signet-import
-target/release/signet-core --dir "$wallet" manifest add tests/fixtures/packs/github/github.issue.read.v1.json
-target/release/signet-core --dir "$wallet" manifest add tests/fixtures/packs/github/github.issue.comment.v1.json
+target/release/signet --dir "$wallet" manifest add tests/fixtures/packs/github/github.issue.read.v1.json
+target/release/signet --dir "$wallet" manifest add tests/fixtures/packs/github/github.issue.comment.v1.json
 ```
 
 Each installation prints the SHA-256 digest of the canonical JSON. A repeated installation of an identical definition is safe. Changed semantics require a new operation name/version. An installed definition can replace a built-in provider operation only after its active grants and pending work have cleared. The S3 signing primitive is reserved.
@@ -118,7 +118,7 @@ The wallet stores the digest on new grants, verifies it against the operation re
 For a bearer, custom header key, Basic credential, or pasted OAuth refresh token, feed the credential JSON to the local CLI on stdin. Protect the source file as a secret. The CLI prints the account summary. A running wallet accepts the same credential object inside `{"handle":"alice-github","credential":…}` at the authenticated owner endpoint `POST /api/v1/accounts`.
 
 ```sh
-target/release/signet-core --dir "$wallet" account add alice-github < "$private_credential_file"
+target/release/signet --dir "$wallet" account add alice-github < "$private_credential_file"
 ```
 
 A GitHub bearer credential uses this shape:

@@ -17,7 +17,7 @@ from signet_client.verifier import discovery_extension, operation_schema, run_co
 
 
 async def _verify(command, *options, evidence=None):
-    return await run_core("signet-core", command, *options, evidence=evidence)
+    return await run_core("signet", command, *options, evidence=evidence)
 
 
 @dataclass(frozen=True)

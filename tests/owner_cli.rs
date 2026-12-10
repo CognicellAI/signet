@@ -45,18 +45,19 @@ async fn init_wallet(dir: &Path, address: &str) -> Result<LocalIdentity> {
 }
 
 fn run_cli(dir: &Path, owner_addr: &SocketAddr, args: &[&str]) -> Result<Value> {
-    let output = Command::new(env!("CARGO_BIN_EXE_signet-owner"))
+    let output = Command::new(env!("CARGO_BIN_EXE_signet"))
         .arg("--dir")
         .arg(dir)
         .arg("--owner-url")
         .arg(format!("http://{owner_addr}/api/v1"))
+        .arg("owner")
         .args(args)
         .output()?;
     let stdout = String::from_utf8(output.stdout)?;
     let stderr = String::from_utf8(output.stderr)?;
     anyhow::ensure!(
         output.status.success(),
-        "signet-owner {:?} failed: {stderr}{stdout}",
+        "signet {:?} failed: {stderr}{stdout}",
         args
     );
     if stdout.trim().is_empty() {

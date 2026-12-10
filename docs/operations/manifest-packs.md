@@ -11,8 +11,8 @@ Use `packs/<provider>/` for reviewed manifests and their pack index. The `publis
 The repository includes a local Linear pack containing the reviewed issue create and read operations. On a stopped, initialized development wallet, run the following from the repository root.
 
 ```sh
-cargo build --locked --bin signet-core
-target/debug/signet-core --dir "$wallet" pack add packs/linear --allow-unsigned
+cargo build --locked --bin signet
+target/debug/signet --dir "$wallet" pack add packs/linear --allow-unsigned
 ```
 
 The receipt includes the pack ID, version and index digest. Use `--allow-unsigned` only when you already trust the local files. For a signed pack, supply the publisher DID you expect. A missing signature, a different publisher, a changed manifest or a conflicting version rejects the whole installation. [Linear pack index](../../packs/linear/pack.json)
@@ -30,10 +30,10 @@ work=$(mktemp -d)
   --manifest tests/fixtures/packs/github/github.issue.read.v1.json --out "$work/reviewed.json"
 "$importer" publish "$work/reviewed.json" --pack-id github --version 1 \
   --manifests tests/fixtures/packs/github --publisher-wallet "$publisher_wallet" --out "$work/github"
-target/debug/signet-core --dir "$wallet" pack add "$work/github" --publisher "$publisher_did"
+target/debug/signet --dir "$wallet" pack add "$work/github" --publisher "$publisher_did"
 ```
 
-The publisher wallet is an initialized Signet signing identity. The CLI prompts for its passphrase or accepts an owner-only passphrase file. Omit `--publisher-wallet` to build a local unsigned pack. For offline DID verification add `--history-dir DIR` during installation and place the validated publisher history under the filename returned by `signet-core --dir "$wallet" history-name "$publisher_did"`. With `--history-dir` set, pack verification fails if the publisher history is missing from that directory. This also applies to signed packs installed through the running owner API. Omitting `--history-dir` allows Signet to resolve the expected publisher’s history over HTTPS.
+The publisher wallet is an initialized Signet signing identity. The CLI prompts for its passphrase or accepts an owner-only passphrase file. Omit `--publisher-wallet` to build a local unsigned pack. For offline DID verification add `--history-dir DIR` during installation and place the validated publisher history under the filename returned by `signet --dir "$wallet" history-name "$publisher_did"`. With `--history-dir` set, pack verification fails if the publisher history is missing from that directory. This also applies to signed packs installed through the running owner API. Omitting `--history-dir` allows Signet to resolve the expected publisher’s history over HTTPS.
 
 For MCP, provide a stable label identifying the account, tenant and authorized scopes. Reference the environment variable holding the catalog credential. The importer performs session initialization and reads every catalog page visible to that identity. It issues discovery requests only. OpenAPI imports accept a local document or static HTTPS URL.
 

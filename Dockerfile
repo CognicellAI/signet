@@ -3,7 +3,7 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src src
 COPY migrations migrations
-RUN cargo build --locked --release --bin signet-core
+RUN cargo build --locked --release --bin signet
 
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
 LABEL org.opencontainers.image.title="Signet" \
@@ -11,6 +11,6 @@ LABEL org.opencontainers.image.title="Signet" \
       org.opencontainers.image.source="https://github.com/CognicellAI/signet" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=build /build/target/release/signet-core /usr/local/bin/signet-core
+COPY --from=build /build/target/release/signet /usr/local/bin/signet
 USER 65532:65532
-ENTRYPOINT ["signet-core"]
+ENTRYPOINT ["signet"]

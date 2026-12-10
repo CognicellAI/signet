@@ -196,7 +196,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--live-config", help="private JSON for a delegated HTTP signer and remote A2A peer agent")
     mode.add_argument("--mock-agent", action="store_true", help="local DID signer and deterministic analyzer")
-    parser.add_argument("--binary", default=REPO / "target/debug/signet-core")
+    parser.add_argument("--binary", default=REPO / "target/debug/signet")
     parser.add_argument("--overview-port", type=int, default=8787)
     parser.add_argument("--port", type=int, default=8788)
     parser.add_argument("--wallet-port", type=int, default=8789)

@@ -187,7 +187,7 @@ async def run(args):
 
 def parser():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--core", default="target/debug/signet-core")
+    cli.add_argument("--core", default="target/debug/signet")
     cli.add_argument("--fixture", default="target/debug/examples/sdk_fixture")
     cli.add_argument(
         "--yes",

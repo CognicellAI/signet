@@ -1,6 +1,6 @@
 [package]
 name = "signet-core"
-default-run = "signet-core"
+default-run = "signet"
 version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -61,6 +61,10 @@ import = ["dep:serde_yaml_ng"]
 [dependencies.serde_yaml_ng]
 version = "0.10"
 optional = true
+
+[[bin]]
+name = "signet"
+path = "src/main.rs"
 
 [[bin]]
 name = "signet-import"

@@ -24,5 +24,5 @@ async def invoke_core(binary, directory, command, *options, data=b""):
                 pass
             await process.wait()
     if process.returncode:
-        raise ValueError(f"signet-core {command} failed")
+        raise ValueError(f"signet {command} failed")
     return output

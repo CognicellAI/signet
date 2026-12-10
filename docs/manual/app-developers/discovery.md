@@ -14,7 +14,7 @@ for op in operations:
 
 Behind the scenes, `client.discover(history)`:
 1. Sends a signed `GetExtendedAgentCard` JSON-RPC request with a fresh random `id`.
-2. Delegates card verification to `RustCliVerifier` (`signet-core verify-discovery`), checking the wallet's DID signature, `wallet_did`, `agent_did`, exact `request_sha256`, and short-lived `expires_at` (`<= 60s`).
+2. Delegates card verification to `RustCliVerifier` (`signet verify-discovery`), checking the wallet's DID signature, `wallet_did`, `agent_did`, exact `request_sha256`, and short-lived `expires_at` (`<= 60s`).
 3. Rejects catalogs exceeding 32 operations, duplicate operation names, open schemas (`additionalProperties != false`), or unsafe descriptions (`> 256` chars or control characters).
 
 Each returned entry includes:

@@ -896,7 +896,7 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     let password_file = dir.path().join("migration.pass");
     transfer::private_write(&password_file, b"test-passphrase-15chars", false)?;
     let migration = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_signet-core"))
+        Command::new(env!("CARGO_BIN_EXE_signet"))
             .env_clear()
             .env("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
             .env("SIGNET_LOG", "json")

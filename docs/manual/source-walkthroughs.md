@@ -8,7 +8,7 @@ These exercises run in a disposable development environment. Use them to reprodu
 Run these commands from a Signet checkout. You need Rust with Cargo and Python 3.11 or later. The example starts its own wallet and provider on loopback and removes the disposable wallet when it exits. It needs no provider account or model key.
 
 ```sh
-cargo build --locked --bin signet-core --example sdk_fixture
+cargo build --locked --bin signet --example sdk_fixture
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install ./sdk/python
@@ -26,7 +26,7 @@ This exercise puts the owner prompts and the simulated caller in one terminal. I
 From a Signet checkout with Rust and Python 3.11 or later:
 
 ```sh
-cargo build --locked --bin signet-core --example sdk_fixture
+cargo build --locked --bin signet --example sdk_fixture
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install ./sdk/python
@@ -40,10 +40,10 @@ Confirm pairing, then approve two reads of resource 7 within five minutes. The s
 From a Signet checkout with Rust and Cargo:
 
 ```sh
-cargo build --locked --features import --bin signet-import --bin signet-core
+cargo build --locked --features import --bin signet-import --bin signet
 work=$(mktemp -d)
 imp=target/debug/signet-import
-core=target/debug/signet-core
+core=target/debug/signet
 "$imp" inventory openapi tests/fixtures/import/github-issue.json --out "$work/inventory.json"
 "$imp" review "$work/inventory.json" --source-id issues/get \
   --manifest tests/fixtures/tests/fixtures/packs/github/github.issue.read.v1.json --out "$work/reviewed.json"
@@ -74,12 +74,12 @@ This example is for someone operating the wallet process. Loopback addresses ref
 From the repository root, use an unused directory and choose a passphrase at the prompt. This example uses a placeholder identity address and a loopback service for local inspection.
 
 ```sh
-cargo build --locked --bin signet-core
+cargo build --locked --bin signet
 wallet="$HOME/signet-manual-wallet"
-target/debug/signet-core --dir "$wallet" init \
+target/debug/signet --dir "$wallet" init \
   --address https://wallet.example.org \
   --service-url http://127.0.0.1:8090/a2a
-target/debug/signet-core --dir "$wallet" serve \
+target/debug/signet --dir "$wallet" serve \
   --public-url http://127.0.0.1:8090
 ```
 

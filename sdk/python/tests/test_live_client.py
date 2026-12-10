@@ -18,7 +18,7 @@ from signet_client import RpcError
 async def test_approval_idempotency_stream_and_strict_integers():
     target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
     async with local_wallet(
-        str(target / "signet-core"), str(target / "examples/sdk_fixture")
+        str(target / "signet"), str(target / "examples/sdk_fixture")
     ) as (
         setup,
         owner,
@@ -102,7 +102,7 @@ async def test_approval_idempotency_stream_and_strict_integers():
 async def test_provider_outcome_and_expired_artifact():
     target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
     async with local_wallet(
-        str(target / "signet-core"), str(target / "examples/sdk_fixture")
+        str(target / "signet"), str(target / "examples/sdk_fixture")
     ) as (
         setup,
         owner,

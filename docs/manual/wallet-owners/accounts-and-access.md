@@ -11,7 +11,7 @@ Install a publisher-signed pack either while the wallet is stopped or live over 
 
 ```sh
 # Stopped wallet (verifies publisher did:webvh signature)
-signet-core --dir "$wallet" pack add ./github --publisher "$publisher_did"
+signet --dir "$wallet" pack add ./github --publisher "$publisher_did"
 
 # Or live on a running wallet (:8091)
 curl --fail-with-body -sS -X POST \
@@ -25,7 +25,7 @@ Installing a pack creates **zero grants** and **zero discovery listings**. For l
 
 ## 2. Connect a provider account
 
-Static credentials (`http_auth` bearer, custom header key, Basic, pasted OAuth2 refresh profile, or AWS S3 keys) can be sealed offline with `signet-core account add <handle>` or while running via `POST /api/v1/accounts`.
+Static credentials (`http_auth` bearer, custom header key, Basic, pasted OAuth2 refresh profile, or AWS S3 keys) can be sealed offline with `signet account add <handle>` or while running via `POST /api/v1/accounts`.
 
 For providers supporting OAuth 2.1 + PKCE discovery, start authorization from the Owner Control API:
 

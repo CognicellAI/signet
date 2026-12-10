@@ -14,11 +14,11 @@ scaffold → curate (the squeeze) → pack-build → pack-fixtures → verify-pa
 **Prerequisites:** Rust + Cargo; Python 3.11+, `curl`, `jq` (live stage); the binaries built from the repository root:
 
 ~~~sh
-cargo build --locked --bin signet-core
+cargo build --locked --bin signet
 cargo build --locked --features import --bin signet-import
 ~~~
 
-All commands run from the repository root. An initialized wallet (`signet-core --dir "$wallet" init --address https://your-wallet.example`) is needed only for the live stage. Deep references — the [pack guide](../../packs/README.md) (conventions, MCP compatibility matrix), the [trial protocol](../../docs/operations/onboarding-trial.md) (known frictions, evidence rules) — are consulted on demand, not read start to finish.
+All commands run from the repository root. An initialized wallet (`signet --dir "$wallet" init --address https://your-wallet.example`) is needed only for the live stage. Deep references — the [pack guide](../../packs/README.md) (conventions, MCP compatibility matrix), the [trial protocol](../../docs/operations/onboarding-trial.md) (known frictions, evidence rules) — are consulted on demand, not read start to finish.
 
 ## 1. Scaffold
 
@@ -51,7 +51,7 @@ For each kept operation: fill `operation` (`<provider>.<verb>.v1`), `description
 **Review your own curation as an owner** before finishing:
 
 ~~~sh
-signet-core manifest inspect packs/<name>/<op>.json --plain
+signet manifest inspect packs/<name>/<op>.json --plain
 ~~~
 
 Read the card and answer the three questions in one pass: what the agent freely chooses, what the owner pins, what fields leave the provider. A surprising card means a wrong manifest. **Done when:** every TODO is resolved, and each card answers the three questions correctly.

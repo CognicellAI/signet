@@ -7,8 +7,8 @@ Signet v3 runs as one single-binary Rust process per wallet directory (`0700`). 
 ```sh
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
-cargo build --release --locked --bin signet-core
-SIGNET=./target/release/signet-core
+cargo build --release --locked --bin signet
+SIGNET=./target/release/signet
 
 "$SIGNET" --dir ./alice init \
   --address https://wallet.example.org/alice \
@@ -98,7 +98,7 @@ When a call triggers `TASK_STATE_AUTH_REQUIRED` (either JIT grant or `$42.00 > $
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 uv run --script scripts/verify-wire.py
-python3 examples/finbrief/run.py --binary target/release/signet-core --mock-agent
+python3 examples/finbrief/run.py --binary target/release/signet --mock-agent
 ```
 
 Use the [FinBrief guide](../../examples/finbrief/README.md) to run the same workflow with a delegated HTTP signer and remote A2A peer agent.

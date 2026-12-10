@@ -12,7 +12,7 @@ Run a local Signet wallet, inspect and install the Slack pack, seal your Slack b
 Build the two binaries once and put them on `PATH`:
 
 ~~~sh
-cargo build --locked --bin signet-core --bin signet-owner
+cargo build --locked --bin signet --bin signet-owner
 export PATH="$PWD/target/debug:$PATH"
 ~~~
 
@@ -22,8 +22,8 @@ Replace `<CHANNEL_ID>`, `<WALLET_DID>`, `<AGENT_DID>`, `<GRANT_ID>`, and `<TASK_
 
 ~~~sh
 mkdir -p ./mirror
-signet-core --dir ./wallet init --address https://alice.example
-signet-core --dir ./wallet serve --history-dir ./mirror &
+signet --dir ./wallet init --address https://alice.example
+signet --dir ./wallet serve --history-dir ./mirror &
 ~~~
 
 `init` prompts for a passphrase (15+ characters) and prints `<WALLET_DID>`. `serve` starts the Owner Control API on `127.0.0.1:8091` (token in `./wallet/owner.token`) and the public A2A endpoint on `127.0.0.1:8090`.
@@ -52,8 +52,8 @@ This prompts privately for your `xoxb-…` bot token (or pass `--token-file ~/.s
 Create a local caller identity, mirror its public `did.jsonl` into `./mirror` so offline localhost pairing can verify it, and complete the signed Connect handshake:
 
 ~~~sh
-signet-core --dir ./agent init --address https://bob.example
-cp ./agent/did.jsonl "./mirror/$(signet-core --dir ./wallet history-name <AGENT_DID>)"
+signet --dir ./agent init --address https://bob.example
+cp ./agent/did.jsonl "./mirror/$(signet --dir ./wallet history-name <AGENT_DID>)"
 
 signet-owner --dir ./agent pair-start --wallet-did <WALLET_DID> --out ./connect.json
 signet-owner --dir ./wallet pair --request ./connect.json
@@ -146,7 +146,7 @@ Any further invocation on `<GRANT_ID>` fails immediately while your Slack token 
 
 ### Clean up
 
-Stop the background `signet-core serve` process (`fg` then `Ctrl-C`) and remove the scratch files:
+Stop the background `signet serve` process (`fg` then `Ctrl-C`) and remove the scratch files:
 
 ~~~sh
 rm -rf ./wallet ./agent ./mirror ./connect.json

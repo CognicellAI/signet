@@ -1001,7 +1001,7 @@ impl MetricsRegistry {
             "resourceMetrics": [{
                 "resource": { "attributes": resource_attrs },
                 "scopeMetrics": [{
-                    "scope": { "name": "signet-core", "version": env!("CARGO_PKG_VERSION") },
+                    "scope": { "name": "signet", "version": env!("CARGO_PKG_VERSION") },
                     "metrics": metrics,
                 }]
             }]
@@ -1608,7 +1608,7 @@ async fn flush_spans(
             "resourceSpans": [{
                 "resource": { "attributes": resource_attrs },
                 "scopeSpans": [{
-                    "scope": { "name": "signet-core", "version": env!("CARGO_PKG_VERSION") },
+                    "scope": { "name": "signet", "version": env!("CARGO_PKG_VERSION") },
                     "spans": spans,
                 }]
             }]
@@ -1633,7 +1633,7 @@ async fn flush_logs(
             "resourceLogs": [{
                 "resource": { "attributes": resource_attrs },
                 "scopeLogs": [{
-                    "scope": { "name": "signet-core", "version": env!("CARGO_PKG_VERSION") },
+                    "scope": { "name": "signet", "version": env!("CARGO_PKG_VERSION") },
                     "logRecords": records,
                 }]
             }]

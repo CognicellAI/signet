@@ -120,7 +120,7 @@ impl StripeRefund {
         );
         Ok(client
             .get(destination)
-            .header("User-Agent", "signet-core")
+            .header("User-Agent", "signet")
             .build()?)
     }
 
@@ -151,7 +151,7 @@ impl StripeRefund {
 
         Ok(client
             .post(destination)
-            .header("User-Agent", "signet-core")
+            .header("User-Agent", "signet")
             .header(
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",

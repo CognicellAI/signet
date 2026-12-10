@@ -21,7 +21,7 @@ from signet_client.transport import read_bounded
 
 
 def add_peer_arguments(parser):
-    parser.add_argument("--core", default="signet-core")
+    parser.add_argument("--core", default="signet")
     parser.add_argument("--wallet", required=True, help="Trusted wallet DID")
     parser.add_argument("--endpoint", required=True, help="Wallet HTTPS /a2a URL")
     parser.add_argument("--agent", required=True, help="Calling agent DID")

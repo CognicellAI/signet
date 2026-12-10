@@ -8,7 +8,7 @@ Start with a user's request and the wallet they selected. The app can be a web b
 Every caller authenticates with a `did:webvh` identity (`EdDSA` Ed25519 or `ES256` P-256). For standalone Python apps, generate an Ed25519 keypair and initialize its `did:webvh` log once:
 
 ```sh
-signet-core --dir ./agent-id --passphrase-file ./agent.pass init \
+signet --dir ./agent-id --passphrase-file ./agent.pass init \
   --address https://agent.example.com --agent-jwk-stdin < agent-key.jwk.json
 ```
 
@@ -30,7 +30,7 @@ from signet_client import (
 )
 
 signer = LocalKeySigner(agent_did, ed25519_private_key)
-verifier = RustCliVerifier("signet-core")
+verifier = RustCliVerifier("signet")
 
 async with httpx.AsyncClient() as http:
     client = SignetClient(
@@ -63,12 +63,12 @@ Hand `signed_connect` to the owner's Wallet UI (`POST /api/v1/connect/inspect` â
 
 ## 3. Choose a signer and transport mode
 
-`signet-client` separates **verification** (`RustCliVerifier`, using `signet-core` once per pairing/discovery) from **signing and transport**:
+`signet-client` separates **verification** (`RustCliVerifier`, using `signet` once per pairing/discovery) from **signing and transport**:
 
 | Deployment shape | Signer / Transport | When to use |
 | --- | --- | --- |
 | Standalone Python app | `LocalKeySigner` + `DirectA2aTransport` | Single-tenant or trusted host process signing RFC 9421 + RFC 9530 headers in memory (under 1 ms, zero external signer; `profile="bearer"` opts back into `request-proof+jwt`). |
-| Existing `signet-core` agent dir | `SignetCliSigner` + `DirectA2aTransport` | Reusing a passphrase-sealed `wallet.age` agent identity via CLI (`sign-request --rfc9421`). |
+| Existing `signet` agent dir | `SignetCliSigner` + `DirectA2aTransport` | Reusing a passphrase-sealed `wallet.age` agent identity via CLI (`sign-request --rfc9421`). |
 | Remote signing API (e.g. delegated signer, KMS) | `HttpProofSigner` + `DirectA2aTransport(profile="bearer")` | Keys stay in an external HTTPS signing service; `HttpProofSigner` receives `(agent_did, wallet_did, content_sha256)`. |
 | Outbound signing gateway | Custom `A2aTransport` | Your runtime sends workload-authenticated JSON-RPC to an egress gateway that hashes the final serialized body and attaches RFC 9421 `Signature`/`Content-Digest` headers (or the bearer proof) on the wire. |
 

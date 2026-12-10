@@ -33,7 +33,7 @@ Ship a **`signet-owner` Python package** (typed Owner Control API client + SSE c
 ### Scope guardrails (what this proposal deliberately does *not* do)
 - **No new trust surface:** the UI/CLI bind to loopback like `:8091` itself; remote access remains the operator's reverse-proxy decision (out of scope, documented only).
 - **No wallet-key custody in the UI:** the companion never sees `wallet.age` or passphrases; it holds only the ephemeral `owner.token`.
-- **No engine changes:** no `--owner-ui` flag on `signet-core` (the headless, no-HTML guarantee in `src/owner.rs` is preserved); the BFF ships in the `signet-owner` package.
+- **No engine changes:** no `--owner-ui` flag on `signet` (the headless, no-HTML guarantee in `src/owner.rs` is preserved); the BFF ships in the `signet-owner` package.
 - **No FinBrief changes:** `examples/finbrief/` remains as-is; the companion is a separate, reusable app.
 
 ## 3. Owner Web UI: Screens & Flows
@@ -48,7 +48,7 @@ Each screen maps 1:1 to existing `:8091` endpoints (see `docs/manual/reference/o
 6. **Grants** — `GET /grants` with usage/budget/expiry bars, one-click `POST /grants/{id}/revoke`.
 7. **Approvals inbox (primary screen)** — live `TASK_STATE_AUTH_REQUIRED` cards show the action summary, target, requester DID and origin, and applicable limits. The owner can approve, narrow, or deny a new grant. For step-up on an existing grant the owner can approve or deny the invocation under its current limits.
 8. **Policies** — `GET/POST/DELETE /api/v1/policies` with a Rego editor (syntax check feedback from install errors), `wallet_labels` / `agent_labels` editors, and AuthZEN `pdp_mode`/`pdp_url` configuration.
-9. **Backup & migration runbook** — copy-pasteable `signet-core export` / `restore --handoff` / `migrate-service` / `migrate-domain` command sequences (these require a stopped wallet and the wallet passphrase, so the UI guides the owner through them in a terminal rather than executing them itself).
+9. **Backup & migration runbook** — copy-pasteable `signet export` / `restore --handoff` / `migrate-service` / `migrate-domain` command sequences (these require a stopped wallet and the wallet passphrase, so the UI guides the owner through them in a terminal rather than executing them itself).
 
 ### UX invariants (security-critical)
 - **Approval cards must render** the parsed `target_ref`/`summarize_args` output, requester identity, and exact requested bounds—never raw JSON blobs. Join `GET /api/v1/tasks` with `GET /api/v1/agents` (by `iss`) to display `app_origin` / `account_label`, since task rows do not carry them.
@@ -75,7 +75,7 @@ Subcommands: `watch`, `tasks ls|approve|deny`, `grants ls|revoke`, `packs ls|add
 
 | Gate | Scope | Verification |
 |---|---|---|
-| **Gate 1 — `signet-owner` package** | Typed `OwnerClient` + SSE stream + models for every `:8091` route; typed errors mirroring `InstallConflict` / `PolicyDenied` reasons. | Round-trip tests against a live `signet-core serve` fixture covering every route in `docs/manual/reference/owner-api.md`; SSE reconnect + task/event reconciliation across a wallet restart. |
+| **Gate 1 — `signet-owner` package** | Typed `OwnerClient` + SSE stream + models for every `:8091` route; typed errors mirroring `InstallConflict` / `PolicyDenied` reasons. | Round-trip tests against a live `signet serve` fixture covering every route in `docs/manual/reference/owner-api.md`; SSE reconnect + task/event reconciliation across a wallet restart. |
 | **Gate 2 — Owner Web UI** | Screens 1–9 above as a loopback BFF, dark/light CognicellAI styling matching the manual site. | Playwright walkthrough reproducing the manual's *"Give an agent limited access"* journey end-to-end (pair → list → approve → revoke → 403) with zero terminal commands. |
 | **Gate 3 — `signet-approve` CLI** | `watch` + task/grant/pack/policy/listing/account subcommands. | Scripted TTY test: approve one JIT task, narrow a second, deny a third; revoke a grant and observe the next call fail `403`. |
 | **Gate 4 — Docs & packaging** | Owner manual, published `signet-owner` distribution with optional browser dependencies. | On a fresh machine with a running wallet, install `signet-owner[web]` from PyPI and complete the browser journey. The base `signet-owner` install covers the SDK and CLI. PyPI publication and this public-index check are pending. |

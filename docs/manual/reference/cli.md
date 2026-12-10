@@ -1,7 +1,7 @@
 ---
 title: CLI commands
 ---
-## `signet-core`
+## `signet`
 
 Global flags required on wallet-directory commands:
 - `--dir PATH` — wallet or agent identity directory (`0700` on Unix).

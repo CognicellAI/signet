@@ -70,7 +70,7 @@ async fn signed_offline_and_live_pack_install_during_authorized_dispatch() -> Re
     let passfile = root.path().join("pass");
     transfer::private_write(&passfile, b"test-passphrase-15chars", false)?;
     let install = || {
-        Command::new(env!("CARGO_BIN_EXE_signet-core"))
+        Command::new(env!("CARGO_BIN_EXE_signet"))
             .arg("--dir")
             .arg(&wd)
             .arg("--passphrase-file")
