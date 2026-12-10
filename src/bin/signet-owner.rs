@@ -24,7 +24,7 @@ use std::{
 #[command(about = "Owner CLI for a running Signet wallet")]
 struct Cli {
     /// Wallet directory containing owner.token
-    #[arg(long, default_value = ".")]
+    #[arg(long, global = true, default_value = ".")]
     dir: PathBuf,
     /// Owner Control API base (loopback)
     #[arg(long, global = true, default_value = "http://127.0.0.1:8091/api/v1")]
@@ -43,17 +43,17 @@ struct Cli {
 enum Command {
     /// Wallet identity and settings snapshot
     Wallet,
+    /// Inspect an installed operation from its pinned manifest digest
+    Inspect {
+        op: String,
+        /// Print the plain-language authority summary instead of JSON
+        #[arg(long)]
+        plain: bool,
+    },
     /// Installed packs
     Packs {
-        #[arg(long)]
-        dir: Option<PathBuf>,
-        /// Install a prebuilt bundle file instead of a pack directory
-        #[arg(long)]
-        file: Option<PathBuf>,
-        #[arg(long)]
-        expected_publisher: Option<String>,
-        #[arg(long)]
-        allow_unsigned: bool,
+        #[command(subcommand)]
+        action: PackAction,
     },
     /// Connected provider accounts
     Accounts {
@@ -134,17 +134,28 @@ enum Command {
         /// Stable request ID; reuse one to recover a result after a lost response
         #[arg(long)]
         request_id: Option<String>,
-        /// Passphrase file for the caller identity (prompts when absent)
+    },
+}
+
+#[derive(Subcommand)]
+enum PackAction {
+    Ls,
+    /// Install a pack directory (or prebuilt bundle JSON file) into the running wallet
+    Add {
+        /// Pack directory containing pack.json, or a prebuilt bundle file
+        source: PathBuf,
         #[arg(long)]
-        passphrase_file: Option<PathBuf>,
+        expected_publisher: Option<String>,
+        #[arg(long)]
+        allow_unsigned: bool,
     },
 }
 
 #[derive(Subcommand)]
 enum AccountAction {
     Ls,
-    /// Seal a credential under a handle. --token is shorthand for a bearer
-    /// credential; otherwise --file takes a full credential JSON document.
+    /// Seal a credential under a handle. Use --provider + --origin with --token,
+    /// --token-file, or an interactive prompt; or pass a full credential JSON via --file.
     Add {
         handle: String,
         #[arg(long)]
@@ -153,6 +164,9 @@ enum AccountAction {
         origin: Option<String>,
         #[arg(long)]
         token: Option<String>,
+        /// Read bearer token from an owner-only file (avoids shell history)
+        #[arg(long)]
+        token_file: Option<PathBuf>,
         #[arg(long)]
         file: Option<PathBuf>,
     },
@@ -181,10 +195,32 @@ enum ListingAction {
 #[derive(Subcommand)]
 enum GrantAction {
     Ls,
-    /// Create a standing grant from a JSON file ("-" reads stdin)
+    /// Create a standing grant from flags or a JSON file (--from <FILE|->)
     Create {
+        /// Grant JSON file ("-" reads stdin); omit to construct from flags
         #[arg(long)]
-        from: String,
+        from: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        op: Option<String>,
+        /// Target bounds as a JSON object (e.g. '{"channel":"C0123"}')
+        #[arg(long)]
+        target: Option<String>,
+        /// Maximum calls allowed on this grant
+        #[arg(long, default_value_t = 5)]
+        calls: i64,
+        /// Grant lifetime (e.g. 10m, 1h, 24h, 7d, or seconds)
+        #[arg(long, default_value = "1h")]
+        ttl: String,
+        /// Optional cumulative budget ceiling in manifest units
+        #[arg(long)]
+        budget: Option<i64>,
+        /// Require fresh owner approval before executing each invocation
+        #[arg(long)]
+        step_up: bool,
     },
     Revoke {
         grant_id: String,
@@ -323,6 +359,7 @@ impl OwnerCli {
             .request(reqwest::Method::GET, path)
             .send()
             .await?
+            .error_for_status()?
             .json()
             .await?)
     }
@@ -346,17 +383,16 @@ impl OwnerCli {
 
     async fn packs_add(
         &self,
-        dir: Option<&Path>,
-        file: Option<&Path>,
+        source: &Path,
         publisher: Option<&str>,
         allow_unsigned: bool,
     ) -> Result<Value> {
-        let bundle = if let Some(dir) = dir {
-            let index: Value = serde_json::from_slice(&std::fs::read(dir.join("pack.json"))?)?;
+        let bundle = if source.is_dir() {
+            let index: Value = serde_json::from_slice(&std::fs::read(source.join("pack.json"))?)?;
             let mut manifests = serde_json::Map::new();
             for entry in index["operations"].as_array().context("pack operations")? {
                 let file = entry["file"].as_str().context("missing file")?;
-                let raw: Value = serde_json::from_slice(&std::fs::read(dir.join(file))?)?;
+                let raw: Value = serde_json::from_slice(&std::fs::read(source.join(file))?)?;
                 manifests.insert(file.to_owned(), raw);
             }
             let mut bundle =
@@ -368,14 +404,33 @@ impl OwnerCli {
                 bundle["expected_publisher"] = json!(publisher);
             }
             bundle
-        } else if let Some(file) = file {
-            serde_json::from_slice(&std::fs::read(file)?)?
         } else {
-            bail!("provide --dir or --file");
+            serde_json::from_slice(&std::fs::read(source)?)?
         };
         self.send_json(reqwest::Method::POST, "/packs", &bundle)
             .await
     }
+}
+
+fn parse_ttl_secs(raw: &str) -> Result<i64> {
+    let raw = raw.trim();
+    anyhow::ensure!(!raw.is_empty(), "empty --ttl");
+    let (digits, mult) = if let Some(v) = raw.strip_suffix('s') {
+        (v, 1i64)
+    } else if let Some(v) = raw.strip_suffix('m') {
+        (v, 60)
+    } else if let Some(v) = raw.strip_suffix('h') {
+        (v, 3600)
+    } else if let Some(v) = raw.strip_suffix('d') {
+        (v, 86_400)
+    } else {
+        (raw, 1)
+    };
+    let n: i64 = digits.parse().with_context(|| {
+        format!("invalid --ttl '{raw}' (use e.g. 10m, 1h, 24h, 7d, or seconds)")
+    })?;
+    anyhow::ensure!(n > 0, "--ttl must be positive");
+    n.checked_mul(mult).context("--ttl overflow")
 }
 
 fn percent_encode(value: &str) -> String {
@@ -386,60 +441,75 @@ fn percent_encode(value: &str) -> String {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    // Pair-start runs caller-side: it signs with the local identity and
-    // never touches the owner API, so it must not require owner.token.
-    // Pair-start runs caller-side before any owner access: it signs with
-    // the local identity and never touches the owner API or owner.token.
-    if let Command::PairStart {
-        wallet_did,
-        app_origin,
-        account_label,
-        out,
-    } = &cli.command
-    {
-        return pair_start(pair_start::Args {
-            dir: cli.dir.clone(),
-            wallet_did: wallet_did.clone(),
-            app_origin: app_origin.clone(),
-            account_label: account_label.clone(),
-            out: out.clone(),
-            passphrase_file: cli.passphrase_file.clone(),
-        })
-        .await;
-    }
-    let owner = OwnerCli::new(&cli.dir, &cli.owner_url)?;
-    match cli.command {
+    // Commands that do not talk to an existing running wallet dispatch before
+    // reading owner.token.
+    match &cli.command {
+        Command::PairStart {
+            wallet_did,
+            app_origin,
+            account_label,
+            out,
+        } => {
+            return pair_start(pair_start::Args {
+                dir: cli.dir.clone(),
+                wallet_did: wallet_did.clone(),
+                app_origin: app_origin.clone(),
+                account_label: account_label.clone(),
+                out: out.clone(),
+                passphrase_file: cli.passphrase_file.clone(),
+            })
+            .await;
+        }
         Command::Journey {
             work,
             pack_dir,
             channel,
             token,
         } => {
-            journey::run(journey::Config {
-                work,
-                pack_dir,
-                channel,
-                token,
+            return journey::run(journey::Config {
+                work: work.clone(),
+                pack_dir: pack_dir.clone(),
+                channel: channel.clone(),
+                token: token.clone(),
             })
-            .await?;
+            .await;
+        }
+        _ => {}
+    }
+    let owner = OwnerCli::new(&cli.dir, &cli.owner_url)?;
+    match cli.command {
+        Command::Journey { .. } | Command::PairStart { .. } => {
+            unreachable!("dispatched before owner setup")
         }
         Command::Wallet => print_json(&owner.get_json("/wallet").await?),
-        Command::Packs {
-            dir,
-            file,
-            expected_publisher,
-            allow_unsigned,
-        } => {
-            let receipt = owner
-                .packs_add(
-                    dir.as_deref(),
-                    file.as_deref(),
-                    expected_publisher.as_deref(),
-                    allow_unsigned,
-                )
+        Command::Inspect { op, plain } => {
+            let summary = owner
+                .get_json(&format!("/operations/{op}/inspection"))
                 .await?;
-            print_json(&receipt);
+            if plain {
+                println!(
+                    "{}",
+                    summary["summary"]
+                        .as_str()
+                        .context("inspection response missing plain summary")?
+                );
+            } else {
+                print_json(&summary);
+            }
         }
+        Command::Packs { action } => match action {
+            PackAction::Ls => print_json(&owner.get_json("/packs").await?),
+            PackAction::Add {
+                source,
+                expected_publisher,
+                allow_unsigned,
+            } => {
+                let receipt = owner
+                    .packs_add(&source, expected_publisher.as_deref(), allow_unsigned)
+                    .await?;
+                print_json(&receipt);
+            }
+        },
         Command::Accounts { action } => match action {
             AccountAction::Ls => print_json(&owner.get_json("/accounts").await?),
             AccountAction::Add {
@@ -447,17 +517,33 @@ async fn main() -> Result<()> {
                 provider,
                 origin,
                 token,
+                token_file,
                 file,
             } => {
-                let credential = match (token, file) {
-                    (Some(token), _) => json!({
+                let credential = if let Some(file) = file {
+                    serde_json::from_slice(&std::fs::read(file)?)?
+                } else {
+                    let provider = provider.context("--provider required (or pass --file)")?;
+                    let origin = origin.context("--origin required (or pass --file)")?;
+                    let secret = match (token, token_file) {
+                        (Some(t), _) => t,
+                        (None, Some(path)) => std::fs::read_to_string(&path)
+                            .with_context(|| format!("reading {}", path.display()))?
+                            .trim()
+                            .to_owned(),
+                        (None, None) => {
+                            rpassword::prompt_password(format!("Bearer token for {handle}: "))?
+                                .trim()
+                                .to_owned()
+                        }
+                    };
+                    ensure_nonempty(&secret, "bearer token")?;
+                    json!({
                         "type": "http_auth",
-                        "provider": provider.context("--provider required with --token")?,
-                        "origin": origin.context("--origin required with --token")?,
-                        "auth": {"scheme": "bearer", "token": token}
-                    }),
-                    (None, Some(file)) => serde_json::from_slice(&std::fs::read(file)?)?,
-                    _ => bail!("provide --token or --file"),
+                        "provider": provider,
+                        "origin": origin,
+                        "auth": {"scheme": "bearer", "token": secret}
+                    })
                 };
                 print_json(
                     &owner
@@ -495,9 +581,6 @@ async fn main() -> Result<()> {
                 );
             }
         },
-        Command::PairStart { .. } => {
-            unreachable!("pair-start is dispatched before owner setup")
-        }
         Command::Pair { request, out } => {
             let request: Value = serde_json::from_slice(&std::fs::read(&request)?)?;
             let inspection = owner
@@ -532,13 +615,45 @@ async fn main() -> Result<()> {
         },
         Command::Grants { action } => match action {
             GrantAction::Ls => print_json(&owner.get_json("/grants").await?),
-            GrantAction::Create { from } => {
-                let grant: Value = if from == "-" {
-                    let mut buffer = String::new();
-                    io::stdin().read_to_string(&mut buffer)?;
-                    serde_json::from_str(&buffer)?
+            GrantAction::Create {
+                from,
+                agent,
+                account,
+                op,
+                target,
+                calls,
+                ttl,
+                budget,
+                step_up,
+            } => {
+                let grant: Value = if let Some(from) = from {
+                    if from == "-" {
+                        let mut buffer = String::new();
+                        io::stdin().read_to_string(&mut buffer)?;
+                        serde_json::from_str(&buffer)?
+                    } else {
+                        serde_json::from_slice(&std::fs::read(&from)?)?
+                    }
                 } else {
-                    serde_json::from_slice(&std::fs::read(&from)?)?
+                    let agent_did = agent.context("--agent required (or pass --from)")?;
+                    let handle = account.context("--account required (or pass --from)")?;
+                    let op = op.context("--op required (or pass --from)")?;
+                    let target =
+                        read_json_arg(&target.context("--target JSON required (or pass --from)")?)?;
+                    let expires_at = identity::now() + parse_ttl_secs(&ttl)?;
+                    let mut doc = json!({
+                        "agent_did": agent_did,
+                        "credential_handle": handle,
+                        "op": op,
+                        "target": target,
+                        "limit_calls": calls,
+                        "expires_at": expires_at,
+                        "step_up": step_up,
+                    });
+                    if let Some(budget_max) = budget {
+                        doc["budget_max"] = json!(budget_max);
+                    }
+                    doc
                 };
                 print_json(
                     &owner
@@ -604,7 +719,6 @@ async fn main() -> Result<()> {
             op,
             args,
             request_id,
-            passphrase_file,
         } => {
             invocation::invoke(invocation::Args {
                 a2a_url: cli.a2a_url.clone(),
@@ -616,7 +730,7 @@ async fn main() -> Result<()> {
                 op,
                 args,
                 request_id,
-                passphrase_file,
+                passphrase_file: cli.passphrase_file,
             })
             .await?;
         }

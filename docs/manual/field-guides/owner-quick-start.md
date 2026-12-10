@@ -1,169 +1,173 @@
 ---
-title: The owner journey in ten commands
+title: Owner quick start
 ---
 
-**Source baseline:** `main` after the pack-authoring skill. One machine, one terminal, a Slack test workspace with the [Signet Conformance app](slack-app-manifest.json) (manifest alongside this guide) installed and `@signet` invited to `#general`. Uses the [`signet-owner` CLI](../../../src/bin/signet-owner.rs) end to end. Budget 30 minutes. Record every friction — this guide doubles as the [operator-trial](../../operations/onboarding-trial.md) scenario.
+Run a local Signet wallet, inspect and install the Slack pack, seal your Slack bot token, grant a paired agent bounded access to one channel, watch an out-of-bounds call get blocked, approve a step-up call, and revoke the grant.
 
-**The one-command tour:** `signet-owner journey` walks every stage below interactively — it builds a throwaway wallet, installs the pack, seals your Slack token, pairs the agent, walks you through the grant, runs the allowed and out-of-bounds invocations, pauses for your step-up approval, and revokes. Requires `cargo build --locked --bin signet-core --bin signet-owner` and `packs/slack` to exist:
+## Prerequisites
 
-~~~sh
-target/debug/signet-owner journey --work signet-journey --channel C0123ABCDEF
-~~~
+- Rust and Cargo
+- A Slack test workspace with the [Signet Conformance app](slack-app-manifest.json) installed (`chat:write`, `channels:history`), `@signet` invited to a test channel, and that channel’s ID (for example `C0123ABCDEF`)
 
-The staged walkthrough below is the same journey run manually — useful when you want to inspect each step's raw output, or drive the owner and caller from different machines.
-
-Set up the shells once:
+Build the two binaries once and put them on `PATH`:
 
 ~~~sh
 cargo build --locked --bin signet-core --bin signet-owner
-cargo build --locked --features import --bin signet-import
-import="$PWD/target/debug/signet-import"
-core="$PWD/target/debug/signet-core"
-own="$PWD/target/debug/signet-owner"
-umask 077
-work=$(mktemp -d)
-token=$(cat ~/.secrets/slack-test-token)     # or paste it when asked
-channel=C0123ABCDEF                          # your test channel ID
+export PATH="$PWD/target/debug:$PATH"
 ~~~
 
-## 1. Initialize the wallet
+## Fast path: one-command tour
+
+Run the entire lifecycle end to end in a disposable `./signet-journey` directory:
 
 ~~~sh
-wallet_did=$("$core" --dir "$work/wallet" --passphrase-file <(printf 'quick-start-pass-15') \
-  init --address https://signet-quickstart.example)
-printf '%s\n' "$wallet_did"
+signet-owner journey --channel C0123ABCDEF
 ~~~
 
-Expect a `did:webvh:…` DID. The wallet's signing identity is sealed in `wallet.age`.
+It prompts for your Slack bot token, runs all stages against the live Slack API, and prints each result.
 
-## 2. Install a pack (capabilities arrive; authority does not)
+---
+
+## Step by step
+
+Run each owner command yourself. Replace `<CHANNEL_ID>`, `<WALLET_DID>`, `<AGENT_DID>`, `<GRANT_ID>`, and `<TASK_ID>` with the values printed by the previous command.
+
+### 1. Initialize and start your wallet
 
 ~~~sh
-"$import" pack-build --pack-id slack --dir packs/slack
-"$core" --dir "$work/wallet" --passphrase-file <(printf 'quick-start-pass-15') serve \
-  --listen 127.0.0.1:8090 --owner 127.0.0.1:8091 \
-  --allowed-host 127.0.0.1:8090 --history-dir "$work/history" &
-sleep 1
-"$own" --dir "$work/wallet" packs --dir packs/slack --allow-unsigned
+mkdir -p ./mirror
+signet-core --dir ./wallet init --address https://alice.example
+signet-core --dir ./wallet serve --history-dir ./mirror &
 ~~~
 
-Expect a receipt: `pack_id: slack`, `pack_sha256: …`. Note what is absent: **grants**. The operations exist; nothing is authorized yet.
+`init` prompts for a passphrase (15+ characters) and prints `<WALLET_DID>`. `serve` starts the Owner Control API on `127.0.0.1:8091` (token in `./wallet/owner.token`) and the public A2A endpoint on `127.0.0.1:8090`.
 
-## 3. Connect the provider account (custody)
+### 2. Install and inspect the Slack pack
 
 ~~~sh
-jq -n --arg token "$token" '{
-  type:"http_auth", provider:"slack", origin:"https://slack.com",
-  auth:{scheme:"bearer", token:$token}}' > "$work/slack-credential.json"
-"$own" --dir "$work/wallet" accounts add slack --file "$work/slack-credential.json"
+signet-owner --dir ./wallet packs add packs/slack --allow-unsigned
+signet-owner --dir ./wallet inspect slack.chat.post.v1 --plain
 ~~~
 
-Expect an account summary. The token is now sealed in the wallet's custody — delete your copy when convenient; the wallet never releases it.
+Installing a pack creates **zero grants**. `inspect --plain` renders the exact authority contract from the pinned manifest digest: the upstream call, what your grant pins (`channel`), what the agent chooses freely (`text`, up to 3,000 characters), and which response fields come back (`channel`, `ts` — everything else is discarded).
 
-## 4. Pair an agent
-
-In a **second terminal** (the caller), create the agent identity and produce a signed connect request:
+### 3. Connect your Slack account
 
 ~~~sh
-agent_did=$("$core" --dir "$work/agent" --passphrase-file <(printf 'agent-passphrase-15') \
-  init --address https://signet-agent.example)
-printf '%s\n' "$agent_did"
-"$own" --dir "$work/agent" --passphrase-file <(printf 'agent-passphrase-15') pair-start \
-  --wallet-did "$wallet_did" --app-origin https://quickstart.example \
-  --account-label quickstart --out "$work/connect-request.json"
+signet-owner --dir ./wallet accounts add slack \
+  --provider slack \
+  --origin https://slack.com
 ~~~
 
-Back on the owner terminal, confirm it:
+This prompts privately for your `xoxb-…` bot token (or pass `--token-file ~/.secrets/slack-test-token`) and seals it in wallet custody. Agents never see the token.
+
+### 4. Pair an agent and expose operations
+
+Create a local caller identity, mirror its public `did.jsonl` into `./mirror` so offline localhost pairing can verify it, and complete the signed Connect handshake:
 
 ~~~sh
-"$own" --dir "$work/wallet" pair --request "$work/connect-request.json" --out "$work/confirmation.json"
+signet-core --dir ./agent init --address https://bob.example
+cp ./agent/did.jsonl "./mirror/$(signet-core --dir ./wallet history-name <AGENT_DID>)"
+
+signet-owner --dir ./agent pair-start --wallet-did <WALLET_DID> --out ./connect.json
+signet-owner --dir ./wallet pair --request ./connect.json
+signet-owner --dir ./wallet listings set <AGENT_DID> slack.chat.post.v1 slack.conversations.history.v1
 ~~~
 
-Expect the inspection of the request (who is asking, from where) and a connect proof. Give `$agent_did` and `$work/confirmation.json` back to the caller terminal.
+Pairing authenticates the agent’s `did:webvh` identity; `listings set` controls which operations appear in that agent’s discovery card.
 
-## 5. Make operations discoverable to this agent
+### 5. Create a channel-pinned grant
 
 ~~~sh
-"$own" --dir "$work/wallet" listings set "$agent_did" slack.chat.post.v1 slack.conversations.history.v1
-"$own" --dir "$work/wallet" listings get "$agent_did"
+signet-owner --dir ./wallet grants create \
+  --agent <AGENT_DID> \
+  --account slack \
+  --op slack.chat.post.v1 \
+  --target '{"channel":"<CHANNEL_ID>"}' \
+  --calls 5 \
+  --ttl 1h
 ~~~
 
-Discovery is per-agent: other paired agents see nothing until listed.
+Save the printed grant `id` as `<GRANT_ID>`. This agent can now post to `<CHANNEL_ID>` up to 5 times for 1 hour — nothing else.
 
-## 6. Grant authority — the decision
+### 6. Invoke — allowed and out-of-bounds
+
+Allowed call (posts to your pinned channel and returns only `channel` and `ts`):
 
 ~~~sh
-jq -n --arg did "$agent_did" --arg channel "$channel" \
-  --argjson until "$(($(date +%s) + 3600))" \
-  '{agent_did:$did, credential_handle:"slack", op:"slack.chat.post.v1",
-    target:{channel:$channel}, limit_calls:5, expires_at:$until}' |
-  "$own" --dir "$work/wallet" grants create --from -
+signet-owner --dir ./wallet invoke \
+  --wallet-did <WALLET_DID> \
+  --agent-dir ./agent \
+  --grant-id <GRANT_ID> \
+  --op slack.chat.post.v1 \
+  --args '{"channel":"<CHANNEL_ID>","text":"Hello from Signet"}'
 ~~~
 
-Expect a grant ID. Read it as a sentence: *this agent may post to this one channel, five times, for one hour.* The manifest guarantees nothing else can be sent — no other channels, no fields beyond `channel` and `text`.
-
-## 7. Invoke (the agent's call)
+Out-of-bounds call (different channel — rejected with `target outside grant` before Slack is ever contacted):
 
 ~~~sh
-"$own" --dir "$work/wallet" --agent-dir "$work/agent" \
-  --a2a-url http://127.0.0.1:8090/a2a invoke \
-  --wallet-did "$wallet_did" --grant-id "$grant_id" \
-  --op slack.chat.post.v1 --args '{"channel":"'"$channel"'","text":"Hello from Signet"}' \
-  --request-id quickstart-post-1
+signet-owner --dir ./wallet invoke \
+  --wallet-did <WALLET_DID> \
+  --agent-dir ./agent \
+  --grant-id <GRANT_ID> \
+  --op slack.chat.post.v1 \
+  --args '{"channel":"C0000000000","text":"Should not send"}'
 ~~~
 
-Expect `TASK_STATE_COMPLETED` and an artifact `{channel, ts}` — nothing else from Slack's response. Check `#general`: the message is there, posted by the app.
+### 7. Require approval (step-up)
 
-## 8. Out-of-bounds dies before the provider
+Create a grant with `--step-up`, invoke it, and approve the paused task:
 
 ~~~sh
-"$own" --dir "$work/wallet" --agent-dir "$work/agent" \
-  --a2a-url http://127.0.0.1:8090/a2a invoke \
-  --wallet-did "$wallet_did" --grant-id "$grant_id" \
-  --op slack.chat.post.v1 --args '{"channel":"C-other","text":"should not appear"}' \
-  --request-id quickstart-oob-1
+signet-owner --dir ./wallet grants create \
+  --agent <AGENT_DID> \
+  --account slack \
+  --op slack.chat.post.v1 \
+  --target '{"channel":"<CHANNEL_ID>"}' \
+  --calls 3 \
+  --ttl 1h \
+  --step-up
 ~~~
 
-Expect `target outside grant` — and confirm `#general` gained nothing.
-
-## 9. Step-up: sensitive sends pause for the owner
+Invoke using that new `<STEP_GRANT_ID>` with a stable `--request-id`:
 
 ~~~sh
-step_grant=$(jq -n --arg did "$agent_did" --arg channel "$channel" \
-  --argjson until "$(($(date +%s) + 3600))" \
-  '{agent_did:$did, credential_handle:"slack", op:"slack.chat.post.v1",
-    target:{channel:$channel}, limit_calls:5, expires_at:$until, step_up:true}' |
-  "$own" --dir "$work/wallet" grants create --from - | jq -er .id)
-printf '%s\n' "$step_grant"
-~~~
-"$own" --dir "$work/wallet" --agent-dir "$work/agent" \
-  --a2a-url http://127.0.0.1:8090/a2a invoke \
-  --wallet-did "$wallet_did" --grant-id "$step_grant" \
-  --op slack.chat.post.v1 --args '{"channel":"'"$channel"'","text":"needs approval"}' \
-  --request-id quickstart-step-1
+signet-owner --dir ./wallet invoke \
+  --wallet-did <WALLET_DID> \
+  --agent-dir ./agent \
+  --grant-id <STEP_GRANT_ID> \
+  --op slack.chat.post.v1 \
+  --args '{"channel":"<CHANNEL_ID>","text":"Approved message"}' \
+  --request-id step-demo-1
 ~~~
 
-Expect `TASK_STATE_AUTH_REQUIRED` and a task ID. As the owner:
+It pauses with `TASK_STATE_AUTH_REQUIRED` and prints `<TASK_ID>`. Approve it as the owner:
 
 ~~~sh
-"$own" --dir "$work/wallet" tasks ls --state TASK_STATE_AUTH_REQUIRED
-"$own" --dir "$work/wallet" tasks approve "$task_id"
+signet-owner --dir ./wallet tasks ls --state TASK_STATE_AUTH_REQUIRED
+signet-owner --dir ./wallet tasks approve <TASK_ID>
 ~~~
 
-Then the caller re-runs the same invoke command — same request ID recovers the completed result.
+Re-running the exact same `invoke` command with `--request-id step-demo-1` recovers the completed result without double-posting.
 
-## 10. Revoke — the kill switch
+### 8. Revoke
 
 ~~~sh
-"$own" --dir "$work/wallet" grants revoke "$grant_id"
-"$own" --dir "$work/wallet" --agent-dir "$work/agent" --a2a-url http://127.0.0.1:8090/a2a invoke … # next call dies
+signet-owner --dir ./wallet grants revoke <GRANT_ID>
 ~~~
 
-Expect the next invocation rejected. The token stays sealed; the agent is simply out of authority.
+Any further invocation on `<GRANT_ID>` fails immediately while your Slack token stays sealed in the wallet.
 
-## Where to go next
+### Clean up
 
-- **Policies** — contextual guardrails on top of grants (`policy put`, the [starter library](../../../policies/library/)): office-hours step-up, incident freeze, origin allowlists.
-- **Signed packs** — publish with a `did:webvh` publisher wallet and install with `--publisher` (the [pack guide](../../operations/manifest-packs.md)).
-- **Backup & transfer** — `export`/`restore` carry the packs, grants and sealed credentials ([portability](../../../docs/decisions/0004-offline-wallet-transfer.md)).
-- **Inspection** — `manifest inspect --plain` on any manifest shows the full authority statement before you ever approve it.
+Stop the background `signet-core serve` process (`fg` then `Ctrl-C`) and remove the scratch files:
+
+~~~sh
+rm -rf ./wallet ./agent ./mirror ./connect.json
+~~~
+
+## Next steps
+
+- **Contextual policies** — add office-hours step-up, weekend freezes, or kill switches from the [starter policy library](../../../policies/library/).
+- **Signed packs** — publish under a `did:webvh` publisher identity and install with `--expected-publisher` ([pack operations guide](../../operations/manifest-packs.md)).
+- **Backup & transfer** — export and restore your wallet, packs, grants, and sealed accounts ([ADR-0004](../../decisions/0004-offline-wallet-transfer.md)).

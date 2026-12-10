@@ -124,32 +124,50 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
     let wallet_view = run_cli(&wallet_dir, &owner_addr, &["wallet"])?;
     assert_eq!(wallet_view["wallet_did"], json!(wallet.did));
 
-    // 2. Live pack install through the CLI (the slack catalog pack).
+    // 2. Live pack install + list + digest-bound plain inspection through the CLI.
     let pack_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/slack");
     let receipt = run_cli(
         &wallet_dir,
         &owner_addr,
         &[
             "packs",
-            "--dir",
+            "add",
             pack_dir.to_str().unwrap(),
             "--allow-unsigned",
         ],
     )?;
     assert_eq!(receipt["pack_id"], json!("slack"));
+    let packs = run_cli(&wallet_dir, &owner_addr, &["packs", "ls"])?;
+    assert!(packs.to_string().contains("slack"));
+    let inspection = run_cli(
+        &wallet_dir,
+        &owner_addr,
+        &["inspect", "slack.chat.post.v1", "--plain"],
+    )?;
+    assert!(
+        inspection["stdout"]
+            .as_str()
+            .unwrap_or("")
+            .contains("every other response field is discarded")
+    );
 
-    // 3. Connect a bearer account through the CLI.
-    let credential = json!({
-        "type": "http_auth", "provider": "slack", "origin": "https://slack.com",
-        "auth": {"scheme": "bearer", "token": "xoxb-cli-verify"}
-    });
-    let credential_file = dir.path().join("slack-credential.json");
-    std::fs::write(&credential_file, serde_json::to_vec(&credential)?)?;
-    let credential_file = credential_file.to_str().unwrap();
+    // 3. Connect a bearer account through the CLI using --token-file.
+    let token_file = dir.path().join("slack-token");
+    std::fs::write(&token_file, "xoxb-cli-verify\n")?;
     run_cli(
         &wallet_dir,
         &owner_addr,
-        &["accounts", "add", "slack", "--file", credential_file],
+        &[
+            "accounts",
+            "add",
+            "slack",
+            "--provider",
+            "slack",
+            "--origin",
+            "https://slack.com",
+            "--token-file",
+            token_file.to_str().unwrap(),
+        ],
     )?;
     let accounts = run_cli(&wallet_dir, &owner_addr, &["accounts", "ls"])?;
     assert!(
@@ -213,23 +231,26 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
     let listings = run_cli(&wallet_dir, &owner_addr, &["listings", "get", &agent.did])?;
     assert!(listings.to_string().contains("slack.chat.post.v1"));
 
-    // 6. Create a channel-pinned grant through the CLI.
-    let grant_file = dir.path().join("grant.json");
-    std::fs::write(
-        &grant_file,
-        serde_json::to_vec(&json!({
-            "agent_did": agent.did,
-            "credential_handle": "slack",
-            "op": "slack.chat.post.v1",
-            "target": {"channel": "C-LIVE"},
-            "limit_calls": 3,
-            "expires_at": identity::now() + 600
-        }))?,
-    )?;
+    // 6. Create a channel-pinned grant directly from CLI flags.
     let grant = run_cli(
         &wallet_dir,
         &owner_addr,
-        &["grants", "create", "--from", grant_file.to_str().unwrap()],
+        &[
+            "grants",
+            "create",
+            "--agent",
+            &agent.did,
+            "--account",
+            "slack",
+            "--op",
+            "slack.chat.post.v1",
+            "--target",
+            r#"{"channel":"C-LIVE"}"#,
+            "--calls",
+            "3",
+            "--ttl",
+            "10m",
+        ],
     )?;
     let grant_id = grant["id"].as_str().context("grant id")?.to_owned();
     assert_eq!(grant["manifest_sha256"].as_str().unwrap_or("").len(), 64);
@@ -285,28 +306,26 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
         }
     }
 
-    // 8. Step-up path: standing grant with step_up, invoke pauses, CLI approves.
-    let step_grant_file = dir.path().join("grant-step.json");
-    std::fs::write(
-        &step_grant_file,
-        serde_json::to_vec(&json!({
-            "agent_did": agent.did,
-            "credential_handle": "slack",
-            "op": "slack.chat.post.v1",
-            "target": {"channel": "C-LIVE"},
-            "limit_calls": 3,
-            "expires_at": identity::now() + 600,
-            "step_up": true
-        }))?,
-    )?;
+    // 8. Step-up path: standing grant with --step-up, invoke pauses, CLI approves.
     let step_grant = run_cli(
         &wallet_dir,
         &owner_addr,
         &[
             "grants",
             "create",
-            "--from",
-            step_grant_file.to_str().unwrap(),
+            "--agent",
+            &agent.did,
+            "--account",
+            "slack",
+            "--op",
+            "slack.chat.post.v1",
+            "--target",
+            r#"{"channel":"C-LIVE"}"#,
+            "--calls",
+            "3",
+            "--ttl",
+            "10m",
+            "--step-up",
         ],
     )?;
     let step_grant_id = step_grant["id"]
