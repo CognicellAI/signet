@@ -55,7 +55,16 @@ Create the caller identity, mirror its public `did.jsonl` into `./mirror`, and c
 ~~~sh
 agent_did=$(signet --dir ./agent init --address https://bob.example)
 cp ./agent/did.jsonl "./mirror/$(signet --dir ./wallet history-name "$agent_did")"
+~~~
 
+Re-running stage 4 after an earlier attempt? `init` refuses to overwrite an existing identity — recover the DID and continue from the mirror copy:
+
+~~~sh
+agent_did="did:webvh:$(head -1 ./agent/did.jsonl | jq -r '.parameters.scid'):bob.example"
+cp ./agent/did.jsonl "./mirror/$(signet --dir ./wallet history-name "$agent_did")"
+~~~
+
+~~~sh
 signet --dir ./agent owner pair-start --wallet-did "$wallet_did" --out ./connect.json
 signet --dir ./wallet owner pair --request ./connect.json
 signet --dir ./wallet owner listings set "$agent_did" \
