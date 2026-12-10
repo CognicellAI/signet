@@ -22,6 +22,7 @@ Everything else below flows from these commands — paste each block in order. I
 ## 1. Initialize and start your wallet
 
 ~~~sh
+mkdir -p ./mirror
 wallet_did=$(signet --dir ./wallet init --address https://alice.example)
 echo "$wallet_did"
 signet --dir ./wallet serve --history-dir ./mirror &
