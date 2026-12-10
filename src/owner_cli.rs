@@ -209,6 +209,7 @@ pub enum TaskAction {
 /// Dispatch one owner-journey command against a running wallet.
 pub async fn run(
     dir: &Path,
+    _agent_dir: &Path,
     owner_url: &str,
     a2a_url: &str,
     passphrase_file: Option<PathBuf>,
@@ -477,7 +478,7 @@ pub async fn run(
                 owner_url: owner_url.to_owned(),
                 owner_token: owner.token.clone(),
                 wallet_did,
-                agent_dir,
+                agent_dir: agent_dir.to_path_buf(),
                 grant_id,
                 op,
                 args,

@@ -28,9 +28,12 @@ use std::{
     about = "Portable headless A2A 1.0 wallet agent and standalone signer"
 )]
 struct Cli {
-    /// Wallet directory. Not required by `manifest inspect`.
-    #[arg(long)]
+    /// Wallet directory. Not required by `manifest inspect` or `owner invoke`.
+    #[arg(long, global = true)]
     dir: Option<PathBuf>,
+    /// Caller identity directory for `owner invoke` (paired agent wallet)
+    #[arg(long, global = true)]
+    agent_dir: Option<PathBuf>,
     /// Read the wallet passphrase from a private file. Otherwise prompt on the terminal.
     #[arg(long, global = true)]
     passphrase_file: Option<PathBuf>,
@@ -315,14 +318,17 @@ async fn main() -> Result<()> {
         return inspect_manifest(input, *plain);
     }
     // Owner-journey commands drive a RUNNING wallet's Owner Control API:
-    // no passphrase, no lock, dispatched before any wallet access.
+    // no passphrase, no lock, dispatched before any wallet access. --dir
+    // holds owner.token; --agent-dir holds the caller's signing identity.
     if let Command::Owner { command } = &c.cmd {
         let dir = c
             .dir
             .as_deref()
             .context("--dir is required for owner commands")?;
+        let agent_dir = c.agent_dir.clone().unwrap_or_else(|| dir.join("agent"));
         return signet_core::owner_cli::run(
             dir,
+            &agent_dir,
             &c.owner_url,
             &c.a2a_url,
             c.passphrase_file.clone(),
