@@ -1,0 +1,79 @@
+{
+  "pack_id": "stripe-customers",
+  "operations": [
+    {
+      "manifest": "stripe.customer.read.v1.json",
+      "account": {
+        "handle": "verify",
+        "credential": {
+          "auth": {
+            "scheme": "bearer",
+            "token": "<TOKEN>"
+          },
+          "origin": "https://api.stripe.com",
+          "provider": "stripe",
+          "type": "http_auth"
+        }
+      },
+      "grant": {
+        "target": {
+          "customer": "cus_ReviewExample"
+        },
+        "limit_calls": 5,
+        "budget_max": null,
+        "expires_in_secs": 600,
+        "step_up": false
+      },
+      "cases": [
+        {
+          "name": "read pinned customer and strip unlisted fields",
+          "args": {
+            "customer": "cus_ReviewExample"
+          },
+          "requests": [
+            {
+              "expect": {
+                "method": "GET",
+                "path": "/v1/customers/cus_ReviewExample",
+                "json_contains": null,
+                "headers": {
+                  "authorization": "Bearer <TOKEN>"
+                },
+                "form_contains": null
+              },
+              "respond": {
+                "status": 200,
+                "json": {
+                  "decoy_unlisted_field": "must be stripped",
+                  "id": "cus_ReviewExample",
+                  "object": "customer",
+                  "email": "example@example.invalid",
+                  "livemode": false
+                },
+                "echo_id": false
+              }
+            }
+          ],
+          "output": {
+            "id": "cus_ReviewExample",
+            "object": "customer"
+          },
+          "task_state": null,
+          "approval_required": false,
+          "step_up": null
+        },
+        {
+          "name": "outside the grant bound is rejected before dispatch",
+          "args": {
+            "customer": "cus_OtherExample"
+          },
+          "requests": [],
+          "output": null,
+          "task_state": "TASK_STATE_REJECTED",
+          "approval_required": false,
+          "step_up": null
+        }
+      ]
+    }
+  ]
+}

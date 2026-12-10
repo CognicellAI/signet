@@ -1,0 +1,13 @@
+{
+  "pack_id": "stripe-customers",
+  "version": 1,
+  "publisher_did": null,
+  "operations": [
+    {
+      "op": "stripe.customer.read.v1",
+      "manifest_sha256": "bf8152b4a79215fbd3c1e467dac58e5cceb08b4826eb37e062744a36a355c063",
+      "file": "stripe.customer.read.v1.json",
+      "discovery_safe": true
+    }
+  ]
+}
