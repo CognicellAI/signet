@@ -2,10 +2,13 @@ name: RC wallet binaries
 on:
   push:
     tags: ['v*-rc.*']
+  pull_request:
+    paths: ['docs/releases/*.md', 'scripts/time-release-quickstart.py', '.github/workflows/rc-binaries.yml']
 permissions:
   contents: read
 jobs:
   build:
+    if: github.event_name == 'push'
     strategy:
       matrix:
         include:
@@ -47,7 +50,9 @@ jobs:
           sha256sum signet-macos-arm64.tar.gz signet-linux-x86_64.tar.gz > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false --title "Signet $GITHUB_REF_NAME" --notes-file "../docs/releases/$GITHUB_REF_NAME.md" *.tar.gz SHA256SUMS
   quickstart:
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || github.event_name == 'pull_request') }}
     needs: publish
+    timeout-minutes: 5
     strategy:
       matrix:
         os: [macos-15, ubuntu-24.04]
@@ -58,5 +63,11 @@ jobs:
           sparse-checkout: |
             docs/releases
             scripts
+      - name: Fetch the public quickstart for the package version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/quickstart.md"
       - name: Time public download and wallet restart in a fresh home
-        run: python3 scripts/time-release-quickstart.py "docs/releases/$GITHUB_REF_NAME.md"
+        run: python3 scripts/time-release-quickstart.py "$RUNNER_TEMP/quickstart.md"

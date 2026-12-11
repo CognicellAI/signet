@@ -34,14 +34,14 @@ def wallet_command(command, env, password):
                     raise RuntimeError("Exited before password prompt")
                 prompt += chunk
         os.write(fd, password + b"\n")
-        yield pid
+        yield pid, fd
     finally:
+        os.close(fd)
         try:
             os.kill(pid, signal.SIGTERM)
             os.waitpid(pid, 0)
         except (ProcessLookupError, ChildProcessError):
             pass
-        os.close(fd)
 
 
 def discovery():
@@ -68,7 +68,17 @@ def main():
         start = time.monotonic()
         subprocess.run(["/bin/sh", "-ec", download], cwd=directory, env=env, check=True)
         installed = time.monotonic()
-        with wallet_command(init, env, password) as pid:
+        with wallet_command(init, env, password) as (pid, fd):
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if select.select([fd], [], [], 1)[0]:
+                    try:
+                        if not os.read(fd, 4096):
+                            break
+                    except OSError:
+                        break
+            else:
+                raise TimeoutError("Wallet initialization timed out")
             _, status = os.waitpid(pid, 0)
             assert os.waitstatus_to_exitcode(status) == 0
         with wallet_command(serve, env, password):
