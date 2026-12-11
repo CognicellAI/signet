@@ -1,0 +1,66 @@
+---
+title: Setup guide
+sidebar_label: Setup guide
+---
+
+Go from an installed `signet` binary to a running wallet with a real provider account and a connected agent.
+
+By default, `signet` stores your wallet in `~/.signet/wallet` (override with `--dir` or `SIGNET_DIR`).
+
+## 1. Create and start your wallet
+
+Initialize your portable `did:webvh` wallet once. You’ll be prompted for a passphrase (15+ characters) that seals `wallet.age`:
+
+```sh
+signet init --address https://wallet.example.org --service-url http://127.0.0.1:8090/a2a
+```
+
+Start the wallet in its own terminal (keep it running):
+
+```sh
+signet serve --public-url http://127.0.0.1:8090
+```
+
+This starts the **Owner Control API** on `127.0.0.1:8091` (with a fresh bearer token in `~/.signet/wallet/owner.token`) and the **A2A Agent Surface** on `127.0.0.1:8090`. Leave this terminal open and run the next steps in a second terminal.
+
+## 2. Install a pack and inspect its authority
+
+Install a reviewed manifest pack (for example, the live-verified Slack pack from a Signet checkout) and read its plain-English authority summary:
+
+```sh
+signet owner packs add packs/slack --allow-unsigned
+signet owner inspect slack.chat.post.v1 --plain
+```
+
+Installing a pack creates **zero grants**. `inspect --plain` renders the exact contract from the pinned manifest digest: which endpoint is called, what your grant pins (`channel`), what the agent chooses freely (`text`, up to 3,000 characters), and which response fields come back (`channel`, `ts` — everything else is discarded).
+
+## 3. Connect your provider account
+
+Seal your provider credential into wallet custody (for example, a Slack bot token):
+
+```sh
+signet owner accounts add slack --provider slack --origin https://slack.com
+```
+
+Signet prompts privately for the token (or pass `--token-file <path>`) and encrypts it inside `wallet.age`. Agents never see the credential. For OAuth 2.1 providers such as Linear, see [Accounts and access](accounts-and-access.md).
+
+## 4. Connect an agent
+
+Pick the path that matches how your agent runs:
+
+- **Try the full local owner & caller CLI flow right now (grant, invoke, step-up, revoke):** Walk through pairing, channel-pinned grants, out-of-bounds denial, step-up approval, and revocation in the [Owner Slack walkthrough](../field-guides/owner-quick-start.md).
+- **Manage grants and approvals in a browser:** Launch the loopback web UI with the [Owner Companion](owner-companion.md).
+- **Connect an external or cloud agent over public HTTPS:** Expose only the public A2A routes behind Caddy, Tailscale Funnel, or Cloudflare Tunnel with [Reach a wallet over public HTTPS](../field-guides/expose-wallet.md), then connect your app with [Build an app](../app-developers/first-call.md).
+
+## Day-2 commands
+
+Once your wallet is running, these are the commands you’ll reach for daily:
+
+| Goal | Command |
+|---|---|
+| See pending approval requests | `signet owner tasks ls --state TASK_STATE_AUTH_REQUIRED` |
+| Approve or deny a paused task | `signet owner tasks approve <TASK_ID>` · `signet owner tasks deny <TASK_ID>` |
+| Create a bounded standing grant | `signet owner grants create --agent <DID> --account slack --op slack.chat.post.v1 --target '{"channel":"C0..."}' --calls 5 --ttl 1h` |
+| Revoke a grant immediately | `signet owner grants revoke <GRANT_ID>` |
+| Add contextual guardrails (office hours, kill switch) | See [Wallet policies](policies.md) |
+| Back up or move your wallet to a new host | `signet export ./backup.signet` · see [Run a wallet](run-a-wallet.md) |

@@ -28,7 +28,7 @@ use std::{
     about = "Portable headless A2A 1.0 wallet agent and standalone signer"
 )]
 struct Cli {
-    /// Wallet directory. Not required by `manifest inspect` or `owner invoke`.
+    /// Wallet directory (defaults to $SIGNET_DIR or ~/.signet/wallet).
     #[arg(long, global = true)]
     dir: Option<PathBuf>,
     /// Caller identity directory for `owner invoke` (paired agent wallet)
@@ -308,6 +308,23 @@ enum Command {
     },
 }
 
+fn resolve_wallet_dir(dir: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(dir) = dir {
+        return Ok(dir);
+    }
+    if let Some(env_dir) = std::env::var_os("SIGNET_DIR")
+        && !env_dir.is_empty()
+    {
+        return Ok(PathBuf::from(env_dir));
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        && !home.is_empty()
+    {
+        return Ok(PathBuf::from(home).join(".signet").join("wallet"));
+    }
+    anyhow::bail!("--dir or SIGNET_DIR is required when HOME is unset")
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let c = Cli::parse();
@@ -321,13 +338,10 @@ async fn main() -> Result<()> {
     // no passphrase, no lock, dispatched before any wallet access. --dir
     // holds owner.token; --agent-dir holds the caller's signing identity.
     if let Command::Owner { command } = &c.cmd {
-        let dir = c
-            .dir
-            .as_deref()
-            .context("--dir is required for owner commands")?;
+        let dir = resolve_wallet_dir(c.dir.clone())?;
         let agent_dir = c.agent_dir.clone().unwrap_or_else(|| dir.join("agent"));
         return signet_core::owner_cli::run(
-            dir,
+            &dir,
             &agent_dir,
             &c.owner_url,
             &c.a2a_url,
@@ -336,7 +350,7 @@ async fn main() -> Result<()> {
         )
         .await;
     }
-    let dir = c.dir.context("--dir is required for this command")?;
+    let dir = resolve_wallet_dir(c.dir)?;
     if let Command::Policy { command } = &c.cmd {
         return policy_command(&dir, command).await;
     }
@@ -461,7 +475,7 @@ async fn main() -> Result<()> {
                     use std::os::unix::fs::DirBuilderExt;
                     builder.mode(0o700);
                 }
-                builder.create(&dir)?;
+                builder.recursive(true).create(&dir)?;
             }
             ensure_owner_only_dir(&dir)?;
             let key = if agent_jwk_stdin {
@@ -505,6 +519,9 @@ async fn main() -> Result<()> {
             let vis = CardVisibility::parse(&visibility)?;
             let mut otel = OtelConfig::from_env(otlp_endpoint.as_deref(), log_format.as_deref())?;
             otel.audit_checkpoints |= audit_checkpoints;
+            if let Some(ref mirror) = history_dir {
+                fs::create_dir_all(mirror)?;
+            }
             let cfg = RuntimeConfig {
                 public_base_url: public_url,
                 visibility: Some(vis),
