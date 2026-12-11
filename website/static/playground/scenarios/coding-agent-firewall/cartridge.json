@@ -1,0 +1,11 @@
+{
+  "id": "coding-agent-firewall",
+  "title": "The Coding-Agent Firewall",
+  "domain": "DevOps and coding agents",
+  "description": "A coding agent can comment on one issue and post to one incident channel.",
+  "actors": {"agent": "Coding agent", "owner": "Engineering owner"},
+  "operation": "github.issue.comment.v1",
+  "egress_mode": "fetch_mock",
+  "initial_grant": {"target": {"owner": "org", "repo": "app", "issue": 42}, "limit_calls": 5, "expires_in": 3600, "step_up": false},
+  "additional_grants": [{"operation": "slack.chat.post.v1", "target": {"channel": "CENGINCIDENTS"}, "limit_calls": 5, "expires_in": 3600, "step_up": false}]
+}

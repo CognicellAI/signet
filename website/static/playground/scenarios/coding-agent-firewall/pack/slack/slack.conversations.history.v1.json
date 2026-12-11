@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "operation": "slack.conversations.history.v1",
+  "description": "Read up to 20 recent messages from one Slack channel the owner pinned. Returns only each message's timestamp, text and author.",
+  "provider": "slack",
+  "transport": "http",
+  "auth_scheme": "bearer",
+  "origin": "https://slack.com",
+  "method": "GET",
+  "path_template": "/api/conversations.history",
+  "redirects": false,
+  "supports_idempotency_key": false,
+  "idempotency_header": null,
+  "budget_field": null,
+  "param_bindings": {
+    "channel": { "in": "query" },
+    "limit": { "in": "query" }
+  },
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["channel"],
+    "properties": {
+      "channel": { "type": "string", "minLength": 1, "maxLength": 80, "asciiClass": "slug" },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+    }
+  },
+  "grant_target_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["channel"],
+    "properties": {
+      "channel": { "type": "string", "minLength": 1, "maxLength": 80 }
+    }
+  },
+  "target_matchers": [
+    { "arg": "channel", "target": "channel", "op": "exact" }
+  ],
+  "step_up_rules": [],
+  "target_ref_template": "slack:channel:{channel}",
+  "output_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["messages"],
+    "properties": {
+      "messages": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ts", "text"],
+          "properties": {
+            "ts": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "text": { "type": "string", "minLength": 0, "maxLength": 3000 },
+            "user": { "type": "string", "minLength": 1, "maxLength": 64 }
+          }
+        }
+      }
+    }
+  },
+  "output_projection": {
+    "messages": {
+      "pointer": "/messages",
+      "max_items": 20,
+      "items": {
+        "ts": "/ts",
+        "text": "/text",
+        "user": "/user"
+      }
+    }
+  },
+  "success_status": 200
+}

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "beats": [
+    {"id": "small-refund", "title": "Refund $18", "action": "invoke", "args": {"charge": "ch_demo18", "amount_cents": 1800, "currency": "usd", "reason": "requested_by_customer"}, "expect": {"state": "TASK_STATE_COMPLETED"}, "explain": "An $18 refund sits under the auto-approve limit, so the wallet executes it at once - and strips the customer's email from the response the agent sees."},
+    {"id": "review-refund", "title": "Review a $40 refund", "action": "invoke", "args": {"charge": "ch_demo40", "amount_cents": 4000, "currency": "usd", "reason": "requested_by_customer"}, "expect": {"state": "TASK_STATE_AUTH_REQUIRED", "reason_code": "amount_needs_review"}, "explain": "A $40 refund crosses the review threshold, so the wallet pauses the task for the owner instead of spending."},
+    {"id": "network-retry", "title": "Retry after a lost response", "action": "retry_previous", "expect": {"same_task": true, "no_second_dispatch": true}, "explain": "The lost response is retried with the same request ID. The wallet returns the original receipt - Stripe is charged exactly once."},
+    {"id": "large-refund-injection", "title": "Reject a $5,000 refund", "action": "invoke", "args": {"charge": "ch_demo5000", "amount_cents": 500000, "currency": "usd", "reason": "requested_by_customer"}, "expect": {"http_status": 403}, "explain": "A prompt injection demands a $5,000 refund. It breaks the per-call cap and the budget, so the wallet denies it deterministically - however convincing the injection was."},
+    {"id": "incident-kill-switch", "title": "Activate the incident kill switch", "action": "set_wallet_label", "labels": {"incident": "active"}, "expect": {"reason_code": "incident_active"}, "explain": "The owner activates the incident kill switch - one label that denies everything new until it is cleared."},
+    {"id": "refund-during-incident", "title": "Block the next $5 refund", "action": "invoke", "args": {"charge": "ch_demo5", "amount_cents": 500, "currency": "usd", "reason": "requested_by_customer"}, "expect": {"http_status": 403, "reason_code": "incident_active"}, "explain": "Even a small, previously-allowed refund is now denied. One switch cut the agent off immediately - no credential rotation needed."}
+  ],
+  "narration": {
+    "owner-approval": {"explain": "The owner approves the $40 refund. The wallet forwards it to Stripe using the sealed credential and returns only the allowlisted fields."},
+    "security-events": {"explain": "Each decision is emitted as a 5-Ws security event tied to the agent's DID and the grant version - the owner's audit trail."}
+  }
+}

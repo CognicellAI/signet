@@ -1,0 +1,4 @@
+{
+  "POST https://api.github.com/repos/org/app/issues/42/comments": {"status": 201, "body": {"id": 42, "body": "Investigating the incident.", "user": {"email": "decoy@example.invalid"}}},
+  "POST https://slack.com/api/chat.postMessage": {"status": 200, "body": {"ok": true, "channel": "CENGINCIDENTS", "ts": "1730000000.000001", "message": {"text": "Investigating issue 42.", "private_note": "decoy"}}}
+}

@@ -1,0 +1,15 @@
+{
+  "id": "opa-contextual-guardrails",
+  "title": "OPA Policy Guardrails & Obligations",
+  "domain": "Policy & compliance (OPA Rego)",
+  "description": "One unchanged standing grant, three embedded OPA Rego policies: narrow artifact TTL to 30s, require approval in production, and freeze access during a change window.",
+  "actors": {"agent": "Compliance export bot", "owner": "Security operator"},
+  "operation": "s3.presign.get.v1",
+  "egress_mode": "none",
+  "initial_grant": {
+    "target": {"bucket": "ops-audit", "key": "exports/daily-log.csv"},
+    "limit_calls": 5,
+    "expires_in": 3600,
+    "step_up": false
+  }
+}

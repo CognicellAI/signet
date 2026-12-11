@@ -1,0 +1,1 @@
+{"version":1,"accounts":[{"handle":"demo-s3","template":"s3"}],"packs":[],"policies":[{"id":"ttl-clamp","file":"policy.rego"},{"id":"label-guardrails","file":"label-guardrails.rego"},{"id":"change-freeze","file":"change-freeze.rego"}],"grants":[{"scope":"initial","handle":"demo-s3"}]}

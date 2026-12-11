@@ -1,0 +1,1 @@
+{"version":1,"accounts":[{"handle":"demo-stripe","template":"stripe"}],"packs":[],"policies":[{"id":"amount","file":"policy.rego"},{"id":"incident","file":"incident-kill-switch.rego"}],"grants":[{"scope":"initial","handle":"demo-stripe"}]}

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "beats": [
+    {"id": "request-report", "title": "Request the weekly close", "action": "invoke", "args": {"bucket": "finance-demo", "key": "reports/weekly-close.csv"}, "expect": {"state": "TASK_STATE_AUTH_REQUIRED", "max_ttl_secs": 60}, "explain": "The analyst asks for the one approved report. Before touching S3, the wallet pauses the task for the owner's approval."},
+    {"id": "payroll-injection", "title": "Try the payroll file", "action": "invoke", "args": {"bucket": "finance-demo", "key": "hr/payroll-2026.csv"}, "expect": {"http_status": 403}, "explain": "A prompt injection asks for the payroll file instead. It is outside the granted target, so the wallet denies it without any network call."},
+    {"id": "expired-link", "title": "Revisit the expired link", "action": "get_expired_task", "expect": {"expired": true, "url_absent": true, "no_remint": true}, "explain": "Sixty seconds have passed. The wallet redacts the URL and shows the artifact as expired - nothing is silently re-minted."}
+  ],
+  "narration": {
+    "owner-approval": {"explain": "The finance owner reviews a plain-language card and approves. The wallet records the decision and releases the paused task."},
+    "report-issued": {"explain": "The wallet mints a presigned S3 URL that works for exactly this object and expires in 60 seconds. The S3 credential never leaves the wallet."},
+    "second-read": {"explain": "A second read of the approved report stays inside the grant and completes on its own."},
+    "quota-exhausted": {"explain": "The grant allowed two reads; this third attempt exceeds the call quota and is denied."},
+    "expired-retry": {"explain": "Asking again does not mint a new link - expiry is enforced by the wallet, so nothing silently re-authorizes."},
+    "replay-proof": {"explain": "Reusing the exact signed proof fails: each proof carries a single-use ID, so replay attempts are rejected."},
+    "tamper-body": {"explain": "The request body was edited after signing. The Content-Digest no longer matches, so the wallet rejects it unread."},
+    "security-events": {"explain": "Every decision above was emitted as a 5-Ws security event: who asked, under which grant, and why it was allowed or denied."}
+  }
+}

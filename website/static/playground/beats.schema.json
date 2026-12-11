@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cognicellai.github.io/signet/playground/beats.schema.json",
+  "title": "Signet playground scenario beats",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "beats"],
+  "properties": {
+    "version": {"const": 1},
+    "narration": {
+      "type": "object", "minProperties": 1,
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false,
+        "required": ["explain"],
+        "properties": {
+          "title": {"type": "string", "minLength": 1},
+          "explain": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "beats": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "title", "action", "expect"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+          "title": {"type": "string", "minLength": 1},
+          "explain": {"type": "string", "minLength": 1},
+          "action": {"enum": ["invoke", "retry_previous", "set_wallet_label", "get_expired_task"]},
+          "operation": {"type": "string", "minLength": 1},
+          "args": {"type": "object"},
+          "labels": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}},
+          "expect": {
+            "type": "object", "minProperties": 1, "additionalProperties": false,
+            "properties": {
+              "state": {"type": "string", "pattern": "^TASK_STATE_[A-Z_]+$"},
+              "reason_code": {"type": "string", "minLength": 1},
+              "http_status": {"type": "integer", "minimum": 100, "maximum": 599},
+              "max_ttl_secs": {"type": "integer", "minimum": 1},
+              "same_task": {"const": true},
+              "no_second_dispatch": {"const": true},
+              "expired": {"const": true},
+              "url_absent": {"const": true},
+              "no_remint": {"const": true}
+            }
+          }
+        },
+        "allOf": [
+          {"if": {"properties": {"action": {"const": "invoke"}}}, "then": {"required": ["args"]}, "else": {"not": {"anyOf": [{"required": ["args"]}, {"required": ["operation"]}]}}},
+          {"if": {"properties": {"action": {"const": "set_wallet_label"}}}, "then": {"required": ["labels"]}, "else": {"not": {"required": ["labels"]}}}
+        ]
+      }
+    }
+  }
+}

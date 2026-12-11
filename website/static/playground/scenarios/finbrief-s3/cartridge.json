@@ -1,0 +1,15 @@
+{
+  "id": "finbrief-s3",
+  "title": "Weekly Finance Close",
+  "domain": "Data sharing",
+  "description": "An external analyst receives bounded access to one weekly close report.",
+  "actors": {"agent": "External analyst", "owner": "Finance owner"},
+  "operation": "s3.presign.get.v1",
+  "egress_mode": "none",
+  "initial_grant": {
+    "target": {"bucket": "finance-demo", "key": "reports/weekly-close.csv"},
+    "limit_calls": 2,
+    "expires_in": 3600,
+    "step_up": false
+  }
+}

@@ -4,6 +4,7 @@ export default {
   manual: [
     'index',
     'start',
+    'playground-guide',
     {
       type: 'category',
       label: 'Wallet owners',

@@ -1,0 +1,25 @@
+{
+  "pack_id": "slack",
+  "version": 1,
+  "publisher_did": null,
+  "operations": [
+    {
+      "op": "slack.chat.post.v1",
+      "manifest_sha256": "662bd3651c184040d56b203eba47ab66df683ac5a8b205f82a6893fde68b08ba",
+      "file": "slack.chat.post.v1.json",
+      "discovery_safe": true
+    },
+    {
+      "op": "slack.chat.update.v1",
+      "manifest_sha256": "59a526de59cab39c6da3a2623f2fda61eaec79983e6905ade607d321ec8db5d1",
+      "file": "slack.chat.update.v1.json",
+      "discovery_safe": true
+    },
+    {
+      "op": "slack.conversations.history.v1",
+      "manifest_sha256": "a467221d354dc7b0804349395c0282be79b80ea29572db4a27808c099b2201e0",
+      "file": "slack.conversations.history.v1.json",
+      "discovery_safe": true
+    }
+  ]
+}

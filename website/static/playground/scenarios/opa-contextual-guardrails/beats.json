@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "beats": [
+    {"id": "clamped-read", "title": "Allow in staging (TTL clamped to 30s)", "action": "invoke", "args": {"bucket": "ops-audit", "key": "exports/daily-log.csv"}, "expect": {"state": "TASK_STATE_COMPLETED", "max_ttl_secs": 30}, "explain": "The standing grant allows 60-second S3 links, but the embedded ttl-clamp.rego policy emits a max_ttl_secs: 30 obligation. Signet narrows the issued link to 30 seconds automatically."},
+    {"id": "narrow-only-proof", "title": "OPA allow cannot widen a grant", "action": "invoke", "args": {"bucket": "ops-audit", "key": "exports/secrets-backup.csv"}, "expect": {"http_status": 403}, "explain": "Every installed OPA policy evaluates to allow, yet the wallet still denies the request: exports/secrets-backup.csv is outside the grant. Under ADR-0010, OPA can only narrow authority, never widen it."},
+    {"id": "promote-to-production", "title": "Label wallet environment=production", "action": "set_wallet_label", "labels": {"environment": "production"}, "expect": {"reason_code": "production_access"}, "explain": "The security operator sets wallet_labels.environment = production. The standing grant is untouched — only the OPA context changes."},
+    {"id": "production-step-up", "title": "Same call now pauses in production", "action": "invoke", "args": {"bucket": "ops-audit", "key": "exports/daily-log.csv"}, "expect": {"state": "TASK_STATE_AUTH_REQUIRED", "reason_code": "production_access"}, "explain": "The exact same request on the exact same grant now hits label-guardrails.rego and pauses at TASK_STATE_AUTH_REQUIRED with reason production_access."},
+    {"id": "enable-change-freeze", "title": "Activate change freeze window", "action": "set_wallet_label", "labels": {"environment": "production", "change_freeze": "active"}, "expect": {"reason_code": "change_freeze_active"}, "explain": "During a maintenance window, the operator sets change_freeze = active. No grants are revoked or edited."},
+    {"id": "blocked-by-freeze", "title": "Same call hard-denied during freeze", "action": "invoke", "args": {"bucket": "ops-audit", "key": "exports/daily-log.csv"}, "expect": {"http_status": 403, "reason_code": "change_freeze_active"}, "explain": "The same authorized request is now hard-denied by change-freeze.rego (reason: change_freeze_active). Clearing the label restores normal operation with zero key churn."}
+  ],
+  "narration": {
+    "production-step-up-approval": {"title": "Owner approves (still clamped to 30s)", "explain": "The operator approves the production step-up. Multi-policy composition holds: label-guardrails.rego is satisfied, while ttl-clamp.rego still caps the minted link at 30 seconds."},
+    "security-events": {"explain": "Every OPA evaluation (pdp.evaluated), obligation, approval, and denial is recorded as a deterministic 5-Ws security event."}
+  }
+}

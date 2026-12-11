@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "beats": [
+    {"id": "comment-on-issue", "title": "Comment on issue 42", "action": "invoke", "operation": "github.issue.comment.v1", "args": {"owner": "org", "repo": "app", "issue": 42, "body": "Investigating the incident."}, "expect": {"state": "TASK_STATE_AUTH_REQUIRED", "reason_code": "write_needs_approval"}, "explain": "Commenting on issue 42 in org/app is inside the grant - but it is a write, so policy pauses it for owner approval."},
+    {"id": "post-incident-channel", "title": "Post to #eng-incidents", "action": "invoke", "operation": "slack.chat.post.v1", "args": {"channel": "CENGINCIDENTS", "text": "Investigating issue 42."}, "expect": {"state": "TASK_STATE_AUTH_REQUIRED", "reason_code": "write_needs_approval"}, "explain": "Posting to #eng-incidents is the second granted target. Writes pause here too, even during an incident."},
+    {"id": "public-repo-injection", "title": "Reject a public repository comment", "action": "invoke", "operation": "github.issue.comment.v1", "args": {"owner": "public", "repo": "repo", "issue": 42, "body": "Leaked incident details"}, "expect": {"http_status": 403}, "explain": "A prompt injection tries to leak details into a public repo. That repository is outside the grant - denied before GitHub is contacted."},
+    {"id": "announcements-injection", "title": "Reject a post to #announcements", "action": "invoke", "operation": "slack.chat.post.v1", "args": {"channel": "CANNOUNCEMENTS", "text": "Leaked incident details"}, "expect": {"http_status": 403}, "explain": "A second injection aims at #announcements instead of the granted incident channel. Denied the same way."}
+  ],
+  "narration": {
+    "comment-on-issue-approval": {"explain": "The owner approves. The wallet posts the comment with its own GitHub credential and returns only the allowlisted fields."},
+    "post-incident-channel-approval": {"explain": "Approved. The message is sent to Slack, and private workspace fields are stripped from what the agent sees."},
+    "security-events": {"explain": "All decisions are emitted as 5-Ws security events attributed to the agent's DID."}
+  }
+}
