@@ -1,5 +1,11 @@
 # Signet architecture decision records
 
+## Watch a wallet govern a call
+
+https://github.com/user-attachments/assets/65eafed7-f9b2-4387-844c-28f5cdc3acee
+
+*Anatomy of a bounded call* — one A2A 1.0 invocation followed at the protocol layer: `did:webvh` identities, RFC 9421 content-bound proofs over exact bytes, grant math and fail-closed Rego, reserve-before-dispatch metering, projected responses, idempotent retries, the deterministic 403, and the 5-Ws audit trail. Every fragment verbatim from a recorded wallet trace. A 64-second overview for decision makers lives on the [videos page](https://cognicellai.github.io/signet/videos/).
+
 | ADR | Decision | Status |
 |---|---|---|
 | [0001](0001-record-implementation-decisions.md) | Record Signet implementation decisions in ADRs | Accepted |
