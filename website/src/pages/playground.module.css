@@ -4,8 +4,8 @@
 .intro > p:last-child { color: var(--ifm-color-emphasis-700); font-size: 1.1rem; line-height: 1.6; }
 .eyebrow { color: #a8b7c4; font-size: .72rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
 .banner { border: 1px solid #6e633a; background: #302a19; color: #f4df9e; padding: .85rem 1rem; font-size: .82rem; }
-.picker { display: flex; align-items: center; gap: .75rem; margin-top: 2rem; font-size: .9rem; font-weight: 600; }
-.picker select { max-width: 100%; min-height: 40px; padding: .5rem .8rem; font-size: .92rem; color: var(--ifm-font-color-base); background: var(--ifm-background-color); border: 1px solid var(--ifm-color-emphasis-400); transition: border-color 150ms ease; }
+.picker { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-top: 2rem; font-size: .9rem; font-weight: 600; }
+.picker select { min-width: 0; max-width: 100%; min-height: 40px; padding: .5rem .8rem; font-size: .92rem; color: var(--ifm-font-color-base); background: var(--ifm-background-color); border: 1px solid var(--ifm-color-emphasis-400); transition: border-color 150ms ease; }
 .picker select:hover, .picker select:focus-visible { border-color: #72c8ae; outline: none; }
 .scenarioHeading { display: flex; align-items: end; justify-content: space-between; gap: 1rem; padding: 2.5rem 0 1.25rem; }
 .scenarioHeading h2 { margin: .3rem 0; font-size: 1.7rem; }
@@ -24,7 +24,7 @@
 .steps button:hover { background: var(--ifm-color-emphasis-100); }
 .steps button:focus-visible { outline: 2px solid #72c8ae; outline-offset: -2px; }
 .steps button[aria-current] { border-left-color: #72c8ae; background: var(--ifm-color-emphasis-100); font-weight: 700; }
-.current { display: flex; justify-content: space-between; gap: 1rem; align-items: center; margin: 1.4rem 0 .8rem; }
+.current { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .75rem 1rem; align-items: center; margin: 1.4rem 0 .8rem; }
 .current h4 { margin: .2rem 0; font-size: 1.1rem; }
 .status { border: 1px solid var(--ifm-color-emphasis-400); padding: .35rem .55rem; font: .74rem monospace; white-space: nowrap; }
 .status_ok { border-color: #2f6b4f; color: #7ee2b8; }
@@ -51,19 +51,19 @@
 .extraGrant { margin-top: 1.1rem; padding-top: 1.1rem; border-top: 1px solid var(--ifm-color-emphasis-200); }
 .grantOp { font-family: monospace; font-size: .84rem; font-weight: 600; margin: .4rem 0; color: var(--ifm-font-color-base); }
 .grantHint { margin: .6rem 0 0; color: var(--ifm-color-emphasis-700); font-size: .78rem; }
-.decisionCard { border: 1px solid var(--ifm-color-emphasis-300); padding: .9rem 1rem; margin: 1.25rem 0 0; }
+.decisionCard { border: 1px solid var(--ifm-color-emphasis-300); padding: .9rem 1rem; margin: 1.25rem 0 0; overflow-wrap: anywhere; }
 .decision_ok { border-color: #2f6b4f; background: rgba(47, 107, 79, .1); }
 .decision_warn { border-color: #6e633a; background: rgba(48, 42, 25, .45); }
 .decision_deny { border-color: #7a3b3b; background: rgba(122, 59, 59, .16); }
 .decision_neutral { border-color: var(--ifm-color-emphasis-300); }
 .decisionTitle { margin: .3rem 0 0; font-size: .95rem; font-weight: 700; color: var(--ifm-font-color-base); }
 .eventMeta { margin-top: .5rem; font-size: .76rem; color: var(--ifm-color-emphasis-700); overflow-wrap: anywhere; }
-.killBadge { margin: .65rem 0 0; padding: .35rem .55rem; border: 1px solid #7a3b3b; background: rgba(122, 59, 59, .3); color: #fca5a5; font: 700 .72rem monospace; letter-spacing: .04em; }
+.killBadge { margin: .65rem 0 0; padding: .35rem .55rem; border: 1px solid #7a3b3b; background: rgba(122, 59, 59, .3); color: #fca5a5; font: 700 .72rem monospace; letter-spacing: .04em; overflow-wrap: anywhere; }
 .labelPills { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
-.labelPill { border: 1px solid #6e633a; background: rgba(48, 42, 25, .45); color: #f4df9e; padding: .2rem .45rem; font: 600 .72rem monospace; }
-.policySection { border: 1px solid var(--ifm-color-emphasis-300); padding: .9rem 1rem; margin: 1.1rem 0 0; }
+.labelPill { border: 1px solid #6e633a; background: rgba(48, 42, 25, .45); color: #f4df9e; padding: .2rem .45rem; font: 600 .72rem monospace; overflow-wrap: anywhere; }
+.policySection { border: 1px solid var(--ifm-color-emphasis-300); padding: .9rem 1rem; margin: 1.1rem 0 0; overflow-wrap: anywhere; }
 .policyCard { margin: .55rem 0 0; border-left: 2px solid var(--ifm-color-emphasis-300); padding-left: .65rem; }
-.policyCard summary { display: flex; align-items: center; justify-content: space-between; gap: .5rem; font-size: .8rem; cursor: pointer; }
+.policyCard summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; font-size: .8rem; cursor: pointer; }
 .policyCard pre { margin: .45rem 0 0; font-size: .74rem; line-height: 1.45; }
 .policyTriggered { border-left-color: #72c8ae; }
 .triggeredTag { border: 1px solid #2f6b4f; color: #7ee2b8; padding: .1rem .38rem; font: 700 .66rem monospace; letter-spacing: .06em; }
