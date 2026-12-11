@@ -24,6 +24,7 @@ export default {
       items: [
         {type: 'doc', docId: 'wallet-owners/quickstart', label: 'Start here', position: 'left'},
         {to: '/playground/', label: 'Playground', position: 'left'},
+        {to: '/videos/', label: 'Videos', position: 'left'},
         {type: 'doc', docId: 'reference/index', label: 'Reference', position: 'left'},
         {type: 'doc', docId: 'troubleshooting', label: 'Troubleshooting', position: 'left'},
         {href: 'https://github.com/CognicellAI/signet', label: 'GitHub', position: 'right'},
