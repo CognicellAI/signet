@@ -74,6 +74,8 @@ async def local_wallet(core, fixture):
             if not line:
                 raise RuntimeError("The local wallet fixture exited before startup")
             setup = json.loads(line)
+            # Cross-language fixture callers reuse the same enrolled agent custody.
+            setup.update(agent_dir=str(agent), passphrase_file=str(passfile))
             # Owner commands and agent calls deliberately use independent HTTP clients.
             async with (
                 httpx.AsyncClient(trust_env=False) as http,

@@ -1,0 +1,10 @@
+/private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/debug/deps/crypto_common-3b1b37ceb5d2744e.d: /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/lib.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/hazmat.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/generate.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/../README.md
+
+/private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/debug/deps/libcrypto_common-3b1b37ceb5d2744e.rlib: /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/lib.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/hazmat.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/generate.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/../README.md
+
+/private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/debug/deps/libcrypto_common-3b1b37ceb5d2744e.rmeta: /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/lib.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/hazmat.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/generate.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/../README.md
+
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/lib.rs:
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/hazmat.rs:
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/generate.rs:
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/../README.md:

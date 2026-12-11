@@ -1,0 +1,11 @@
+/private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/debug/deps/ipnet-0f7f26f5d9579e3e.d: /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/lib.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/ipext.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/ipnet.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/mask.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/parser.rs
+
+/private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/debug/deps/libipnet-0f7f26f5d9579e3e.rlib: /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/lib.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/ipext.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/ipnet.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/mask.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/parser.rs
+
+/private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/debug/deps/libipnet-0f7f26f5d9579e3e.rmeta: /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/lib.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/ipext.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/ipnet.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/mask.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/parser.rs
+
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/lib.rs:
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/ipext.rs:
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/ipnet.rs:
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/mask.rs:
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ipnet-2.12.3/src/parser.rs:

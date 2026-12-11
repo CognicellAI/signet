@@ -1,0 +1,12 @@
+/private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/release/deps/cpufeatures-b1048bea1878ba2d.d: /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/lib.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/aarch64.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/../README.md /private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/release/build/cpufeatures-e283c698ec0428c0/out/feature_cfg.rs
+
+/private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/release/deps/libcpufeatures-b1048bea1878ba2d.rlib: /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/lib.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/aarch64.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/../README.md /private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/release/build/cpufeatures-e283c698ec0428c0/out/feature_cfg.rs
+
+/private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/release/deps/libcpufeatures-b1048bea1878ba2d.rmeta: /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/lib.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/aarch64.rs /Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/../README.md /private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/release/build/cpufeatures-e283c698ec0428c0/out/feature_cfg.rs
+
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/lib.rs:
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/aarch64.rs:
+/Users/dubh3124/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cpufeatures-0.3.2/src/../README.md:
+/private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/release/build/cpufeatures-e283c698ec0428c0/out/feature_cfg.rs:
+
+# env-dep:OUT_DIR=/private/var/folders/yv/j5zrx19j2nn00ws__5ln9lh80000gn/T/opencode/signet-mcp-pr/bridges/mcp/target/release/build/cpufeatures-e283c698ec0428c0/out
