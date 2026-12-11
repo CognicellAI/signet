@@ -7,6 +7,7 @@ __pycache__/
 .venv/
 .uv-cache/
 /docs/research/
+/localdocs/
 
 # Owner quick-start runtime artifacts (docs/manual/field-guides/owner-quick-start.md)
 /wallet/

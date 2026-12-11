@@ -27,4 +27,6 @@ For an adoption proposal, name the primary stakeholder, the task they should be 
 
 The existing Google ADK and FinBrief runs establish that the software paths work. The next adoption milestone is to observe an outside developer, a wallet owner and a second maintainer attempt these tasks using the published materials. Record where they ask for help and whether they finish independently. [Live model checks](operations/acceptance.md#live-model-checks) · [Pack maintainer guide](operations/manifest-packs.md) · [Use cases](use-cases.md)
 
+The playground's separate three-visitor comprehension gate has a [facilitator protocol](operations/playground-comprehension.md). It remains unrun until observations from first-time visitors are recorded.
+
 Signet has separate guides for [wallet owners](manual/wallet-owners/first-grant.md), [app developers](manual/app-developers/first-call.md) and [pack maintainers](manual/pack-maintainers/first-pack.md).

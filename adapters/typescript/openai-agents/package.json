@@ -1,0 +1,21 @@
+{
+  "name": "@signet/openai-agents",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@signet/client": "^0.1.0",
+    "@openai/agents": "^0.23.0"
+  }
+}

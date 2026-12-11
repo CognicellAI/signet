@@ -7,3 +7,10 @@
 !migrations/**
 !templates
 !templates/**
+!scripts
+!scripts/verify-cartridges.py
+!website
+!website/static
+!website/static/playground
+!website/static/playground/scenarios
+!website/static/playground/scenarios/**

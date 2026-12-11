@@ -24,3 +24,5 @@ The integration test launches the executable, sends a tool call over stdin, and 
 ```sh
 cargo test --locked --all-features --test wallet manifests::signed_bridge_approval_budget_preflight_digest_and_transfer -- --exact
 ```
+
+A newer standalone discovery-based Rust bridge is available in this checkout. See the [local MCP field guide](../manual/app-developers/local-mcp-bridge.md) for setup and current limitations; the original single-operation Rust prototype above remains experimental.
