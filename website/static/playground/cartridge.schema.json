@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cognicellai.github.io/signet/playground/cartridge.schema.json",
+  "title": "Signet playground scenario cartridge",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "domain", "description", "actors", "initial_grant", "egress_mode", "operation"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+    "title": {"type": "string", "minLength": 1},
+    "domain": {"type": "string", "minLength": 1},
+    "description": {"type": "string", "minLength": 1},
+    "actors": {
+      "type": "object", "additionalProperties": false,
+      "required": ["agent", "owner"],
+      "properties": {"agent": {"type": "string", "minLength": 1}, "owner": {"type": "string", "minLength": 1}}
+    },
+    "initial_grant": {
+      "type": "object", "additionalProperties": false,
+      "required": ["target", "limit_calls", "expires_in", "step_up"],
+      "properties": {
+        "target": {"type": "object"},
+        "limit_calls": {"type": "integer", "minimum": 1},
+        "budget_max": {"type": ["integer", "null"], "minimum": 0},
+        "expires_in": {"type": "integer", "minimum": 1},
+        "step_up": {"type": "boolean"}
+      }
+    },
+    "egress_mode": {"enum": ["none", "fetch_mock"]},
+    "operation": {"type": "string", "minLength": 1},
+    "additional_grants": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["operation", "target", "limit_calls", "expires_in", "step_up"],
+        "properties": {
+          "operation": {"type": "string", "minLength": 1},
+          "target": {"type": "object"},
+          "limit_calls": {"type": "integer", "minimum": 1},
+          "expires_in": {"type": "integer", "minimum": 1},
+          "step_up": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

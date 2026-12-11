@@ -1,0 +1,10 @@
+{
+  "id": "support-refund-agent",
+  "title": "Outsourced Support Agent",
+  "domain": "Financial and commerce",
+  "description": "Northstar Goods delegates small refunds within a cumulative budget.",
+  "actors": {"agent": "Support agent", "owner": "Maya"},
+  "operation": "stripe.refund.create.v1",
+  "egress_mode": "fetch_mock",
+  "initial_grant": {"target": {"max_amount_cents": 10000, "currency": "usd"}, "limit_calls": 5, "budget_max": 10000, "expires_in": 3600, "step_up": false}
+}

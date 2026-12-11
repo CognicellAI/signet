@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cognicellai.github.io/signet/playground/bootstrap.schema.json",
+  "title": "Demo-only cartridge provisioning",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "accounts",
+    "packs",
+    "policies",
+    "grants"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "accounts": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "handle",
+              "template"
+            ],
+            "properties": {
+              "handle": {
+                "type": "string",
+                "pattern": "^demo-[a-z0-9_-]{1,58}$"
+              },
+              "template": {
+                "enum": [
+                  "s3",
+                  "stripe",
+                  "github"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "handle",
+              "template",
+              "provider",
+              "origin"
+            ],
+            "properties": {
+              "handle": {
+                "type": "string",
+                "pattern": "^demo-[a-z0-9_-]{1,58}$"
+              },
+              "template": {
+                "const": "http_bearer"
+              },
+              "provider": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+              },
+              "origin": {
+                "type": "string",
+                "pattern": "^https://"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "packs": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "pattern": "^pack/[a-zA-Z0-9_./-]+$",
+        "maxLength": 160
+      },
+      "uniqueItems": true
+    },
+    "policies": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "file"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+          },
+          "file": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_./-]+$",
+            "maxLength": 160
+          }
+        }
+      }
+    },
+    "grants": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope",
+          "handle"
+        ],
+        "properties": {
+          "scope": {
+            "oneOf": [
+              {
+                "const": "initial"
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ]
+          },
+          "handle": {
+            "type": "string",
+            "pattern": "^demo-[a-z0-9_-]{1,58}$"
+          }
+        }
+      },
+      "uniqueItems": true
+    }
+  }
+}

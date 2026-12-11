@@ -11,7 +11,7 @@ An agent needs a file. You want it to create one download link without handing o
 
 ## [Quickstart](wallet-owners/quickstart.md)
 
-Install `signet` and run the one-file demo to watch your wallet narrow a grant, issue a 60-second signed link, block `payroll.csv`, and stop after quota.
+Try the [browser playground](playground-guide.md) with zero install, or install `signet` and run the one-file demo to watch your wallet narrow a grant, issue a 60-second signed link, block `payroll.csv`, and stop after quota.
 
 </section>
 <section>

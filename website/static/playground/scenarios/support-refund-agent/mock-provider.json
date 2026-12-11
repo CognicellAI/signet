@@ -1,0 +1,5 @@
+{
+  "GET https://api.stripe.com/v1/charges/ch_demo18": {"status": 200, "body": {"id": "ch_demo18", "currency": "usd", "amount": 1800, "amount_refunded": 0, "billing_details": {"email": "decoy@example.invalid"}}},
+  "GET https://api.stripe.com/v1/charges/ch_demo40": {"status": 200, "body": {"id": "ch_demo40", "currency": "usd", "amount": 4000, "amount_refunded": 0, "billing_details": {"email": "decoy@example.invalid"}}},
+  "POST https://api.stripe.com/v1/refunds": {"status": 200, "body": {"id": "re_demo", "status": "succeeded", "customer_email": "decoy@example.invalid"}}
+}

@@ -39,7 +39,10 @@ jobs:
             ':(glob,exclude)docs/**/*.md' \
             ':(glob,exclude)docs/**/*.html' \
             ':(glob,exclude)docs/**/*.png' \
-            ':(glob,exclude)website/**'; then
+            ':(glob,exclude)website/**' &&
+            git diff --quiet --no-renames "$BASE_SHA" HEAD -- website/static/playground \
+              website/src/pages/playground.tsx website/src/pages/playground.module.css \
+              website/docusaurus.config.ts website/package.json website/package-lock.json website/tsconfig.playground.json website/tests; then
             echo "docs-only=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -91,6 +94,11 @@ jobs:
         run: |
           uv pip install --system pytest pytest-asyncio -e './sdk/owner[web]'
           python3 -m pytest sdk/owner/tests
+      - name: Check recorded playground evidence
+        run: |
+          uv pip install --system jsonschema
+          cargo build --locked --example verify_playground_trace --bin signet
+          sh website/tests/playground-fixtures.sh
 
   audit:
     name: Cargo security audit
