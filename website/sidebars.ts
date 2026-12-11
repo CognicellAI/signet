@@ -13,6 +13,7 @@ export default {
         'wallet-owners/setup',
         'wallet-owners/first-grant',
         'wallet-owners/owner-companion',
+        'wallet-owners/approval-bridges',
         'wallet-owners/accounts-and-access',
         'wallet-owners/policies',
         'wallet-owners/run-a-wallet',
@@ -24,6 +25,7 @@ export default {
       items: [
         'app-developers/first-call',
         'app-developers/discovery',
+        'app-developers/local-mcp-bridge',
         'app-developers/continuation',
       ],
     },
@@ -55,6 +57,7 @@ export default {
       items: [
         'field-guides/owner-quick-start',
         'field-guides/expose-wallet',
+        'field-guides/hosting-packaged',
         'field-guides/github-issues',
         'field-guides/linear-issues',
         'field-guides/stripe-refunds',

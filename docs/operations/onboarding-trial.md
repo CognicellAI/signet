@@ -76,3 +76,53 @@ The authoring loop is now: `pack-scaffold` → curate the TODOs (the three quest
 ## Trial 2 — independent author (pending)
 
 A builder who has not read this repository attempts the same loop on a fresh provider with only the published docs. Their stage timings, iteration counts, and help-requests decide whether Milestone 3 invests in drafting automation, fixture tooling, inspection UX, or engine primitives.
+
+### Recruitment and steward kit
+
+**Status: pending.** No independent author, provider, measured run, or Milestone-3 decision has been recorded. Recruit one author comfortable with REST/OpenAPI or MCP who has never read the Signet repository; keep an alternate. Choose a fresh provider other than Slack or Linear with a public spec or catalog, sandbox, an always-200 error envelope, and an unsupported optional schema feature. Record the chosen provider and evidence for each criterion. Compensation, if any, is flat and independent of outcome.
+
+Before the run, the author signs or otherwise explicitly accepts: no repository, source, or issue-history access; use only the supplied published documentation, binaries, and provider materials; record questions verbatim; no maintainer answers until the trial ends. An answered question invalidates independence. Capture the binary release version and SHA-256 checksums, platform, and checksums of every supplied document. Supply the published pack guide, this protocol, a rendered copy of the pack-authoring skill, the binaries, and their prerequisites; verify the bundle on receipt. Do not describe an unbuilt or unpinned bundle as shipped.
+
+The author keeps the five clocks and iteration count above, plus a chronological log of documentation gaps and each invocation of `pack-scaffold`, `pack-build`, `pack-fixtures`, and `pack-inspect` with how its output was used. For each operation record inputs offered and retained and curation minutes; record credential-shaped inputs and any help received; preserve unsupported-parameter skip notes; time and quote the diagnosis of an `ok:false` response. Show a separate owner only the `--plain` card and record all three unprompted answers, especially returned fields. Record the authorized call and out-of-bounds denial with task IDs and manifest digests in acceptance evidence only if observed. Keep aborted runs, their partial clocks, stall point, and last command separately.
+
+Afterward, select the dominant measured cost: drafting → minimal-subset suggestions; fixtures → richer skeletons; verification iterations → diagnostics; dialect mismatch or envelope diagnosis → consider a separately reviewed fail-closed primitive; owner review or comprehension → inspection UX. If costs are within measurement noise, say so and select the easier-to-reverse slice. Record measurements and rejected alternatives before claiming a decision. All human findings and the decision remain pending until actually observed.
+
+To assemble the kit from a committed documentation snapshot and independently obtained release binaries, the steward runs:
+
+~~~sh
+python3 scripts/build-onboarding-trial-kit.py --commit <full-commit-hash> \
+  --signet /path/to/signet --importer /path/to/signet-import \
+  --release <release-id> --platform <os-architecture> --out trial-kit.zip
+~~~
+
+The ZIP contains only the stated documents, the sanitizer, and the two supplied binaries; `SHA256SUMS` identifies each included file. The builder reads documentation from the specified Git commit, ignoring uncommitted edits, and normalizes ZIP metadata. Record and independently verify the release origin and both binary checksums: the builder cannot establish that supplied binaries came from that commit. Rebuilding with the same inputs produces the same archive. Some references in the included documents point outside the kit; record any resulting reachability problem rather than consulting the repository during the trial.
+
+### Trial 2 evidence form (blank; no results implied)
+
+Copy the stage-timing template above verbatim for each run. Complete this form even if the run is aborted; never combine partial runs. Leave unanswered items marked pending.
+
+- Run ID / date / status (complete, partial, invalid):
+- Author's independent-experience self-report and signed independence agreement reference:
+- Fresh provider, spec URL, sandbox, always-200 error evidence and unsupported optional feature:
+- Release / platform / documentation commit / bundle and individual file SHA-256 values:
+- Setup, spec study, drafting/curation, fixtures and owner review clocks; verification iterations (use template above):
+- H1: final manifest credential-shaped inputs; inspection evidence; verbatim help requests:
+- H2: unsupported optional parameter, scaffold command, skip notes, verification result:
+- H3: envelope response, raw diagnosis, elapsed time to correct diagnosis, misattribution if any:
+- H4: for each operation, inputs offered / retained and curation minutes:
+- Documentation reachability log (question, location, outcome, time):
+- Automation touch log (command, order, treatment of output):
+- Owner `--plain` comprehension: caller choices / bounds / returned fields, each answer verbatim and independently scored; pass only if all three correct:
+- Live authorized task ID / denied task ID / manifest digest / dated acceptance record link:
+- Partial or invalid run: last command, stall point, partial clocks, unanswered questions, independence breach if any:
+
+### Trial 2 decision form (pending)
+
+- Measured dominant cost and supporting measurements, linked to the evidence form:
+- Other measured costs and rejected runner-ups:
+- Within measurement noise? If so, explain the more reversible choice:
+- Selected slice and rationale under the decision rule above:
+- Follow-up proposal or ADR, forward-looking security and verification gates:
+- Documentation changes supported by the observed reachability log:
+
+Do not mark the trial complete or choose an investment until independent evidence exists. A literal-response assertion requires a separate digest-changing, fail-closed design and negative security tests.

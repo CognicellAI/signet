@@ -5,6 +5,8 @@ sidebar_label: Quickstart
 
 See Signet enforce bounded delegation in a couple of short steps — no cloud account required.
 
+Want a zero-install preview first? Try the [browser playground](../playground-guide.md) to inspect a refund manifest, test a policy rule, and walk through an approval right in your browser.
+
 ## 1. Install `signet`
 
 If you have Rust installed, build the single binary from a checkout and put it on your `PATH`:

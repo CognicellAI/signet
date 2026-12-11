@@ -1,0 +1,1 @@
+These are synthetic, sanitized minimal callback shapes for offline adapter tests, not recordings from live accounts. They contain no tokens, credentials, raw provider data or personally identifying account information. Live recorded-platform acceptance remains pending.

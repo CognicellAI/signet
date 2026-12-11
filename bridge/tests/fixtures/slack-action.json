@@ -1,0 +1,1 @@
+{"type":"block_actions","user":{"id":"OWNER_USER"},"channel":{"id":"OWNER_CHANNEL"},"actions":[{"action_id":"signet_decision","value":"OPAQUE_CALLBACK"}]}

@@ -48,9 +48,10 @@ Signet prompts privately for the token (or pass `--token-file <path>`) and encry
 
 Pick the path that matches how your agent runs:
 
-- **Try the full local owner & caller CLI flow right now (grant, invoke, step-up, revoke):** Walk through pairing, channel-pinned grants, out-of-bounds denial, step-up approval, and revocation in the [Owner Slack walkthrough](../field-guides/owner-quick-start.md).
-- **Manage grants and approvals in a browser:** Launch the loopback web UI with the [Owner Companion](owner-companion.md).
-- **Connect an external or cloud agent over public HTTPS:** Expose only the public A2A routes behind Caddy, Tailscale Funnel, or Cloudflare Tunnel with [Reach a wallet over public HTTPS](../field-guides/expose-wallet.md), then connect your app with [Build an app](../app-developers/first-call.md).
+- **Local coding or desktop agent (Claude Code, Cursor, OpenCode):** Install the standalone stdio bridge (`cargo install --locked --path bridges/mcp`) so your editor discovers and invokes Signet operations without ever holding credentials. Follow the [Local MCP bridge guide](../app-developers/local-mcp-bridge.md).
+- **Try the full owner & caller CLI flow locally (grant, invoke, step-up, revoke):** Walk through pairing, channel-pinned grants, out-of-bounds denial, step-up approval, and revocation in the [Owner Slack walkthrough](../field-guides/owner-quick-start.md).
+- **Manage grants and approvals in a browser:** Launch the loopback web UI with the [Owner Companion](owner-companion.md) or forward approvals to Slack/Telegram/Discord via [Approval bridges](approval-bridges.md).
+- **Connect external or cloud agents over public HTTPS:** Expose only the public A2A routes behind Caddy, Tailscale Funnel, or Cloudflare Tunnel with [Packaged hosting](../field-guides/hosting-packaged.md).
 
 ## Day-2 commands
 

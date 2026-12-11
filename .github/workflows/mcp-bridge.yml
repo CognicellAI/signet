@@ -3,7 +3,7 @@ on:
   push:
     tags: ['mcp-bridge-v*']
   pull_request:
-    paths: ['bridges/mcp/**', 'scripts/first-run.sh', '.github/workflows/mcp-bridge.yml']
+    paths: ['bridges/mcp/**', 'bridge/menubar/**', 'tests/callers/**', '.github/workflows/mcp-bridge.yml']
 permissions:
   contents: read
 jobs:
@@ -17,11 +17,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked --manifest-path bridges/mcp/Cargo.toml
       - run: cargo build --locked --release --manifest-path bridges/mcp/Cargo.toml
-      - name: Check bridge against a real wallet with only loopback reachable
+      - if: runner.os == 'macOS'
+        run: swift build --package-path bridge/menubar
+      - if: runner.os == 'macOS'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'macOS'
+        name: Check bridge with only the wallet endpoint reachable
         run: |
           cargo build --locked --bin signet --example sdk_fixture
           python -m pip install -e ./sdk/python 'mcp>=1.20,<2' pytest pytest-asyncio
-          PYTHONPATH="$PWD/sdk/python/examples" SIGNET_MCP_BRIDGE="$PWD/bridges/mcp/target/release/signet-mcp-bridge" SIGNET_BRIDGE_UNDER_TEST="$PWD/bridges/mcp/target/release/signet-mcp-bridge" python -m pytest tests/callers/test_interop.py
+          PYTHONPATH="$PWD/sdk/python/examples" SIGNET_MCP_BRIDGE="$PWD/bridges/mcp/target/release/signet-mcp-bridge" python -m pytest tests/callers/test_interop.py
       - if: startsWith(github.ref, 'refs/tags/mcp-bridge-v')
         run: |
           mkdir dist

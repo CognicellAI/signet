@@ -50,6 +50,7 @@ zeroize = { version = "1", features = ["derive", "serde"] }
 debug = 0
 
 [profile.release]
+opt-level = "z"
 lto = true
 strip = true
 codegen-units = 1

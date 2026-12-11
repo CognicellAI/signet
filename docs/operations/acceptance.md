@@ -1,5 +1,11 @@
 # Signet Acceptance Evidence
 
+The [P0 proposal coverage record](p0-proposal-coverage.md) lists the six implementations, local checks, artifact digests and outstanding acceptance gates.
+
+## MCP and TypeScript caller interoperability · 10 December 2026
+
+The local integration test pairs a disposable caller with a Rust wallet and a counted HTTP provider. An MCP client discovers the listed operation, requests a bounded grant, receives `TASK_STATE_AUTH_REQUIRED`, and retrieves the completed task after owner approval. The Node client verifies the same wallet and retries the MCP invocation using the original business request ID. Both callers receive the same task and the provider read count stays at one. A fresh request increments the count to two. Changing the target under the grant returns HTTP 403. Revoking the grant also produces HTTP 403 on a fresh request for the original target. [Shared-wallet test](../../tests/callers/test_interop.py) · [CI reproduction](../../.github/workflows/ci.yml)
+
 ## Slack pack live verification · 8 December 2026
 
 Executed on `feat/slack-pack` at commit `f260b2e` against the live `https://slack.com` API (workspace `CognicellAI`, channel `#general`, `C0BP9S7FAJ0`), using the bot token sealed into the wallet's custody. The wallet signed every transmission with its `did:webvh` identity; the agent paired through the browser-mediated Connect flow and invoked over the public A2A surface. Reproducible via the `#[ignore]`-gated [live test](../../tests/live_slack.rs).

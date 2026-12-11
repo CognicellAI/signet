@@ -4,21 +4,21 @@ title: Signet
 hide_table_of_contents: true
 ---
 
-An agent needs a file. You want it to create one download link without handing over your storage key. With Signet, you approve the file and the number of links. Your wallet holds the key and enforces the limit on every request.
+Signet lets you give an agent limited access to an account you control. Your wallet holds the credential and checks each request against the permission you granted.
 
 <div className="manual-paths">
 <section>
 
-## [Quickstart](wallet-owners/quickstart.md)
+## [Try Signet](wallet-owners/quickstart.md)
 
-Try the [browser playground](playground-guide.md) with zero install, or install `signet` and run the one-file demo to watch your wallet narrow a grant, issue a 60-second signed link, block `payroll.csv`, and stop after quota.
+Try the [browser playground](playground-guide.md) with zero install, or run the local one-file demo to watch Signet narrow a grant, block an out-of-bounds target, and stop after quota.
 
 </section>
 <section>
 
-## [Setup guide](wallet-owners/setup.md)
+## [Set up your wallet](wallet-owners/setup.md)
 
-Create your `~/.signet/wallet`, install a pack, inspect what it allows in plain English, seal a real account, and connect an agent.
+Create your `~/.signet/wallet`, install a pack, inspect what it allows in plain English, seal a real account, and connect a local or remote agent.
 
 </section>
 <section>
