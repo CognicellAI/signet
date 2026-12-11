@@ -1,0 +1,11 @@
+services:
+  wallet:
+    image: ${SIGNET_IMAGE:?Set SIGNET_IMAGE to a verified wallet image digest for this machine}
+    user: "65532:65532"
+    command: ["--dir","/state","--passphrase-file","/run/secrets/passphrase","serve","--listen","127.0.0.1:8090","--owner","127.0.0.1:8091","--public-url","https://${PUBLIC_HOST:?Set PUBLIC_HOST}","--allowed-host","${PUBLIC_HOST},127.0.0.1:8090"]
+    volumes:
+      - ${WALLET_DIR:?Set WALLET_DIR to an initialized private wallet}:/state
+    secrets: [passphrase]
+secrets:
+  passphrase:
+    file: ${PASSPHRASE_FILE:?Set PASSPHRASE_FILE}

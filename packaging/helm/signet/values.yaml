@@ -1,0 +1,11 @@
+publicHost: ""
+passphraseSecret: ""
+image: ghcr.io/cognicellai/signet@sha256:e66d6180ea05d3bf2d900d163e0154d527b04428321cfd33d835651c0d97b538
+proxyImage: caddy:2.11.9-alpine
+storageSize: 1Gi
+storageClass: ""
+exposure: ingress
+tunnelSecret: ""
+cloudflaredImage: cloudflare/cloudflared:2026.10.0
+tailscaleImage: tailscale/tailscale:v1.94.2
+tlsServiceType: ClusterIP

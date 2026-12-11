@@ -1,0 +1,14 @@
+{
+  admin off
+}
+{$PUBLIC_HOST} {
+  @public path /a2a /.well-known/did.json /.well-known/did.jsonl /.well-known/agent-card.json
+  handle @public {
+    reverse_proxy 127.0.0.1:8090 {
+      flush_interval -1
+    }
+  }
+  handle {
+    respond 404
+  }
+}

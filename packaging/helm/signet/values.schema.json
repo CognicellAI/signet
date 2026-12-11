@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema",
+  "type": "object",
+  "properties": {
+    "publicHost": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+    },
+    "passphraseSecret": {
+      "type": "string",
+      "minLength": 1
+    },
+    "image": {
+      "type": "string",
+      "minLength": 1
+    },
+    "proxyImage": {
+      "type": "string",
+      "minLength": 1
+    },
+    "storageSize": {
+      "type": "string",
+      "minLength": 1
+    },
+    "storageClass": {
+      "type": "string"
+    },
+    "exposure": {
+      "enum": [
+        "ingress",
+        "caddy",
+        "cloudflared",
+        "tailscale"
+      ]
+    },
+    "tunnelSecret": {
+      "type": "string"
+    },
+    "tlsServiceType": {
+      "enum": [
+        "ClusterIP",
+        "LoadBalancer"
+      ]
+    }
+  },
+  "required": [
+    "publicHost",
+    "passphraseSecret",
+    "image",
+    "proxyImage",
+    "storageSize"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "exposure": {
+            "enum": [
+              "cloudflared",
+              "tailscale"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "tunnelSecret": {
+            "minLength": 1
+          }
+        }
+      }
+    }
+  ]
+}
