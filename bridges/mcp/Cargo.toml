@@ -1,0 +1,38 @@
+[package]
+name = "signet-mcp-bridge"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+description = "Local MCP stdio caller for a DID-verified A2A wallet"
+readme = "README.md"
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+ed25519-dalek = "3"
+hex = "0.4"
+jsonschema = { version = "0.37", default-features = false }
+p256 = { version = "0.14", features = ["ecdsa"] }
+rand = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["rustls","stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["macros","rt-multi-thread","process","time","net","io-util","io-std","sync"] }
+url = "2"
+zeroize = "1"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
