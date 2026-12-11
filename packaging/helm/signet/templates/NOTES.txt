@@ -1,0 +1,6 @@
+{{ if eq .Values.exposure "ingress" }}Terminate HTTPS for {{ .Values.publicHost }} at your ingress and forward to service {{ .Release.Name }} port 80 with the original Host.
+{{ else if eq .Values.exposure "caddy" }}Forward public TCP 443 for {{ .Values.publicHost }} to service {{ .Release.Name }} port 443 for automatic TLS.
+{{ else if eq .Values.exposure "cloudflared" }}Configure the named tunnel's public hostname {{ .Values.publicHost }} with origin http://127.0.0.1:8080 and original Host {{ .Values.publicHost }}.
+{{ else }}Enable Funnel for the node and approve its HTTPS certificate. Its published DNS name must match {{ .Values.publicHost }}.
+{{ end }}Run scripts/expose-check.py from a paired second machine. Check that https://{{ .Values.publicHost }}/api/v1/wallet returns 404 and TCP 8091 is unreachable.
+The owner listener binds pod loopback; keep other containers in this pod under owner control. Retain its PVC on upgrade and rollback.

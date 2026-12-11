@@ -1,0 +1,44 @@
+{{- if or (eq .Values.exposure "ingress") (eq .Values.exposure "caddy") }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  type: {{ if eq .Values.exposure "caddy" }}{{ .Values.tlsServiceType }}{{ else }}ClusterIP{{ end }}
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    {{- if eq .Values.exposure "caddy" }}
+    - {name: https, port: 443, targetPort: https}
+    {{- else }}
+    - {name: public, port: 80, targetPort: public}
+    {{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-edge
+data:
+  Caddyfile: |
+    {
+      admin off
+      {{ if eq .Values.exposure "caddy" }}https_port 8443
+      http_port 8080{{ else }}auto_https off{{ end }}
+    }
+    {{ if eq .Values.exposure "caddy" }}{{ .Values.publicHost }}{{ else }}:8080{{ end }} {
+      @public {
+        host {{ .Values.publicHost }}
+        path /a2a /.well-known/did.json /.well-known/did.jsonl /.well-known/agent-card.json
+      }
+      handle @public {
+        reverse_proxy 127.0.0.1:8090 {
+          flush_interval -1
+        }
+      }
+      handle {
+        respond 404
+      }
+    }
+  serve.json: |
+    {"TCP":{"443":{"HTTPS":true}},"Web":{"${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8090"}}}},"AllowFunnel":{"${TS_CERT_DOMAIN}:443":true}}

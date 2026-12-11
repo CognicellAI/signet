@@ -1,0 +1,9 @@
+services:
+  tunnel:
+    image: cloudflare/cloudflared:2026.10.0
+    network_mode: service:wallet
+    command: ["tunnel","--no-autoupdate","run","--token-file","/run/secrets/tunnel","--url","http://127.0.0.1:8090"]
+    secrets: [tunnel]
+secrets:
+  tunnel:
+    file: ${TUNNEL_TOKEN_FILE:?Set TUNNEL_TOKEN_FILE}

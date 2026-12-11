@@ -1,0 +1,131 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  serviceName: {{ .Release.Name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      annotations:
+        signet/config: {{ include (print $.Template.BasePath "/service.yaml") . | sha256sum }}
+        signet/public-host: {{ .Values.publicHost | quote }}
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: initialize
+          image: {{ .Values.image | quote }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              cp /bootstrap/passphrase /private/passphrase
+              chmod 0600 /private/passphrase
+              mkdir -p /data/tunnel-state /data/edge-state
+              if test -e /data/wallet/wallet.age; then
+                test "$(cat /data/origin)" = "$PUBLIC_HOST"
+              else
+                test ! -e /data/wallet
+                signet --dir /data/wallet --passphrase-file /private/passphrase init --address "https://$PUBLIC_HOST" --service-url "https://$PUBLIC_HOST/a2a"
+                echo "$PUBLIC_HOST" > /data/origin
+              fi
+          env:
+            - {name: PUBLIC_HOST, value: {{ .Values.publicHost | quote }}}
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: passphrase, mountPath: /bootstrap, readOnly: true}
+            - {name: private, mountPath: /private}
+      containers:
+        - name: wallet
+          image: {{ .Values.image | quote }}
+          args: ["--dir", "/data/wallet", "--passphrase-file", "/private/passphrase", "serve", "--listen", "127.0.0.1:8090", "--owner", "127.0.0.1:8091", "--public-url", "https://{{ .Values.publicHost }}", "--allowed-host", "{{ .Values.publicHost }},127.0.0.1:8090"]
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: private, mountPath: /private, readOnly: true}
+          securityContext: *restricted
+          readinessProbe: &probe
+            exec:
+              command: ["/bin/bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8091"]
+            periodSeconds: 10
+          livenessProbe:
+            <<: *probe
+            initialDelaySeconds: 60
+        {{- if or (eq .Values.exposure "ingress") (eq .Values.exposure "caddy") }}
+        - name: edge
+          image: {{ .Values.proxyImage | quote }}
+          args: ["caddy", "run", "--config", "/etc/signet/Caddyfile"]
+          ports:
+            - {name: public, containerPort: 8080}
+            {{- if eq .Values.exposure "caddy" }}
+            - {name: https, containerPort: 8443}
+            {{- end }}
+          securityContext: *restricted
+          volumeMounts:
+            - {name: edge, mountPath: /etc/signet, readOnly: true}
+            - {name: data, mountPath: /data, subPath: edge-state}
+            - {name: proxy-config, mountPath: /config}
+        {{- else if eq .Values.exposure "cloudflared" }}
+        - name: tunnel
+          image: {{ .Values.cloudflaredImage | quote }}
+          args: ["tunnel","--no-autoupdate","run","--token-file","/run/tunnel/token","--url","http://127.0.0.1:8090"]
+          securityContext: *restricted
+          volumeMounts:
+            - {name: tunnel-token, mountPath: /run/tunnel, readOnly: true}
+        {{- else if eq .Values.exposure "tailscale" }}
+        - name: tunnel
+          image: {{ .Values.tailscaleImage | quote }}
+          env:
+            - {name: TS_USERSPACE, value: "true"}
+            - {name: TS_KUBE_SECRET, value: ""}
+            - {name: TS_HOSTNAME, value: {{ first (splitList "." .Values.publicHost) | quote }}}
+            - {name: TS_STATE_DIR, value: /state}
+            - {name: TS_SERVE_CONFIG, value: /etc/signet/serve.json}
+            - name: TS_AUTHKEY
+              valueFrom: {secretKeyRef: {name: {{ .Values.tunnelSecret | quote }}, key: token}}
+          securityContext: *restricted
+          volumeMounts:
+            - {name: data, mountPath: /state, subPath: tunnel-state}
+            - {name: edge, mountPath: /etc/signet, readOnly: true}
+            - {name: tailscale-run, mountPath: /var/run/tailscale}
+        {{- end }}
+      volumes:
+        {{- if eq .Values.exposure "cloudflared" }}
+        - name: tunnel-token
+          secret: {secretName: {{ .Values.tunnelSecret | quote }}, defaultMode: 0440}
+        {{- else if eq .Values.exposure "tailscale" }}
+        - {name: tailscale-run, emptyDir: {}}
+        {{- end }}
+        - {name: private, emptyDir: {medium: Memory}}
+        - name: passphrase
+          secret: {secretName: {{ .Values.passphraseSecret | quote }}, defaultMode: 0440}
+        {{- if or (eq .Values.exposure "ingress") (eq .Values.exposure "caddy") (eq .Values.exposure "tailscale") }}
+        - name: edge
+          configMap: {name: {{ .Release.Name }}-edge}
+        {{- end }}
+        {{- if or (eq .Values.exposure "ingress") (eq .Values.exposure "caddy") }}
+        - {name: proxy-config, emptyDir: {}}
+        {{- end }}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- if .Values.storageClass }}
+        storageClassName: {{ .Values.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests: {storage: {{ .Values.storageSize | quote }}}

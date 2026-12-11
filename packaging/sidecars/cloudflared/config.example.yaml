@@ -1,0 +1,8 @@
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: /etc/signet/cloudflared-credentials.json
+ingress:
+  - hostname: wallet.example.org
+    service: http://127.0.0.1:8090
+    originRequest:
+      httpHostHeader: wallet.example.org
+  - service: http_status:404
