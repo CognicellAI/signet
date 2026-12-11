@@ -22,7 +22,7 @@ export default {
       title: 'Signet',
       logo: {alt: '', src: 'img/cognicellai-logo.svg', width: 40, height: 40},
       items: [
-        {type: 'doc', docId: 'start', label: 'Start here', position: 'left'},
+        {type: 'doc', docId: 'wallet-owners/quickstart', label: 'Start here', position: 'left'},
         {type: 'doc', docId: 'reference/index', label: 'Reference', position: 'left'},
         {type: 'doc', docId: 'troubleshooting', label: 'Troubleshooting', position: 'left'},
         {href: 'https://github.com/CognicellAI/signet', label: 'GitHub', position: 'right'},
