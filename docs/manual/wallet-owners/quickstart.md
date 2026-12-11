@@ -1,14 +1,16 @@
 ---
-title: Install and start your wallet
+title: Give an agent one download link
+sidebar_label: Five-minute quickstart
 ---
 
-In this five-minute quickstart, you’ll install Signet, create a wallet on your computer, and reopen it with the same identity. You’ll need a terminal on a Mac with Apple silicon or on Ubuntu 24.04 x86-64. No repository checkout, Rust installation, or administrator access is required.
+An agent asks for two download links to `report.csv`. You approve **one**. Signet issues the first link and refuses the second. The agent never receives the storage account key.
 
-The commands below download the **v0.3.0-rc.1** release candidate for your machine. The individual downloads are [Mac with Apple silicon](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.1/signet-macos-arm64.tar.gz), [Linux x86-64](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.1/signet-linux-x86_64.tar.gz), and [SHA-256 checksums](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.1/SHA256SUMS). The Mac build has no Apple notarization.
+## Install Signet
 
-## 1. Download and verify
+Use Terminal on a Mac with Apple silicon or Ubuntu 24.04 x86-64. Already have `~/.local/bin/signet`? Skip to the demo.
 
-Paste this block into Terminal on either supported platform. It selects your archive, checks its digest, and installs the executable under your account. It requires curl, tar and shasum, and uses no administrator privileges.
+<details>
+<summary>Copy the install command for Mac or Linux</summary>
 
 ```sh
 (
@@ -34,9 +36,36 @@ Paste this block into Terminal on either supported platform. It selects your arc
 )
 ```
 
-## 2. Create the wallet once
+This installs v0.3.0-rc.1 under your account. [Apple silicon binary](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.1/signet-macos-arm64.tar.gz) · [Linux x86-64 binary](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.1/signet-linux-x86_64.tar.gz) · [Checksums](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.1/SHA256SUMS). The Mac build has no Apple notarization.
 
-Use a fresh wallet directory and save the passphrase (at least 15 characters) in your password manager. The example identity address is for local use. If you already own the domain you intend to publish this identity under, substitute its HTTPS address here.
+</details>
+
+## Approve one link
+
+With Python 3 installed, paste this into Terminal. The [demo script](https://cognicellai.github.io/signet/examples/one-file.py) runs the installed Signet binary with a temporary wallet and a test storage key. No AWS account is needed. The file and key are examples; the signed requests, approval and denial run locally in Signet.
+
+```bash
+demo=$(mktemp -d) && (
+  cd "$demo" &&
+  curl -fsSLO https://cognicellai.github.io/signet/examples/one-file.py &&
+  echo "65d4eab8c324e2ce64924d37c5db541c5c1b40ed4c48ee99727f996508f4041f  one-file.py" | shasum -a 256 -c - &&
+  python3 one-file.py
+)
+```
+
+When the agent asks for two links, type **y** to allow one. Watch what happens when the same agent asks for the same file again:
+
+```text
+Wallet: First link issued.
+Agent: One more for the same file?
+Wallet: Denied (HTTP 403). Your one-call grant is spent.
+```
+
+You gave the agent permission to issue **one link**. It would need another grant to issue a second. The demo removes its temporary wallet when it exits.
+
+## Keep your own wallet
+
+Create your wallet once. Save the passphrase (at least 15 characters). The example address is for local use.
 
 ```sh
 "$HOME/.local/bin/signet" --dir "$HOME/.signet/wallet" init \
@@ -44,13 +73,11 @@ Use a fresh wallet directory and save the passphrase (at least 15 characters) in
   --service-url http://127.0.0.1:8090/a2a
 ```
 
-## 3. Start it and check the identity
+Start it with the same passphrase:
 
 ```sh
 "$HOME/.local/bin/signet" --dir "$HOME/.signet/wallet" serve \
   --public-url http://127.0.0.1:8090
 ```
 
-Enter your passphrase, leave that terminal open, and open the [local Agent Card](http://127.0.0.1:8090/.well-known/agent-card.json). Both the agent interface and owner API bind to loopback. To check persistence, open the [DID history](http://127.0.0.1:8090/.well-known/did.jsonl), press Ctrl-C in Terminal, run **only step 3** again, and reload the history. The DID stays the same. Keep the wallet directory and its passphrase.
-
-Once your wallet is running, see how to [give an agent limited access](first-grant.md).
+Open the [local Agent Card](http://127.0.0.1:8090/.well-known/agent-card.json). Press Ctrl-C to stop. Next time, run only the start command. Your identity stays in `~/.signet/wallet`. [Give an agent access to a real account](first-grant.md).
