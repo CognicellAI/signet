@@ -65,6 +65,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("guide", type=Path)
     parser.add_argument("--staged", type=Path, help="Test the release files before publishing")
+    parser.add_argument("--demo-script", type=Path, help="Stage and exercise the manual's owner demo")
     args = parser.parse_args()
     download, init, serve = re.findall(r"^```sh\n(.*?)^```", args.guide.read_text(), re.M | re.S)
     if args.staged:
@@ -78,6 +79,17 @@ def main():
         start = time.monotonic()
         subprocess.run(["/bin/sh", "-ec", download], cwd=directory, env=env, check=True)
         installed = time.monotonic()
+        if args.demo_script:
+            demo, = re.findall(r"^```bash\n(.*?)^```", args.guide.read_text(), re.M | re.S)
+            public_script = "https://cognicellai.github.io/signet/examples/one-file.py"
+            if demo.count(public_script) != 1:
+                raise ValueError("Expected the manual to download the one-file demo")
+            demo = demo.replace(public_script, shlex.quote(args.demo_script.resolve().as_uri()))
+            result = subprocess.run(["/bin/sh", "-ec", demo], input="y\n", cwd=directory, env=env,
+                                    text=True, capture_output=True, check=True, timeout=90)
+            if "First link issued." not in result.stdout or "Denied (HTTP 403)" not in result.stdout:
+                raise RuntimeError("The demo must issue one link and refuse the next")
+            print(f"Download through owner approval and second-request denial: {time.monotonic()-start:.2f}s")
         with wallet_command(init, env, password) as (pid, fd):
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:

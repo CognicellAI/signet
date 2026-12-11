@@ -3,7 +3,7 @@ on:
   push:
     tags: ['v*']
   pull_request:
-    paths: ['docs/releases/*.md', 'scripts/time-release-quickstart.py', '.github/workflows/rc-binaries.yml']
+    paths: ['docs/manual/wallet-owners/quickstart.md', 'website/static/examples/one-file.py', 'docs/releases/*.md', 'scripts/time-release-quickstart.py', '.github/workflows/rc-binaries.yml']
 permissions:
   contents: read
 jobs:
@@ -55,7 +55,9 @@ jobs:
         run: |
           cat dist/*.sha256 > dist/SHA256SUMS
           version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
-          python3 scripts/time-release-quickstart.py "docs/releases/v$version.md" --staged dist
+          guide=docs/manual/wallet-owners/quickstart.md
+          grep -Fq "base=https://github.com/CognicellAI/signet/releases/download/v$version" "$guide"
+          python3 scripts/time-release-quickstart.py "$guide" --staged dist --demo-script website/static/examples/one-file.py
   publish:
     if: github.event_name == 'push'
     needs: staged-quickstart
