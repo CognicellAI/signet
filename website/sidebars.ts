@@ -8,6 +8,7 @@ export default {
       type: 'category',
       label: 'Wallet owners',
       items: [
+        'wallet-owners/quickstart',
         'wallet-owners/first-grant',
         'wallet-owners/owner-companion',
         'wallet-owners/accounts-and-access',

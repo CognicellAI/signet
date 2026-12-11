@@ -9,9 +9,9 @@ Signet lets people and organizations authorize agents to act on their behalf. A 
 <div className="manual-paths">
 <section>
 
-## [Use a wallet](wallet-owners/first-grant.md)
+## [Install and start your wallet](wallet-owners/quickstart.md)
 
-Approve a read, see what the agent received, and check what happens when you revoke access.
+Download Signet for Mac or Linux and keep your wallet on your computer. Already running a wallet? [Give an agent limited access](wallet-owners/first-grant.md).
 
 </section>
 <section>
