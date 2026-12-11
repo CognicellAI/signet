@@ -1,9 +1,11 @@
 class Signet < Formula
   desc "Owner-controlled A2A wallet agent"
   homepage "https://github.com/CognicellAI/signet"
-  url "https://codeload.github.com/CognicellAI/signet/tar.gz/c196946eb7cea91540d511b9527fd1374ce04a02"
-  version "0.2.0-c196946"
-  sha256 "16830d6f365661967e27fcf3808dcc0e18fe04c96d975d0dc489a63073befdd3"
+  # Pinned to the branch head that introduces the launcher scripts. Repin to a
+  # released tag (or the post-merge main commit) before distributing bottles.
+  url "https://codeload.github.com/CognicellAI/signet/tar.gz/56d614391559a996551e8ebb5ece00c554ca63a3"
+  version "0.2.0-56d6143"
+  sha256 "40ad22cd42873a9a77cffe0bdf33f01ec6bf38bf0b4d8cbc57a42f14ea497927"
   license any_of: ["MIT", "Apache-2.0"]
 
   depends_on "cmake" => :build
