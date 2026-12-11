@@ -1,0 +1,62 @@
+name: RC wallet binaries
+on:
+  push:
+    tags: ['v*-rc.*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64, platform: macos-arm64 }
+          - { runner: ubuntu-24.04, arch: x86_64, platform: linux-x86_64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and verify release identity
+        env:
+          ARCH: ${{ matrix.arch }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          cargo build --release --locked --bin signet
+          test "$(target/release/signet --version | awk '{print $NF}')" = "${GITHUB_REF_NAME#v}"
+          tar -C target/release -czf "signet-$PLATFORM.tar.gz" signet
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: signet-*.tar.gz
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish versioned prerelease
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum signet-macos-arm64.tar.gz signet-linux-x86_64.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false --title "Signet $GITHUB_REF_NAME" --notes-file "../docs/releases/$GITHUB_REF_NAME.md" *.tar.gz SHA256SUMS
+  quickstart:
+    needs: publish
+    strategy:
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            docs/releases
+            scripts
+      - name: Time public download and wallet restart in a fresh home
+        run: python3 scripts/time-release-quickstart.py "docs/releases/$GITHUB_REF_NAME.md"

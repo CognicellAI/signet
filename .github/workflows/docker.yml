@@ -3,7 +3,7 @@ name: Docker
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*', '!v*-rc.*']
   workflow_dispatch:
 
 permissions:
