@@ -23,6 +23,37 @@ fn pass() -> String {
     "owner-cli-passphrase-15".to_owned()
 }
 
+#[cfg(unix)]
+#[test]
+fn init_creates_private_wallet_and_missing_parents() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempdir()?;
+    let parent = home.path().join(".signet");
+    let wallet = parent.join("wallet");
+    let passfile = home.path().join("pass");
+    transfer::private_write(&passfile, pass().as_bytes(), true)?;
+    let mut init = Command::new(env!("CARGO_BIN_EXE_signet"));
+    init.arg("--dir")
+        .arg(&wallet)
+        .arg("--passphrase-file")
+        .arg(passfile)
+        .args(["init", "--address", "https://wallet.example.org"]);
+    let first = init.output()?;
+    anyhow::ensure!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    for path in [&parent, &wallet] {
+        assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o700);
+    }
+    let history = std::fs::read(wallet.join("did.jsonl"))?;
+    assert!(!init.output()?.status.success());
+    assert_eq!(std::fs::read(wallet.join("did.jsonl"))?, history);
+    Ok(())
+}
+
 async fn init_wallet(dir: &Path, address: &str) -> Result<LocalIdentity> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]

@@ -461,7 +461,7 @@ async fn main() -> Result<()> {
                     use std::os::unix::fs::DirBuilderExt;
                     builder.mode(0o700);
                 }
-                builder.create(&dir)?;
+                builder.recursive(true).create(&dir)?;
             }
             ensure_owner_only_dir(&dir)?;
             let key = if agent_jwk_stdin {
