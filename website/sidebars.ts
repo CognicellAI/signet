@@ -9,6 +9,7 @@ export default {
       label: 'Wallet owners',
       items: [
         'wallet-owners/quickstart',
+        'wallet-owners/setup',
         'wallet-owners/first-grant',
         'wallet-owners/owner-companion',
         'wallet-owners/accounts-and-access',
@@ -51,6 +52,7 @@ export default {
       type: 'category',
       label: 'Field guides',
       items: [
+        'field-guides/owner-quick-start',
         'field-guides/expose-wallet',
         'field-guides/github-issues',
         'field-guides/linear-issues',

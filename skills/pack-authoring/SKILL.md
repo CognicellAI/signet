@@ -1,15 +1,15 @@
 ---
 name: pack-authoring
-description: Author, curate, or verify a Signet manifest pack for a provider — scaffold from OpenAPI/MCP, apply the squeeze, write conformance fixtures, run verify-pack, gather live evidence. Use when creating or onboarding a provider pack, curating a manifest draft, adding operations to packs/, or asked to live-verify a pack.
+description: Author, curate, or verify a Signet manifest pack for a provider — scaffold from OpenAPI/MCP, apply the squeeze, write conformance fixtures, run verify-pack, open a review PR, or gather live evidence. Use when creating or onboarding a provider pack, curating a manifest draft, adding operations to packs/, or asked to live-verify a pack.
 ---
 
 # Pack authoring
 
-Turn one provider into a reviewed manifest pack. Every operation answers the three questions — what the agent may send, what the owner can pin, what comes back — and the harness proves it. The pipeline enforces the trust boundary: **you propose, the human curates, the digest pins, the wallet enforces.** Never mark a pack live-verified without dated evidence.
+Turn one provider into a reviewed manifest pack. Every operation answers the three questions — what the agent may send, what the owner can pin, what comes back — and the harness proves it. The pipeline enforces the trust boundary: **you propose, the human curates, the digest pins, the wallet enforces.** Never auto-merge a pack PR, and never mark an operation `live-verified` without dated sandbox evidence.
 
 ## Pipeline
 
-scaffold → curate (the squeeze) → pack-build → pack-fixtures → verify-pack → live run
+scaffold → curate (the squeeze) → pack-build → pack-fixtures → verify-pack → open review PR → live run
 
 **Prerequisites:** Rust + Cargo; Python 3.11+, `curl`, `jq` (live stage); the binaries built from the repository root:
 
@@ -18,7 +18,7 @@ cargo build --locked --bin signet
 cargo build --locked --features import --bin signet-import
 ~~~
 
-All commands run from the repository root. An initialized wallet (`signet --dir "$wallet" init --address https://your-wallet.example`) is needed only for the live stage. Deep references — the [pack guide](../../packs/README.md) (conventions, MCP compatibility matrix), the [trial protocol](../../docs/operations/onboarding-trial.md) (known frictions, evidence rules) — are consulted on demand, not read start to finish.
+All commands run from the repository root. Deep references — the [pack guide](../../packs/README.md) (conventions, MCP compatibility matrix), the [trial protocol](../../docs/operations/onboarding-trial.md) (known frictions, evidence rules) — are consulted on demand, not read start to finish.
 
 ## 1. Scaffold
 
@@ -33,7 +33,7 @@ The scaffold hardens drafts: credential-shaped parameters are stripped (the wall
 
 ## 2. Curate — the squeeze
 
-The draft carries everything the provider accepts; the pack keeps the minimal delegation-bearing subset. Classify each parameter:
+The draft carries everything the provider accepts; the pack keeps the minimal delegation-bearing subset. Classify every parameter and record each keep/drop decision in `packs/<name>/SOURCE.md`:
 
 | Class | Rule |
 |---|---|
@@ -48,13 +48,13 @@ The draft carries everything the provider accepts; the pack keeps the minimal de
 
 For each kept operation: fill `operation` (`<provider>.<verb>.v1`), `description` (≤256 chars, no control characters, no literal enums in the input schema — otherwise the operation stays undiscoverable), `grant_target_schema` + `target_matchers`, `output_projection` (smallest useful subset), and prune `required` to the kept set.
 
-**Review your own curation as an owner** before finishing:
+**Review your own curation as an owner** before proceeding:
 
 ~~~sh
 signet manifest inspect packs/<name>/<op>.json --plain
 ~~~
 
-Read the card and answer the three questions in one pass: what the agent freely chooses, what the owner pins, what fields leave the provider. A surprising card means a wrong manifest. **Done when:** every TODO is resolved, and each card answers the three questions correctly.
+Read the card and answer the three questions in one pass: what the agent freely chooses, what the owner pins, what fields leave the provider. A surprising card means a wrong manifest. **Done when:** every TODO is resolved, `SOURCE.md` documents the squeeze, and each card answers the three questions cleanly.
 
 ## 3. pack-build + pack-fixtures
 
@@ -69,24 +69,36 @@ signet-import pack-fixtures --pack packs/<name> --out tests/fixtures/packs/<name
 
 ## 4. Fixtures to green
 
-Replace placeholder canned responses with provider-realistic values (real field shapes from the spec examples; keep the decoy). Then:
+Replace placeholder canned responses with provider-realistic values (real field shapes from the spec examples; keep the decoy). Register the pack in `tests/pack_conformance.rs`, then run:
 
 ~~~sh
 signet-import verify-pack --pack packs/<name> --fixtures tests/fixtures/packs/<name>.json
+cargo test --locked --all-features --test pack_conformance
 ~~~
 
-Iterate until exit zero. Generated skeletons already pass unmodified — failures come from provider-realistic values, so fix the fixture, then re-check the manifest if the failure reveals a curation error. **Done when:** `verify-pack` exits zero and `cargo test --locked --all-features --test pack_conformance` includes the pack green.
+Iterate until both exit zero. Generated skeletons already pass unmodified — failures come from provider-realistic values, so fix the fixture, then re-check the manifest if the failure reveals a curation error. Verify first-time live installation on a stock running wallet (no native-operation ID collisions). **Done when:** `verify-pack` and `pack_conformance` both pass.
 
-## 5. Live evidence
+## 5. Open a review PR (the human curation gate)
 
-Commit the pack as `fixture-verified`. Claiming `live-verified` requires more, in this order:
+When contributing to `packs/` in this repository, commit the pack as `fixture-verified` on a dedicated branch and open a **review PR** (never merge it yourself). When authoring outside this repository, print the same review report for the human author.
 
-1. Initialize a wallet, connect the provider account (`account add` with your token), and start `serve` per the [wallet setup recipe](../../docs/manual/field-guides/expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history).
-2. Install on the stock **running** wallet through `POST /api/v1/packs` (first-install gate — no native-operation collisions); the inline-bundle recipe is in [pack-build guide](../../docs/operations/manifest-packs.md#install-on-a-running-wallet).
-3. Pair a caller per [pairing](../../docs/manual/field-guides/expose-wallet.md#3-pair-from-a-second-machine), list the operations for the paired agent, create the grant pinned to a real target.
-4. Signed invocations: one allowed, one out-of-bounds; plus an independent provider-side confirmation outside the wallet (raw API read).
-5. Record dated per-digest evidence in [acceptance](../../docs/operations/acceptance.md) — run date, task IDs, each operation's `manifest_sha256`.
+The PR description must include all three sections so a human can curate without reading raw manifest JSON:
 
-The owner — not you — performs the comprehension check on the `manifest inspect --plain` card. Separate from all of it: a `did:webvh` publisher-signing pass (sign → install with `--publisher` → tamper and impostor rejection).
+1. **Per-parameter squeeze table** for each operation (every spec parameter → `grant-pinned` / `caller-chosen (cap)` / `stripped` / `dropped` + one-line reason).
+2. **Verbatim `signet manifest inspect packs/<name>/<op>.json --plain` output** for every operation.
+3. **Per-digest verification report** — each operation's `op`, `manifest_sha256`, `discovery_safe`, and `verify-pack` pass status (`0 of N operations live-verified`).
 
-**Done when:** acceptance evidence names the run date, task IDs, and each operation's `manifest_sha256`.
+**Done when:** the PR is open with all three sections and awaits human curation/merge.
+
+## 6. Live evidence (optional, human-gated)
+
+Claiming `live-verified` for any operation digest requires dated real-provider evidence in this order:
+
+1. Start a local wallet and install the pack live via `signet --dir ./wallet owner packs add packs/<name> --allow-unsigned` (following the [owner quick start](../../docs/manual/field-guides/owner-quick-start.md)).
+2. Connect the provider credential (`signet --dir ./wallet owner accounts add …`), pair a caller, list operations, and create a grant pinned to a real target.
+3. Run signed invocations: one allowed, one out-of-bounds, plus an independent provider-side confirmation outside the wallet (raw API read).
+4. Record dated per-digest evidence in [acceptance](../../docs/operations/acceptance.md) — run date, task IDs, each operation's `manifest_sha256`, and pack coverage (`"N of M operations live-verified"`).
+
+The owner — not the authoring agent — performs the comprehension check on the `manifest inspect --plain` card. Separate from all of it: a `did:webvh` publisher-signing pass (sign → install with `--publisher` → tamper and impostor rejection).
+
+**Done when:** acceptance evidence names the run date, task IDs, and each verified operation's `manifest_sha256`.

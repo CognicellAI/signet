@@ -9,9 +9,16 @@ An agent needs a file. You want it to create one download link without handing o
 <div className="manual-paths">
 <section>
 
-## [Give an agent one download link](wallet-owners/quickstart.md)
+## [Quickstart](wallet-owners/quickstart.md)
 
-Install Signet on Mac or Linux. Approve one link for `report.csv` and watch the wallet refuse the second.
+Install `signet` and run the one-file demo to watch your wallet narrow a grant, issue a 60-second signed link, block `payroll.csv`, and stop after quota.
+
+</section>
+<section>
+
+## [Setup guide](wallet-owners/setup.md)
+
+Create your `~/.signet/wallet`, install a pack, inspect what it allows in plain English, seal a real account, and connect an agent.
 
 </section>
 <section>

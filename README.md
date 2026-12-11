@@ -29,7 +29,13 @@ Several architectural patterns keep raw credentials out of AI agents. Signet foc
 
 See [Comparing agent authorization approaches](docs/comparing-approaches.md) for tradeoffs and when a simpler local proxy or enterprise IdP is a better fit.
 
-## Quick start (local build & verify)
+## Quick start
+
+1. **See a real wallet enforce bounds locally:** Follow the [Quickstart](docs/manual/wallet-owners/quickstart.md) to install `signet` and run `one-file.py` — narrow an agent’s request from 3 links to 2, watch it get a 60-second signed link (with the AWS secret staying in the wallet), see `payroll.csv` denied out of bounds, and see the 3rd call stopped at quota.
+2. **Connect a real account and agent:** Follow the [Setup guide](docs/manual/wallet-owners/setup.md) to create `~/.signet/wallet`, install and inspect a pack, seal a real credential, and connect a local or remote agent.
+
+<details>
+<summary>Develop and verify from source</summary>
 
 ```bash
 cargo test --locked --all-features
@@ -37,6 +43,8 @@ cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo build --release --locked --bin signet
 uv run --script scripts/verify-wire.py
 ```
+
+</details>
 
 Try the [FinBrief weekly close demo](examples/finbrief/README.md) for browser Connect, recurring approval, direct S3 retrieval, independent revocation across two customers, and OTLP collector verification (`examples/finbrief/tests/observability.py`), or run the [Python SDK 5-minute quickstart](sdk/python/README.md) for a standalone local caller, Google ADK toolset, and native `a2a-sdk` 1.0 interop.
 
