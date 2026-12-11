@@ -1,4 +1,5 @@
 """Exercise the three shell blocks in a release guide against its public downloads."""
+import argparse
 import contextlib
 import json
 import os
@@ -8,9 +9,9 @@ import pty
 import re
 import secrets
 import select
+import shlex
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.error
@@ -55,13 +56,22 @@ def discovery():
                 result = history.read()
             assert json.loads(result.splitlines()[-1])["state"]["id"].startswith("did:webvh:")
             return result
-        except urllib.error.URLError:
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
             time.sleep(0.1)
     raise TimeoutError("Local Agent Card did not become available")
 
 
 def main():
-    download, init, serve = re.findall(r"^```sh\n(.*?)^```", Path(sys.argv[1]).read_text(), re.M | re.S)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("guide", type=Path)
+    parser.add_argument("--staged", type=Path, help="Test the release files before publishing")
+    args = parser.parse_args()
+    download, init, serve = re.findall(r"^```sh\n(.*?)^```", args.guide.read_text(), re.M | re.S)
+    if args.staged:
+        download, count = re.subn(r"(?m)^(  base=)https://github.com/CognicellAI/signet/releases/download/[^\s]+$",
+                                  lambda m: m[1] + shlex.quote(args.staged.resolve().as_uri()), download)
+        if count != 1:
+            raise ValueError("Expected one versioned Signet release download URL")
     with tempfile.TemporaryDirectory() as directory:
         env = {**os.environ, "HOME": directory}
         password = secrets.token_urlsafe(32).encode()
@@ -90,6 +100,8 @@ def main():
     result = (f"{platform.system()} {platform.machine()}: verified install {installed-start:.2f}s; "
               f"first Agent Card {ready-start:.2f}s; restart with identical DID history {end-start:.2f}s.")
     print(result)
+    if end - start >= 300:
+        raise TimeoutError("Wallet quickstart exceeded five minutes")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
             print(result, file=summary)

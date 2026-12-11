@@ -1,14 +1,13 @@
-name: RC wallet binaries
+name: Wallet release binaries
 on:
   push:
-    tags: ['v*-rc.*']
+    tags: ['v*']
   pull_request:
     paths: ['docs/releases/*.md', 'scripts/time-release-quickstart.py', '.github/workflows/rc-binaries.yml']
 permissions:
   contents: read
 jobs:
   build:
-    if: github.event_name == 'push'
     strategy:
       matrix:
         include:
@@ -25,14 +24,41 @@ jobs:
         run: |
           test "$(uname -m)" = "$ARCH"
           cargo build --release --locked --bin signet
-          test "$(target/release/signet --version | awk '{print $NF}')" = "${GITHUB_REF_NAME#v}"
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then test "v$version" = "$GITHUB_REF_NAME"; fi
+          test "$(target/release/signet --version | awk '{print $NF}')" = "$version"
           tar -C target/release -czf "signet-$PLATFORM.tar.gz" signet
+          shasum -a 256 "signet-$PLATFORM.tar.gz" > "$PLATFORM.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
-          path: signet-*.tar.gz
-  publish:
+          path: |
+            signet-*.tar.gz
+            *.sha256
+  staged-quickstart:
     needs: build
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, platform: macos-arm64 }
+          - { runner: ubuntu-24.04, platform: linux-x86_64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist
+      - name: Exercise the release guide with the candidate archive
+        run: |
+          cat dist/*.sha256 > dist/SHA256SUMS
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          python3 scripts/time-release-quickstart.py "docs/releases/v$version.md" --staged dist
+  publish:
+    if: github.event_name == 'push'
+    needs: staged-quickstart
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -42,18 +68,22 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Publish versioned prerelease
+      - name: Publish verified release archives
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum signet-macos-arm64.tar.gz signet-linux-x86_64.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false --title "Signet $GITHUB_REF_NAME" --notes-file "../docs/releases/$GITHUB_REF_NAME.md" *.tar.gz SHA256SUMS
+          cat *.sha256 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags=(--prerelease --latest=false); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" --title "Signet $GITHUB_REF_NAME" --notes-file "../docs/releases/$GITHUB_REF_NAME.md" *.tar.gz SHA256SUMS
   quickstart:
     if: ${{ !cancelled() && (needs.publish.result == 'success' || github.event_name == 'pull_request') }}
     needs: publish
-    timeout-minutes: 5
+    timeout-minutes: 8
     strategy:
+      fail-fast: false
       matrix:
         os: [macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
