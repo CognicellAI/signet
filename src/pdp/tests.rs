@@ -14,6 +14,23 @@ fn supplier_decision_vectors() -> Result<()> {
     assert_eq!(d.mandatory_bounds.max_response_bytes, Some(65536));
     let d = c.run(&large);
     assert_eq!(d.verdict, StepUp);
+    assert_eq!(
+        d.evaluated_policy_revisions,
+        BTreeSet::from(["pol_over_250@rev3".into()])
+    );
+    assert_eq!(
+        json!(d)["applicable_policy_revisions"],
+        json!(["pol_cap_response@rev1", "pol_over_250@rev3"])
+    );
+    assert_eq!(
+        json!(c.run(&medium))["evaluated_policy_revisions"],
+        json!(d)["applicable_policy_revisions"]
+    );
+    assert!(
+        !c.run(&c.purchase(70000))
+            .evaluated_policy_revisions
+            .contains("pol_cap_response@rev1")
+    );
     assert_eq!(d.mandatory_bounds.max_response_bytes, None);
     assert_eq!(
         d.step_up_policy_ids,
@@ -41,6 +58,11 @@ fn supplier_decision_vectors() -> Result<()> {
     c.now = END - 1;
     assert_eq!(c.run(&small).valid_until, END);
     c.grants[0].used_calls = 20;
+    let exhausted = c.run(&eur);
+    assert_eq!(exhausted.reason_code, "grant_calls_exhausted");
+    let evidence = exhausted.evidence.unwrap();
+    assert_eq!(evidence.unit, "EUR_CENTS");
+    assert_eq!(evidence.grant_unit, "USD_CENTS");
     c.grants.push(c.grants[0].clone());
     c.grants[1].id = "other".into();
     c.grants[1].used_calls = 0;

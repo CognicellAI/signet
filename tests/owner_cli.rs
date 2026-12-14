@@ -266,27 +266,49 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
     let listings = run_cli(&wallet_dir, &owner_addr, &["listings", "get", &agent.did])?;
     assert!(listings.to_string().contains("slack.chat.post.v1"));
 
+    // The same resolved expiry must survive review and explicit confirmation.
+    let issue = |args: &[&str]| -> Result<Value> {
+        assert!(run_cli(&wallet_dir, &owner_addr, args).is_err());
+        let mut prepare = args.to_vec();
+        prepare.push("--prepare");
+        let review = run_cli(&wallet_dir, &owner_addr, &prepare)?;
+        let grant = &review["change"]["grant"];
+        assert_eq!(grant["target"]["channel"], "C-LIVE");
+        assert_eq!(grant["step_up"], args.contains(&"--step-up"));
+        let file = dir.path().join("reviewed.json");
+        std::fs::write(&file, serde_json::to_vec(grant)?)?;
+        let issued = run_cli(
+            &wallet_dir,
+            &owner_addr,
+            &[
+                "grants",
+                "create",
+                "--from",
+                file.to_str().unwrap(),
+                "--review-digest",
+                review["review_digest"].as_str().unwrap(),
+            ],
+        )?;
+        assert_eq!(issued["expires_at"], grant["expires_at"]);
+        Ok(issued)
+    };
     // 6. Create a channel-pinned grant directly from CLI flags.
-    let grant = run_cli(
-        &wallet_dir,
-        &owner_addr,
-        &[
-            "grants",
-            "create",
-            "--agent",
-            &agent.did,
-            "--account",
-            "slack",
-            "--op",
-            "slack.chat.post.v1",
-            "--target",
-            r#"{"channel":"C-LIVE"}"#,
-            "--calls",
-            "3",
-            "--ttl",
-            "10m",
-        ],
-    )?;
+    let grant = issue(&[
+        "grants",
+        "create",
+        "--agent",
+        &agent.did,
+        "--account",
+        "slack",
+        "--op",
+        "slack.chat.post.v1",
+        "--target",
+        r#"{"channel":"C-LIVE"}"#,
+        "--calls",
+        "3",
+        "--ttl",
+        "10m",
+    ])?;
     let grant_id = grant["id"].as_str().context("grant id")?.to_owned();
     assert_eq!(grant["manifest_sha256"].as_str().unwrap_or("").len(), 64);
 
@@ -342,27 +364,23 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
     }
 
     // 8. Step-up path: standing grant with --step-up, invoke pauses, CLI approves.
-    let step_grant = run_cli(
-        &wallet_dir,
-        &owner_addr,
-        &[
-            "grants",
-            "create",
-            "--agent",
-            &agent.did,
-            "--account",
-            "slack",
-            "--op",
-            "slack.chat.post.v1",
-            "--target",
-            r#"{"channel":"C-LIVE"}"#,
-            "--calls",
-            "3",
-            "--ttl",
-            "10m",
-            "--step-up",
-        ],
-    )?;
+    let step_grant = issue(&[
+        "grants",
+        "create",
+        "--agent",
+        &agent.did,
+        "--account",
+        "slack",
+        "--op",
+        "slack.chat.post.v1",
+        "--target",
+        r#"{"channel":"C-LIVE"}"#,
+        "--calls",
+        "3",
+        "--ttl",
+        "10m",
+        "--step-up",
+    ])?;
     let step_grant_id = step_grant["id"]
         .as_str()
         .context("step grant id")?

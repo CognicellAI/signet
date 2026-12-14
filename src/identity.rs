@@ -41,7 +41,14 @@ pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
     Sha256::digest(input).into()
 }
 
+#[cfg(test)]
+tokio::task_local!(pub(crate) static TEST_TIME:std::cell::Cell<i64>);
+
 pub fn now() -> i64 {
+    #[cfg(test)]
+    if let Ok(time) = TEST_TIME.try_with(std::cell::Cell::get) {
+        return time;
+    }
     use std::sync::atomic::{AtomicI64, Ordering};
     static HIGH_WATER: AtomicI64 = AtomicI64::new(0);
     let utc = SystemTime::now()

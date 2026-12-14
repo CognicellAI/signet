@@ -17,10 +17,11 @@ The default request body limit is **64 KiB**. Pack installation accepts **1 MiB*
 | `GET /api/v1/packs` | List installed manifest packs and their receipts. |
 | `POST /api/v1/packs` | Verify and atomically install an inline pack bundle (`<= 1 MiB`, `<= 32` ops) on a running wallet without replacing native ops. |
 | `GET /api/v1/policies` | List immutable Cedar revisions (`policy_id`, `policy_revision`, `source`, `enabled`). |
-| `POST /api/v1/policies` | Publish a Cedar rule with `policy_id`, optional `policy_revision`, `source` and `enabled` (wallet-wide by default). |
-| `POST /api/v1/policies/simulate` | Dry-run the local decision with an optional draft against editable input facts. |
-| `DELETE /api/v1/policies/{id}` | Remove all unreferenced revisions of an ID. Any reference blocks removal (`204 No Content` on success). |
-| `DELETE /api/v1/policies/{id}/revisions/{revision}` | Delete one unreferenced revision (`204 No Content`). Current and historical grant references block deletion with `409 Conflict`. |
+| `GET /api/v1/authorization/describe` | Read versioned operation and Cedar schemas. |
+| `POST /api/v1/authorization/validate` | Validate one exact revision without saving. |
+| `POST /api/v1/authorization/prepare` | Review grant issuance, publication, deletion or binding changes. |
+| `POST /api/v1/policies/simulate` | Compare current and proposed state or run synthetic fixtures. |
+| `POST /api/v1/authorization/confirm` | Commit the exact reviewed change with its digest. |
 | `GET /api/v1/accounts` | List connected provider handles (`handle`, `provider`, `operations`). Private and loopback accounts also return `network_approved`. |
 | `POST /api/v1/accounts/{handle}/network/preview` | Check the configured IPs and TLS without credentials. Returns the origin, addresses, CA fingerprint, approval state and `review_id`. |
 | `POST /api/v1/accounts/{handle}/network` | Confirm with `{"review_id":"…"}`. Rechecks the destination. Stale or unsuccessful confirmations return 409. |
@@ -36,9 +37,7 @@ The default request body limit is **64 KiB**. Pack installation accepts **1 MiB*
 | `POST /api/v1/agents/{did}/disconnect` | Disconnect `{did}`, revoke its grants, cancel pending tasks, and clear its `operation_listings`. |
 | `GET /api/v1/grants` | List grants (`id`, `manifest_sha256`, `agent_did`, `op`, `target`, `limit_calls`, `used_calls`, `version`, `usage_version`, `attachments`, `permit_source`, `permit_digest`, `budget_unit`, `budget_max`, `budget_spent`, `step_up`, `expires_at`, `revoked`). |
 | `GET /api/v1/operations/{op}/inspection` | Deterministic authority summary for an installed operation, computed from the exact manifest digest the registry will execute: upstream call, grant bounds, caller-chosen inputs with destinations, and disclosed upstream fields (`label ← /pointer`). Use it before approving a grant. |
-| `POST /api/v1/grants` | Create a standing grant with optional immutable `attachments`. |
 | `GET /api/v1/grants/{id}/revisions` | Review prior revisions and the current grant in order. Only the current grant can authorize use. |
-| `POST /api/v1/grants/rebind` | Replace attachments atomically using an array of objects with `grant_id`, `grant_revision` and `attachments`. |
 | `POST /api/v1/grants/{id}/revoke` | Immediately revoke a grant (blocks next invocation; bumps grant `version`). |
 | `GET /api/v1/tasks` | List tasks (`?state=...&iss=...`). For pending invocations, `approval_summary` contains the adapter’s summary of the requested action when available. |
 | `POST /api/v1/tasks/{id}/approve` | Approve a pending task. A new grant can be narrowed. A step-up on an existing grant accepts an empty object and re-evaluates its current limits. |
@@ -51,11 +50,61 @@ See [Connect a private HTTPS provider](../wallet-owners/accounts-and-access.md#c
 
 ## Common request payloads
 
+### Review and confirm an owner change
+
+The same JSON contract serves every editor. Use the loopback Owner API with owner authentication on every call. No template, compiler or editor identifier travels to the wallet.
+
+1. Read `GET /authorization/describe`. Version 1 returns `description_digest` and `operations` with `operation`, `manifest_sha256`, `input_schema`, `grant_target_schema`, `output_schema`, `cedar_schema`, `meta`, supported `obligations`, `sample`, `unit`, optional `money` and inspection data. The Cedar action context can differ from the input, especially for arrays. Only offer money conversion for a known currency and scale. Other meters use integers in the specified unit. Required scope values must already exist. Compare the opaque `description_digest` with the value returned by preparation and wallet-backed simulation. If it changes, refresh the description, revalidate the draft against the new fields and units and require a fresh review. The digest covers the whole installed catalog.
+2. Submit a single policy to `POST /authorization/validate`. Send `policy_id`, `policy_revision`, exact UTF-8 `source` and `enabled` (defaults to false). The response includes the SHA-256 digest of the source bytes. An omitted revision resolves to that digest. Use explicit identities for approval guards. Diagnostics include a message and, when Cedar supplies them, UTF-8 byte offsets and lengths. Validation publishes nothing.
+3. Submit a change to `POST /authorization/prepare`. The example below creates a restriction and pins it to one existing grant. Include every unrelated attachment in each replacement row. Omit unchanged rows. Replace the example grant ID and revision with values from this wallet.
+
+~~~json
+{
+  "policy": {
+    "policy_id": "short-lived",
+    "policy_revision": "1",
+    "source": "@max_artifact_ttl(\"60\") permit(principal, action == Action::\"s3.presign.get.v1\", resource);",
+    "enabled": false
+  },
+  "rebind": [{
+    "grant_id": "grt_example",
+    "grant_revision": 1,
+    "attachments": [{"policy_id": "short-lived", "policy_revision": "1"}]
+  }]
+}
+~~~
+
+The change may instead include a `grant` object with `agent_did`, `credential_handle`, `op`, `target`, `limit_calls` and exclusive `expires_at` in Unix seconds. Optional fields include `budget_max` in integer budget units, `approval_ttl` in seconds, `step_up`, `pinned_kid` and `attachments`. Include a new policy and its exact attachment in the same change for atomic inline creation. To disable a wallet-wide revision resubmit that revision with its original source and `enabled: false`. Pins remain active. To delete an ID prepare only `{"delete":"short-lived"}`. The wallet shows every sibling and all blocking current or historical pins in `references`.
+
+4. Check `before`, `after`, `issued`, `published`, `rebound`, `affected_grants`, `inactive_grants`, `pending_tasks`, `external_check`, `warnings` and `errors`. Do not proceed on errors. Simulate the same change and verify its review digest. Keep the exact reviewed bytes.
+5. Submit `{"change": <reviewed change>, "review_digest": "<review digest>"}` to `POST /authorization/confirm`. Deletion also requires `confirm_delete` equal to the typed ID. One confirmation commits all rows or none. On HTTP 409 show the refreshed review, or the diagnostic if a valid candidate can no longer be built. Never automatically retry a confirmation. A digest grants no access to the API. Revocation stays directly available.
+
+### Run wallet-backed cases
+
+Send this document to `POST /policies/simulate`, or use `signet-approve authorization simulate suite.json`. An empty change uses current state. To simulate the change above put that complete object under `change`. A new grant can be selected with `"$new"`.
+
+~~~json
+{
+  "change": {},
+  "scenarios": [{
+    "name": "One report",
+    "grant_id": "grt_example",
+    "args": {"bucket": "fixture-bucket", "key": "report.csv"},
+    "if_approved": true,
+    "expected": {"verdict": "allow", "mandatory_bounds": {"max_artifact_ttl": 60, "max_response_bytes": null}}
+  }]
+}
+~~~
+
+Omit the selector and supply `agent_did` and `op` to test unique selection. Optional hypothetical overrides are `occurred_at`, `used_calls`, `budget_spent` and a connected `caller_kid`. The adapter verifies arguments and derives cost. Use synthetic or redacted examples only. Never save proofs, tokens, approvals or issued capabilities. The wallet compares `current` and `candidate` at one time per case. `if_approved` reruns a step-up with exactly the requested IDs. It cannot grant consent. `mismatches` lists differences against expected decision fields including `firing_policy_ids` and `step_up_policy_ids`. The suite limit is 64 KiB. A local allow cannot promise successful dispatch.
+
+Read `decision` on owner tasks and `authorization` on recent decision events. `evidence` contains the evaluation time, cost, request `unit`, `grant_unit`, call and budget counters, limits and expiry. Only compare amounts when both units are known and equal. `applicable_policy_revisions` identifies the selected wallet-wide and pinned restrictions. `evaluated_policy_revisions` records revisions submitted to Cedar in the passes actually run. The difference identifies skipped revisions. An obligation skipped on a denial or step-up can run after approval. Missing historical evidence stays unknown. An `external_check` means the local verdict was allow. Report the external result and task dispatch state separately. For a standing grant, `approval_current` previews the pending approval against the current local PDP snapshot, including remaining calls and budget. Hide approval controls when false. This preview creates no reservation and makes no external check. Live approval repeats the wallet checks. Neither simulations nor editor hints participate in live decisions.
+
 ### Simulate local authorization (`POST /api/v1/policies/simulate`)
 
-The simulator accepts 64 KiB of compact `input` JSON and optional `policy_source` of up to 16 KiB. Use [sample generation](../wallet-owners/policies.md#test-before-you-install) to build a valid request. A draft simulates publication with the supplied `input.draft.policy_id` and `input.draft.policy_revision` (default `draft@1`).
+The explicit synthetic mode accepts 64 KiB of compact `input` JSON and optional `policy_source` of up to 16 KiB. Use [sample generation](../wallet-owners/policies.md#test-before-you-install) to build a valid request. A draft simulates publication with the supplied `input.draft.policy_id` and `input.draft.policy_revision` and `input.draft.enabled`. A synthetic input with no draft object uses the standalone `draft@1` fixture. An explicit draft uses the publication defaults.
 
-The result includes `verdict`, `reason_code`, `mandatory_bounds`, `evaluated_policy_revisions`, `firing_policy_ids`, `step_up_policy_ids`, `decision_id`, grant and snapshot versions, `valid_until` and `authzen_skipped`. A malformed draft returns HTTP 400. Evaluation errors deny with `policy_evaluation_error`. No network veto, reservation or telemetry occurs.
+The result includes `verdict`, `reason_code`, `mandatory_bounds`, `applicable_policy_revisions`, `evaluated_policy_revisions`, `firing_policy_ids`, `step_up_policy_ids`, `decision_id`, grant and snapshot versions, `valid_until` and `authzen_skipped`. A malformed draft returns HTTP 400. Evaluation errors deny with `policy_evaluation_error`. No network veto, reservation or telemetry occurs.
 
 ### Approve a pending task (`POST /api/v1/tasks/{id}/approve`)
 When creating a grant, supply a `credential_handle` and any narrower bounds. For a step-up on an existing grant, send `{}`. The wallet returns HTTP 400 for proposed overrides on an existing grant and leaves the task pending.

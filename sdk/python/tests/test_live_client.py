@@ -133,24 +133,20 @@ async def test_provider_outcome_and_expired_artifact():
         op = "s3.presign.get.v1"
         args = {"bucket": "demo-bucket", "key": "fixture.txt"}
         expires_at = int(time.time()) + 4
-        grant = (
-            (
-                await owner.post(
-                    "grants",
-                    json={
-                        "agent_did": signer.agent_did,
-                        "credential_handle": "fixture-s3",
-                        "op": op,
-                        "target": args,
-                        "limit_calls": 1,
-                        "step_up": False,
-                        "expires_at": expires_at,
-                    },
-                )
-            )
-            .raise_for_status()
-            .json()
-        )
+        change = {"grant": {
+            "agent_did": signer.agent_did,
+            "credential_handle": "fixture-s3",
+            "op": op,
+            "target": args,
+            "limit_calls": 1,
+            "step_up": False,
+            "expires_at": expires_at,
+        }}
+        review = (await owner.post("authorization/prepare", json=change)).raise_for_status().json()
+        assert review["issued"]["target"] == args and review["issued"]["limit_calls"] == 1
+        grant = (await owner.post("authorization/confirm", json={
+            "change": change, "review_digest": review["review_digest"]
+        })).raise_for_status().json()["issued"]
         issued = await client.invoke(
             op, args, request_id=str(uuid4()), grant_id=grant["id"]
         )

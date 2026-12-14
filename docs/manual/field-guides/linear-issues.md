@@ -75,15 +75,15 @@ printf '%s\n' "$created" | jq '.artifact | {id,title,url}'
 
 On the owner, install a Cedar rule and set the caller's `role` label in the disposable wallet.
 
+Install the [Owner Companion CLI](https://github.com/CognicellAI/signet/tree/main/sdk/owner) on the owner machine. Review each wallet-wide change in the terminal before confirming.
+
 ~~~sh
 cat > "$work/linear-reader.cedar" <<'CEDAR'
 @reason("linear_reader_only")
 forbid(principal,action == Action::"linear.issue.create.v2",resource)
 when { context.agent_labels.contains("role=reader") };
 CEDAR
-jq -n --rawfile source "$work/linear-reader.cedar" \
-  '{policy_id:"linear-reader",policy_revision:"1",source:$source,enabled:true}' |
-  owner -X POST --data-binary @- "$owner_api/policies"
+signet-approve --dir "$wallet" policies put linear-reader "$work/linear-reader.cedar" --revision 1 --wallet-wide
 jq -cn --arg did "$agent_did" '{agent_labels:{($did):{role:"reader"}}}' |
   owner -X PUT --data-binary @- "$owner_api/settings"
 ~~~
@@ -141,7 +141,7 @@ Delete or archive the test issue in Linear. Revoke the OAuth connection in Linea
 
 ~~~sh
 owner -X DELETE "$owner_api/accounts/linear-guide"
-owner -X DELETE "$owner_api/policies/linear-reader"
+signet-approve --dir "$wallet" policies rm linear-reader
 ~~~
 
 Follow the [public wallet teardown](expose-wallet.md#teardown).

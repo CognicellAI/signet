@@ -119,20 +119,28 @@ impl PolicyWallet {
             .bearer_auth(&self.service.owner_token)
     }
 
-    async fn save(&self, id: &str, source: &str) -> Result<reqwest::Response> {
-        Ok(self
-            .owner_request(reqwest::Method::POST, "/policies")
-            .json(&json!({"policy_id":id,"source":source}))
+    async fn reviewed(&self, change: Value) -> Result<reqwest::Response> {
+        let response = self
+            .owner_request(reqwest::Method::POST, "/authorization/prepare")
+            .json(&change)
             .send()
-            .await?)
+            .await?;
+        if !response.status().is_success() {
+            return Ok(response);
+        }
+        let review = response.json::<Value>().await?;
+        Ok(self.owner_request(reqwest::Method::POST,"/authorization/confirm").json(&json!({"change":change,"review_digest":review["review_digest"],"confirm_delete":change["delete"]})).send().await?)
     }
-
+    async fn save(&self, id: &str, source: &str) -> Result<reqwest::Response> {
+        self.reviewed(json!({"policy":{"policy_id":id,"source":source,"enabled":true}}))
+            .await
+    }
     async fn publish(&self, id: &str, source: &str) -> Result<()> {
-        self.owner_request(reqwest::Method::POST, "/policies")
-            .json(&json!({"policy_id":id,"policy_revision":"1","source":source}))
-            .send()
-            .await?
-            .error_for_status()?;
+        self.reviewed(
+            json!({"policy":{"policy_id":id,"policy_revision":"1","source":source,"enabled":true}}),
+        )
+        .await?
+        .error_for_status()?;
         Ok(())
     }
     fn sample(&self, op: &str) -> Result<Value> {
@@ -211,7 +219,7 @@ async fn cedar_decides_with_verified_context_and_reevaluates_owner_approval() ->
         .json::<Value>()
         .await?;
     assert_eq!(
-        saved["policy_revision"],
+        saved["published"]["policy_revision"],
         identity::sha256_hex(source.as_bytes())
     );
     assert_eq!(
@@ -301,8 +309,7 @@ async fn cedar_decides_with_verified_context_and_reevaluates_owner_approval() ->
         .await?;
     assert!(listed["policies"].as_array().unwrap().len() >= 3);
     wallet
-        .owner_request(reqwest::Method::DELETE, "/policies/guardrail")
-        .send()
+        .reviewed(json!({"delete":"guardrail"}))
         .await?
         .error_for_status()?;
     assert!(
@@ -770,7 +777,7 @@ async fn starter_policy_fixtures() -> Result<()> {
             } else {
                 stripe.clone()
             };
-            input["draft"] = json!({"policy_id":template,"policy_revision":"1"});
+            input["draft"] = json!({"policy_id":template,"policy_revision":"1","enabled":true});
             if let Some(amount) = case["amount"].as_i64() {
                 input["resource"]["args"]["amount_cents"] = json!(amount);
                 input["resource"]["grant_target"]["max_amount_cents"] = json!(amount);
@@ -962,9 +969,9 @@ async fn policy_named_simulate_can_be_evaluated_and_deleted() -> Result<()> {
         run().await?.error_for_status()?.json::<Value>().await?["verdict"],
         "deny"
     );
-    let delete = || wallet.owner_request(reqwest::Method::DELETE, path).send();
-    assert_eq!(delete().await?.status(), StatusCode::NO_CONTENT);
-    assert_eq!(delete().await?.status(), StatusCode::NOT_FOUND);
+    let delete = || wallet.reviewed(json!({"delete":"simulate"}));
+    assert_eq!(delete().await?.status(), StatusCode::OK);
+    assert_eq!(delete().await?.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         run().await?.error_for_status()?.json::<Value>().await?["verdict"],
         "allow"
@@ -1163,7 +1170,7 @@ async fn tuned_amount_policy_simulation_matches_live_decision() -> Result<()> {
         include_str!("../../policies/library/amount-ceiling.cedar").replace("> 10000", "> 600");
     wallet.publish("amount-ceiling", &ceiling).await?;
     let mut input = wallet.sample(STRIPE_REFUND)?;
-    input["draft"] = json!({"policy_id":"amount-step-up"});
+    input["draft"] = json!({"policy_id":"amount-step-up","policy_revision":"1","enabled":true});
     input["resource"]["grant_target"]["max_amount_cents"] = json!(1000);
     let mut simulated = vec![];
     for amount in [500, 601] {
@@ -1228,8 +1235,7 @@ async fn binding_changes_are_atomic_and_do_not_reset_usage_or_reuse_consent() ->
     let first = wallet.grant("status", false).await?;
     let second = wallet.grant("other", false).await?;
     let publish = |revision: &str, source: &str| {
-        wallet.owner_request(reqwest::Method::POST,"/policies")
-        .json(&json!({"policy_id":"review","policy_revision":revision,"source":source,"enabled":false})).send()
+        wallet.reviewed(json!({"policy":{"policy_id":"review","policy_revision":revision,"source":source,"enabled":false}}))
     };
     let review = r#"@effect("step_up") forbid(principal,action,resource) when { !context.approved_step_ups.contains("review@1") };"#;
     publish("1", review).await?.error_for_status()?;
@@ -1239,15 +1245,14 @@ async fn binding_changes_are_atomic_and_do_not_reset_usage_or_reuse_consent() ->
         StatusCode::OK
     );
     let rebind = |version: i64, other: i64, rule: &str| {
-        wallet.owner_request(reqwest::Method::POST,"/grants/rebind")
-        .json(&json!([
+        wallet.reviewed(json!({"rebind":[
             {"grant_id":first,"grant_revision":version,"attachments":[{"policy_id":"review","policy_revision":rule}]},
             {"grant_id":second,"grant_revision":other,"attachments":[{"policy_id":"review","policy_revision":rule}]}
-        ])).send()
+        ]}))
     };
     assert_eq!(
         rebind(1, 1, "missing").await?.status(),
-        StatusCode::CONFLICT
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(rebind(1, 2, "1").await?.status(), StatusCode::CONFLICT);
     rebind(1, 1, "1").await?.error_for_status()?;
@@ -1259,8 +1264,7 @@ async fn binding_changes_are_atomic_and_do_not_reset_usage_or_reuse_consent() ->
     let id = task["id"].as_str().unwrap();
     assert!(
         !wallet
-            .owner_request(reqwest::Method::DELETE, "/policies/review")
-            .send()
+            .reviewed(json!({"delete":"review"}))
             .await?
             .status()
             .is_success()
@@ -1567,21 +1571,13 @@ async fn revision_history_and_active_rules_have_no_fixed_count_limit() -> Result
     store
         .publish_policy("history", Some("unused"), ALLOW, false)
         .await?;
-    let delete = |revision: &str| {
-        w.owner_request(
-            reqwest::Method::DELETE,
-            &format!("/policies/history/revisions/{revision}"),
-        )
-    };
-    assert_eq!(delete("1").send().await?.status(), StatusCode::CONFLICT);
     assert_eq!(
-        delete("unused").send().await?.status(),
-        StatusCode::NO_CONTENT
+        w.reviewed(json!({"delete":"history"})).await?.status(),
+        StatusCode::CONFLICT
     );
-    assert_eq!(
-        delete("unused").send().await?.status(),
-        StatusCode::NOT_FOUND
-    );
+    assert!(store.delete_policy_revision("history", "1").await.is_err());
+    assert!(store.delete_policy_revision("history", "unused").await?);
+    assert!(!store.delete_policy_revision("history", "unused").await?);
     assert_eq!(store.list_policies().await?.len(), 20);
     // The current pin also applies wallet-wide. Evaluate it only once.
     store
@@ -1713,5 +1709,120 @@ async fn unrelated_time_text_allows_slow_veto_without_retry() -> Result<()> {
         "{body}"
     );
     assert_eq!(fixture.evaluations.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reviewed_publication_matches_scope_and_rejects_stale_or_repeated_confirmation()
+-> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let id = w.grant("status", false).await?;
+    let post = |path: &str, body: Value| {
+        w.owner_request(reqwest::Method::POST, path)
+            .json(&body)
+            .send()
+    };
+    let prepare = |change: Value| post("/authorization/prepare", change);
+    let confirm = |change: Value, digest: Value| {
+        post(
+            "/authorization/confirm",
+            json!({"change":change,"review_digest":digest}),
+        )
+    };
+    assert!(
+        !post("/policies", json!({"policy_id":"a","source":DENY}))
+            .await?
+            .status()
+            .is_success()
+    );
+    assert!(!post("/grants", json!({})).await?.status().is_success());
+    let case = json!({"grant_id":id,"args":{"bucket":"test-bucket","key":"status"}});
+    for (n, (wide, draft, expected)) in [(DENY, ALLOW, "deny"), (ALLOW, DENY, "allow")]
+        .into_iter()
+        .enumerate()
+    {
+        w.reviewed(json!({"policy":{"policy_id":"same","policy_revision":format!("active{n}"),"source":wide,"enabled":true}})).await?.error_for_status()?;
+        let change = json!({"policy":{"policy_id":"same","source":draft}});
+        let review = prepare(change.clone())
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(
+            review["published"]["policy_revision"],
+            identity::sha256_hex(draft.as_bytes())
+        );
+        assert_eq!(review["published"]["enabled"], false);
+        let simulation = post(
+            "/policies/simulate",
+            json!({"change":change,"scenarios":[case]}),
+        )
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+        assert_eq!(simulation["review_digest"], review["review_digest"]);
+        for side in ["current", "candidate"] {
+            assert_eq!(simulation["results"][0][side]["verdict"], expected);
+        }
+        let digest = review["review_digest"].clone();
+        let modified = json!({"policy":{"policy_id":"same","source":format!("{draft} ")}});
+        let stale = confirm(modified, digest.clone()).await?;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_ne!(stale.json::<Value>().await?["review_digest"], digest);
+        let (first, second) = tokio::join!(
+            confirm(change.clone(), digest.clone()),
+            confirm(change, digest)
+        );
+        let mut statuses = [first?.status(), second?.status()];
+        statuses.sort();
+        assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    }
+    let deletion = json!({"delete":"same"});
+    let review = prepare(deletion.clone())
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(review["before"]["policies"].as_array().unwrap().len(), 4);
+    assert_eq!(review["after"]["policies"], json!([]));
+    assert_eq!(
+        confirm(deletion, review["review_digest"].clone())
+            .await?
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let inline = json!({"grant":{"op":PRESIGN_GET,"credential_handle":"s3","agent_did":w.agent.did,
+        "target":{"bucket":"test-bucket","key":"second"},"limit_calls":2,"expires_at":identity::now()+120,
+        "attachments":[{"policy_id":"rollback","policy_revision":"1"}]},
+        "policy":{"policy_id":"rollback","policy_revision":"1","source":DENY}});
+    let plan = prepare(inline.clone())
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    w.service.revoke_grant(&id).await?;
+    assert_eq!(
+        confirm(inline.clone(), plan["review_digest"].clone())
+            .await?
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(w._dir.path().join("wallet/policy.sqlite")),
+    )
+    .await?;
+    sqlx::query("CREATE TRIGGER abort_grant BEFORE INSERT ON grants BEGIN SELECT RAISE(ABORT,'fixture'); END").execute(&db).await?;
+    assert!(!w.reviewed(inline).await?.status().is_success());
+    assert!(
+        w.service
+            .store
+            .list_policies()
+            .await?
+            .iter()
+            .all(|p| p.policy_id != "rollback")
+    );
+    assert_eq!(w.service.list_grants().await?.len(), 1);
     Ok(())
 }

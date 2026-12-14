@@ -11,7 +11,8 @@ pub(crate) fn policy(id: &str, source: &str) -> Result<Policy> {
         !source.is_empty() && source.len() <= MAX_POLICY_BYTES,
         "invalid policy size"
     );
-    Ok(Policy::parse(Some(id.parse()?), source)?)
+    Policy::parse(Some(id.parse()?), source)
+        .map_err(|e| crate::policy::authoring::Diagnostic::cedar(&e).into())
 }
 
 fn quoted(value: &str) -> String {

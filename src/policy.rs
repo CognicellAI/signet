@@ -17,6 +17,7 @@ use sqlx::{
 };
 use std::{collections::BTreeMap, path::Path};
 
+pub mod authoring;
 pub(crate) mod pdp_store;
 use crate::pdp::RequestFacts;
 pub(crate) use pdp_store::AuthorizationChanged;
@@ -433,7 +434,7 @@ pub enum TaskTransition {
 }
 
 #[async_trait]
-pub trait PolicyStore: Send + Sync {
+pub trait PolicyStore: authoring::AuthoringStore {
     // Settings & Wallet Identity Metadata
     fn wallet_did(&self) -> String;
     fn wallet_scid(&self) -> String;
@@ -1510,9 +1511,11 @@ impl PolicyStore for SqlitePolicyStore {
             }
             (
                 STATE_AUTH_REQUIRED,
-                selected.map_or(now + DEFAULT_JIT_TTL_SECS, |g| {
-                    (now + g.approval_ttl).min(g.expires_at)
-                }),
+                selected
+                    .map_or(now + DEFAULT_JIT_TTL_SECS, |g| {
+                        (now + g.approval_ttl).min(g.expires_at)
+                    })
+                    .min(adapter.request_deadline(args).unwrap_or(i64::MAX)),
                 0,
             )
         } else {
@@ -1696,7 +1699,7 @@ impl PolicyStore for SqlitePolicyStore {
         let invalid = decision.as_ref().is_none_or(|d| {
             d.verdict == PdpVerdict::Deny
                 || (task.action == "invoke" && d.verdict != PdpVerdict::Allow)
-                || d.evaluated_policy_revisions != previous.evaluated_policy_revisions
+                || d.applicable_policy_revisions != previous.applicable_policy_revisions
         });
         if expired || invalid {
             let reason = if expired {

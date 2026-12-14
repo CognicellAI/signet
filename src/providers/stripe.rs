@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 pub const STRIPE_REFUND: &str = "stripe.refund.create.v1";
 pub const STRIPE_ORIGIN: &str = "https://api.stripe.com";
 
+const TWO_DECIMAL_CURRENCIES: &[&str] = &["usd", "eur", "gbp", "cad", "aud", "nzd", "chf", "sgd"];
+
 /// ISO-4217 zero-decimal currencies in Stripe where smallest unit == 1 whole unit (not 1/100).
 const ZERO_DECIMAL_CURRENCIES: &[&str] = &[
     "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv",
@@ -277,6 +279,39 @@ impl CapabilityAdapter for StripeRefundAdapter {
                 })
             })
             .transpose()
+    }
+
+    fn money_display(&self, unit: &str) -> Option<crate::pdp::MoneyDisplay> {
+        let code = unit.strip_suffix("_MINOR")?;
+        let currency = code.to_ascii_lowercase();
+        let digits = if ZERO_DECIMAL_CURRENCIES.contains(&currency.as_str()) {
+            0
+        } else if TWO_DECIMAL_CURRENCIES.contains(&currency.as_str()) {
+            2
+        } else {
+            return None;
+        };
+        Some(crate::pdp::MoneyDisplay {
+            currency: code.to_owned(),
+            digits,
+        })
+    }
+
+    fn money_metadata(&self) -> Value {
+        // Only advertise scales we can vouch for. All other currencies
+        // retain the explicit integer-unit contract in native documents.
+        let mut units = json!({});
+        for currency in TWO_DECIMAL_CURRENCIES.iter().chain(ZERO_DECIMAL_CURRENCIES) {
+            let code = currency.to_ascii_uppercase();
+            let digits = if ZERO_DECIMAL_CURRENCIES.contains(currency) {
+                0
+            } else {
+                2
+            };
+            units[*currency] =
+                json!({"currency":code,"digits":digits,"unit":format!("{code}_MINOR")});
+        }
+        json!({"selector":"currency","units":units})
     }
 
     fn budget_unit(&self, args: &Value) -> Result<String> {

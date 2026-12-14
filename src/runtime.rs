@@ -230,7 +230,7 @@ pub struct WalletService {
     pub custody: Arc<dyn CustodyBackend>,
     registry: std::sync::RwLock<CapabilityRegistry>,
     pack_store: Arc<SqlitePolicyStore>,
-    pack_install: Mutex<()>,
+    pub(crate) authoring_lock: Mutex<()>,
     pub egress: EgressClient,
     pub public_history: std::sync::RwLock<String>,
     pub history_dir: Option<PathBuf>,
@@ -259,7 +259,7 @@ impl WalletService {
     }
 
     pub async fn list_packs(&self) -> Result<Vec<Value>> {
-        let _guard = self.pack_install.lock().await;
+        let _guard = self.authoring_lock.lock().await;
         self.pack_store.list_packs().await
     }
 
@@ -270,7 +270,7 @@ impl WalletService {
     ) -> Result<crate::packs::Receipt> {
         // Finish the SQLite commit, snapshot publication and receipt even if the HTTP caller disconnects.
         tokio::spawn(async move {
-            let _guard = self.pack_install.lock().await;
+            let _guard = self.authoring_lock.lock().await;
             let (receipt, next) = self
                 .pack_store
                 .install_pack(pack, Some(self.registry()))
@@ -442,6 +442,8 @@ impl WalletService {
             );
             connection.probe().await?;
         }
+        let _guard = self.authoring_lock.lock().await;
+        self.pack_store.invalidate_reviews().await?;
         self.custody.set_network_trust(handle, review_id).await?;
         self.telemetry.emit_event(
             trace,
@@ -509,6 +511,8 @@ impl WalletService {
         );
         let network_approved = credential.connection().map(|_| false);
         let _lease = self.pack_store.writer_lease()?;
+        let _guard = self.authoring_lock.lock().await;
+        self.pack_store.invalidate_reviews().await?;
         self.custody.connect(handle.clone(), credential).await?;
         self.telemetry.emit_event(
             trace,
@@ -544,6 +548,8 @@ impl WalletService {
         trace: &TraceContext,
     ) -> Result<()> {
         let _lease = self.pack_store.writer_lease()?;
+        let _guard = self.authoring_lock.lock().await;
+        self.pack_store.invalidate_reviews().await?;
         let revoked = self.store.revoke_grants_for_credential(handle).await?;
         self.custody.disconnect(handle).await?;
         self.telemetry.emit_event(
@@ -1606,7 +1612,7 @@ impl WalletService {
         Ok(rec)
     }
 
-    fn grant_audit(&self, grant: &GrantSummary) -> AuditFields {
+    pub(crate) fn grant_audit(&self, grant: &GrantSummary) -> AuditFields {
         let registry = self.registry();
         let adapter = registry.get(&grant.op).ok();
         AuditFields {
@@ -2622,7 +2628,7 @@ pub async fn open_with_config(
     Ok(Arc::new(WalletService {
         store: sqlite.clone(),
         pack_store: sqlite,
-        pack_install: Mutex::new(()),
+        authoring_lock: Mutex::new(()),
         custody,
         registry: std::sync::RwLock::new(registry),
         egress: config.egress,

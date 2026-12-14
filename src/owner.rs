@@ -8,8 +8,8 @@
 use crate::{
     identity::SignedConnectRequest,
     policy::{
-        CardVisibility, NewGrant, STATE_AUTH_REQUIRED, StandingGrantOverrides, TaskApproval,
-        TaskFilter, TaskRecord,
+        CardVisibility, STATE_AUTH_REQUIRED, StandingGrantOverrides, TaskApproval, TaskFilter,
+        TaskRecord, authoring,
     },
     runtime::WalletService,
     telemetry::{AuditFields, ConnectionEventDraft, RecentEventsFilter, TraceContext, now_unix_ns},
@@ -71,23 +71,9 @@ enum PdpMode {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PutPolicy {
-    policy_revision: Option<String>,
-    policy_id: String,
-    source: String,
-    #[serde(default = "default_enabled")]
-    enabled: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct SimulatePolicy {
     input: serde_json::Value,
     policy_source: Option<String>,
-}
-
-fn default_enabled() -> bool {
-    true
 }
 
 fn ct_matches(a: &str, b: &str) -> bool {
@@ -352,73 +338,137 @@ async fn grant_revisions(State(st): State<OwnerState>, Path(id): Path<String>) -
     }
 }
 
-async fn rebind_grants(
-    State(st): State<OwnerState>,
-    Json(changes): Json<Vec<crate::policy::GrantRebind>>,
-) -> Response {
-    match st
-        .service
-        .store
-        .rebind_grants(&changes, &st.service.registry())
-        .await
-    {
-        Ok(grants) => Json(json!({"grants":grants})).into_response(),
-        Err(_) => api_error(
-            StatusCode::CONFLICT,
-            "invalid binding or stale grant revision",
-        ),
+async fn describe(State(st): State<OwnerState>) -> Response {
+    answer(authoring::describe(&st.service.registry()))
+}
+fn answer(result: anyhow::Result<Value>) -> Response {
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"diagnostic":authoring::Diagnostic::from_error(&e)})),
+        )
+            .into_response(),
     }
 }
-
-async fn put_policy(
+async fn validate(
+    State(st): State<OwnerState>,
+    Json(policy): Json<authoring::Publication>,
+) -> Response {
+    answer(policy.validate(&st.service.registry()).map(|p| json!(p)))
+}
+async fn prepare(State(st): State<OwnerState>, Json(change): Json<authoring::Change>) -> Response {
+    let _guard = st.service.authoring_lock.lock().await;
+    let ctx = authoring::ContextData {
+        registry: &st.service.registry(),
+        accounts: &st.service.custody.accounts().await,
+    };
+    answer(st.service.store.prepare(&ctx, &change).await)
+}
+async fn confirm(
     State(st): State<OwnerState>,
     axum::Extension(trace): axum::Extension<TraceContext>,
-    Json(req): Json<PutPolicy>,
+    Json(req): Json<authoring::Confirmation>,
 ) -> Response {
-    match st
-        .service
-        .store
-        .publish_policy(
-            &req.policy_id,
-            req.policy_revision.as_deref(),
-            &req.source,
-            req.enabled,
-        )
-        .await
-    {
-        Ok(policy) => {
-            st.service.telemetry.emit_event(
-                &trace,
-                ConnectionEventDraft {
-                    category: "policy",
-                    event_type: "policy.saved",
-                    surface: Some("owner"),
-                    outcome: "ok",
-                    audit: AuditFields {
-                        policy_id: Some(policy.policy_id.clone()),
-                        policy_revision: Some(policy.policy_revision.clone()),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-            );
-            Json(policy).into_response()
+    let _guard = st.service.authoring_lock.lock().await;
+    let ctx = authoring::ContextData {
+        registry: &st.service.registry(),
+        accounts: &st.service.custody.accounts().await,
+    };
+    match st.service.store.confirm(&ctx, &req).await {
+        Ok((true, review)) => {
+            let policy = req.change.policy.as_ref();
+            let issued =
+                serde_json::from_value::<crate::policy::GrantSummary>(review["issued"].clone())
+                    .ok();
+            if let Some(g) = &issued {
+                st.service
+                    .telemetry
+                    .metrics
+                    .record_grant_decision(&g.op, "created");
+            }
+            for (event_type, category, active) in [
+                ("policy.saved", "policy", policy.is_some()),
+                ("policy.deleted", "policy", req.change.delete.is_some()),
+                ("grant.created", "grant", req.change.grant.is_some()),
+                ("grant.rebound", "grant", !req.change.rebind.is_empty()),
+            ] {
+                if active {
+                    st.service.telemetry.emit_event(
+                        &trace,
+                        ConnectionEventDraft {
+                            category,
+                            event_type,
+                            grant_id: review["issued"]["id"].as_str().map(String::from),
+                            agent_did: review["issued"]["agent_did"].as_str().map(String::from),
+                            op: review["issued"]["op"].as_str().map(String::from),
+                            surface: Some("owner"),
+                            outcome: "ok",
+                            audit: AuditFields {
+                                policy_id: policy
+                                    .map(|p| p.policy_id.clone())
+                                    .or_else(|| req.change.delete.clone()),
+                                policy_revision: review["published"]["policy_revision"]
+                                    .as_str()
+                                    .map(String::from),
+
+                                ..issued
+                                    .as_ref()
+                                    .map(|g| st.service.grant_audit(g))
+                                    .unwrap_or_default()
+                            },
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            Json(review).into_response()
         }
-        Err(_) => api_error(
-            StatusCode::BAD_REQUEST,
-            "invalid policy or policy limit reached",
-        ),
+        Ok((false, review)) => (StatusCode::CONFLICT, Json(review)).into_response(),
+        Err(e) => (
+            StatusCode::CONFLICT,
+            Json(
+                json!({"diagnostic":authoring::Diagnostic::from_error(&e),"refresh_required":true}),
+            ),
+        )
+            .into_response(),
     }
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Simulation {
+    Wallet(Box<WalletSimulation>),
+    Synthetic(SimulatePolicy),
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WalletSimulation {
+    #[serde(default)]
+    change: authoring::Change,
+    scenarios: Vec<authoring::Scenario>,
+}
 // Allow JSON escapes (up to six bytes per input byte) and envelope overhead
 // around a 64 KiB input and 16 KiB draft. The evaluator enforces both field caps.
 const MAX_SIMULATION_BODY_BYTES: usize = 512 * 1024;
 
-async fn simulate_policy(
-    State(st): State<OwnerState>,
-    Json(req): Json<SimulatePolicy>,
-) -> Response {
+async fn simulate_policy(State(st): State<OwnerState>, Json(sim): Json<Simulation>) -> Response {
+    let req = match sim {
+        Simulation::Synthetic(req) => req,
+        Simulation::Wallet(req) => {
+            let _guard = st.service.authoring_lock.lock().await;
+            let ctx = authoring::ContextData {
+                registry: &st.service.registry(),
+                accounts: &st.service.custody.accounts().await,
+            };
+            return answer(
+                st.service
+                    .store
+                    .preview(&ctx, &req.change, &req.scenarios)
+                    .await,
+            );
+        }
+    };
     let Ok((settings, policies)) = st.service.store.policy_snapshot().await else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "policies unavailable");
     };
@@ -433,51 +483,6 @@ async fn simulate_policy(
     {
         Ok(result) => Json(result).into_response(),
         Err(error) => api_error(StatusCode::BAD_REQUEST, &error.to_string()),
-    }
-}
-
-async fn delete_policy(
-    State(st): State<OwnerState>,
-    Path(id): Path<String>,
-    axum::Extension(trace): axum::Extension<TraceContext>,
-) -> Response {
-    remove_policy(st, trace, id, None).await
-}
-
-async fn remove_policy(
-    st: OwnerState,
-    trace: TraceContext,
-    id: String,
-    revision: Option<String>,
-) -> Response {
-    let result = match &revision {
-        Some(rev) => st.service.store.delete_policy_revision(&id, rev).await,
-        None => st.service.store.delete_policy(&id).await,
-    };
-    match result {
-        Ok(true) => {
-            st.service.telemetry.emit_event(
-                &trace,
-                ConnectionEventDraft {
-                    category: "policy",
-                    event_type: "policy.deleted",
-                    surface: Some("owner"),
-                    outcome: "ok",
-                    audit: AuditFields {
-                        policy_id: Some(id),
-                        policy_revision: revision,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-            );
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Ok(false) => api_error(StatusCode::NOT_FOUND, "policy does not exist"),
-        Err(err) if err.is::<crate::policy::pdp_store::ReferencedPolicy>() => {
-            api_error(StatusCode::CONFLICT, &err.to_string())
-        }
-        Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policies unavailable"),
     }
 }
 
@@ -732,17 +737,6 @@ async fn confirm_connect(
     }
 }
 
-async fn create_grant(
-    State(st): State<OwnerState>,
-    axum::Extension(trace): axum::Extension<TraceContext>,
-    Json(grant): Json<NewGrant>,
-) -> Response {
-    match st.service.create_grant_traced(&grant, &trace).await {
-        Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "wallet declined grant"),
-    }
-}
-
 async fn list_grants(State(st): State<OwnerState>) -> Response {
     match st.service.list_grants().await {
         Ok(grants) => Json(json!({ "grants": grants })).into_response(),
@@ -775,6 +769,7 @@ async fn revoke_grant(
 
 #[derive(Serialize)]
 struct OwnerTask {
+    approval_current: bool,
     decision: Option<crate::pdp::LocalDecision>,
     #[serde(flatten)]
     task: TaskRecord,
@@ -785,23 +780,29 @@ async fn list_tasks(State(st): State<OwnerState>, Query(filter): Query<TaskFilte
     match st.service.list_tasks(filter).await {
         Ok(tasks) => {
             let registry = st.service.registry();
-            let tasks: Vec<_> = tasks
-                .into_iter()
-                .map(|task| {
-                    let approval_summary =
-                        if task.state == STATE_AUTH_REQUIRED && task.action == "invoke" {
-                            task.summarize_args(&registry)
-                        } else {
-                            None
-                        };
-                    OwnerTask {
-                        decision: task.decision.clone(),
-                        task,
-                        approval_summary,
-                    }
-                })
-                .collect();
-            Json(json!({ "tasks": tasks })).into_response()
+            let mut rows = Vec::with_capacity(tasks.len());
+            for task in tasks {
+                let pending = task.state == STATE_AUTH_REQUIRED;
+                let approval_current = pending
+                    && st
+                        .service
+                        .store
+                        .approval_current(&task, &registry)
+                        .await
+                        .unwrap_or(false);
+                let approval_summary = if pending && task.action == "invoke" {
+                    task.summarize_args(&registry)
+                } else {
+                    None
+                };
+                rows.push(OwnerTask {
+                    approval_current,
+                    approval_summary,
+                    decision: task.decision.clone(),
+                    task,
+                });
+            }
+            Json(json!({ "tasks": rows })).into_response()
         }
         Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policy store unavailable"),
     }
@@ -908,21 +909,15 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
                 .layer(DefaultBodyLimit::max(crate::packs::MAX_BUNDLE_BYTES)),
         )
         .route("/settings", put(put_settings))
-        .route("/grants/rebind", post(rebind_grants))
+        .route("/authorization/describe", get(describe))
+        .route("/authorization/validate", post(validate))
+        .route("/authorization/prepare", post(prepare))
+        .route("/authorization/confirm", post(confirm))
         .route("/grants/{id}/revisions", get(grant_revisions))
-        .route("/policies", get(list_policies).post(put_policy))
+        .route("/policies", get(list_policies))
         .route(
             "/policies/simulate",
-            post(simulate_policy)
-                .layer(DefaultBodyLimit::max(MAX_SIMULATION_BODY_BYTES))
-                .delete(|state, trace| delete_policy(state, Path("simulate".into()), trace)),
-        )
-        .route("/policies/{id}", delete(delete_policy))
-        .route(
-            "/policies/{id}/revisions/{revision}",
-            delete(|State(st), Path((id, rev)), axum::Extension(trace)| {
-                remove_policy(st, trace, id, Some(rev))
-            }),
+            post(simulate_policy).layer(DefaultBodyLimit::max(MAX_SIMULATION_BODY_BYTES)),
         )
         .route("/oauth/start", post(start_oauth))
         .route("/accounts", get(list_accounts).post(connect_account))
@@ -940,7 +935,7 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         .route("/agents/{did}/disconnect", post(disconnect_agent))
         .route("/connect/inspect", post(inspect_connect))
         .route("/connect/confirm", post(confirm_connect))
-        .route("/grants", get(list_grants).post(create_grant))
+        .route("/grants", get(list_grants))
         .route("/grants/{id}/revoke", post(revoke_grant))
         .route("/operations/{op}/inspection", get(operation_inspection))
         .route("/tasks", get(list_tasks))

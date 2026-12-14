@@ -19,6 +19,7 @@ async-trait = "0.1"
 axum = { version = "0.8", features = ["json"] }
 base64 = "0.22"
 bs58 = "0.5"
+miette = { version = "7", default-features = false }
 cedar-policy = { version = "=4.15.0", features = ["partial-eval"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }

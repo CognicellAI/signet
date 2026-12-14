@@ -64,6 +64,8 @@ On the caller, run `field task "$task_id"` using the read task ID. Expect `TASK_
 
 On the owner machine, install a Cedar rule for comments outside 09:00–17:00 UTC. The standing comment grant below also requests fresh approval during office hours.
 
+Install the [Owner Companion CLI](https://github.com/CognicellAI/signet/tree/main/sdk/owner) on the owner machine. Review each wallet-wide change in the terminal before confirming.
+
 ~~~sh
 cat > "$work/github-hours.cedar" <<'CEDAR'
 @effect("step_up")
@@ -72,17 +74,15 @@ forbid(principal,action == Action::"github.issue.comment.v1",resource)
 when { (context.hour_utc < 9 || context.hour_utc >= 17) &&
        !context.approved_step_ups.contains("github-hours@1") };
 CEDAR
-jq -n --rawfile source "$work/github-hours.cedar" \
-  '{policy_id:"github-hours",policy_revision:"1",source:$source,enabled:true}' |
-  owner -X POST --data-binary @- "$owner_api/policies"
+signet-approve --dir "$wallet" policies put github-hours "$work/github-hours.cedar" --revision 1 --wallet-wide
 
 # Set the same repo_owner, repo and numeric issue you reviewed.
-comment_grant=$(jq -cn --arg did "$agent_did" --arg owner "$repo_owner" \
+jq -cn --arg did "$agent_did" --arg owner "$repo_owner" \
   --arg repo "$repo" --argjson issue "$issue" --argjson until "$(($(date +%s) + 600))" \
   '{agent_did:$did,credential_handle:"github-guide",op:"github.issue.comment.v1",
     target:{owner:$owner,repo:$repo,issue:$issue},limit_calls:2,
-    expires_at:$until,step_up:true,approval_ttl:300}' |
-  owner -X POST --data-binary @- "$owner_api/grants" | jq -er .id)
+    expires_at:$until,step_up:true,approval_ttl:300}' > "$work/standing-grant.json"
+comment_grant=$(signet-approve --dir "$wallet" grants create "$work/standing-grant.json" | jq -er .issued.id)
 printf '%s\n' "$comment_grant"
 ~~~
 
@@ -133,4 +133,4 @@ Inspect owner events by caller request ID with `owner "$owner_api/events/recent"
 
 ## Teardown
 
-Delete the test comment in GitHub and revoke the token at GitHub. Remove the sealed handle using `owner -X DELETE "$owner_api/accounts/github-guide"` and the policy using `owner -X DELETE "$owner_api/policies/github-hours"`. Follow the [public wallet teardown](expose-wallet.md#teardown).
+Delete the test comment in GitHub and revoke the token at GitHub. Remove the sealed handle using `owner -X DELETE "$owner_api/accounts/github-guide"` and the policy using `signet-approve --dir "$wallet" policies rm github-hours`. Follow the [public wallet teardown](expose-wallet.md#teardown).

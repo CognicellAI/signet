@@ -159,6 +159,7 @@ class JitRequest(TypedDict):
 
 
 class Task(TypedDict):
+    approval_current: NotRequired[bool]
     decision: NotRequired[Document | None]
     id: str
     iss: str
@@ -196,6 +197,7 @@ class WalletEvent(TypedDict):
 
 
 class AuditEvent(TypedDict):
+    authorization: NotRequired[Document]
     category: str
     event_type: str
     outcome: str

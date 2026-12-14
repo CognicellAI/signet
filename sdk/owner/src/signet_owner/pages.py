@@ -8,12 +8,13 @@ from typing import Any
 from urllib.parse import quote
 
 from .client import OwnerClient
-from .review import PENDING, review_task
+from .review import PENDING, review_task, explain
+from .studio import workspace
 
 PAGES = {
     "wallet": "Wallet", "approvals": "Approvals", "connect": "Connect",
     "accounts": "Accounts", "packs": "Manifest packs", "agents": "Agents",
-    "grants": "Grants", "policies": "Policies", "migration": "Backup and migration",
+    "grants": "Give access", "policies": "Policy Studio", "migration": "Backup and migration",
 }
 
 
@@ -79,6 +80,17 @@ def destructive(action: str, csrf: str, identifier: str, label: str) -> str:
     )
 
 
+def provenance(decision: dict | None) -> str:
+    if not decision:
+        return ""
+    links = "".join(f'<li><a href="/policies?policy={quote(key)}">{e(key)}</a></li>'
+                    for key in decision.get("applicable_policy_revisions", decision.get("evaluated_policy_revisions", [])))
+    grant = decision.get("selected_grant_id")
+    retry = f'<a href="/policies?grant={quote(grant)}">Try a new simulation</a>' if grant else ""
+    return (f'<details><summary>Decision evidence</summary><pre>{e(json.dumps(decision, indent=2))}</pre>'
+            f'<ul>{links}</ul>{retry}</details>')
+
+
 async def wallet_page(client: OwnerClient, csrf: str, did: str) -> str:
     wallet, events = await asyncio.gather(client.wallet(), client.recent_events())
     info = details([
@@ -87,7 +99,9 @@ async def wallet_page(client: OwnerClient, csrf: str, did: str) -> str:
     ])
     rows = "".join(
         f'<li><time>{e(row.get("occurred_utc", ""))}</time> {e(row["event_type"])} '
-        f'{e(row.get("reason_code") or row["outcome"])}</li>'
+        f'{e(row.get("reason_code") or row["outcome"])}'
+        + (details(explain(row["authorization"])) + provenance(row["authorization"]) if row.get("authorization") else "")
+        + "</li>"
         for row in reversed(events)
     )
     return f'{info}<h2>Recent wallet activity</h2><p id="live-status" data-live="audit" role="status"></p><div id="live-content"><ol>{rows or "<li>No recent events</li>"}</ol></div>'
@@ -105,16 +119,18 @@ async def approvals_page(client: OwnerClient, csrf: str, did: str) -> str:
     for task in tasks:
         task_id = task["id"]
         if task["state"] != PENDING:
-            history.append(f'<li>{e(task.get("op") or task["action"])} · {e(task["state"])} · <code>{e(task_id)}</code></li>')
+            state = task["state"]
+            dispatch = "Outcome unknown · check the provider before retrying" if task.get("error") == "outcome_unknown" else state
+            history.append(f'<li>{e(task.get("op") or task["action"])} · {e(dispatch)} · <code>{e(task_id)}</code>'
+                           f'{details(explain(task.get("decision")))}{provenance(task.get("decision"))}</li>')
             continue
         grant = by_grant.get(task.get("grant_id"))
         review = review_task(task, by_did.get(task["iss"]), grant, by_task.get(task_id))
-        if task.get("decision"):
-            review.append(("Authorization decision", json.dumps(task["decision"], indent=2)))
+
         scope = hidden("identifier", task_id)
         handles = [account["handle"] for account in accounts if task.get("op") in account["operations"]]
         if task.get("grant_id"):
-            approve = form("approve", csrf, "", "Approve under standing grant", scope=scope) if grant else ""
+            approve = form("approve", csrf, "", "Approve this invocation once", scope=scope) if grant else ""
             narrow = ""
         else:
             credential = select("credential_handle", "Provider credential", ["", *handles])
@@ -123,13 +139,17 @@ async def approvals_page(client: OwnerClient, csrf: str, did: str) -> str:
                 + field("budget_max", "Budget maximum", kind="number")
                 + field("expires_in", "Expiry in seconds", kind="number")
             )
-            approve = form("approve", csrf, credential, "Approve as requested", scope=scope)
+            approve = form("approve", csrf, credential, "Approve a grant" if task["action"] == "request_grant" else "Approve and execute once", scope=scope)
             narrow_form = form("narrow", csrf, credential + bounds, "Approve narrower limits", scope=scope)
             narrow = f'<details><summary>Narrow request</summary>{narrow_form}</details>'
+        if task.get("approval_current") is False:
+            approve = "<p>Request expired or authorization changed. Ask the agent for a fresh signed request.</p>"
+            narrow = ""
         deny = form("deny", csrf, "", "Deny", scope=scope)
         pending.append(
             f'<article><h2>{e(task.get("op") or task["action"])}</h2>{details(review)}'
-            f'{approve}{narrow}{deny}</article>'
+            f'<a href="/grants?did={quote(task["iss"])}&op={quote(task.get("op") or "")}">Give future access separately</a>'
+            f'{provenance(task.get("decision"))}{approve}{narrow}{deny}</article>'
         )
     return (
         '<p id="live-status" data-live role="status"></p><div id="live-content">'
@@ -284,38 +304,13 @@ async def grants_page(client: OwnerClient, csrf: str, did: str) -> str:
         usage += details([("Revision", grant.get("version")), ("Permit digest", grant.get("permit_digest")),
                           ("Unit", grant.get("budget_unit")), ("Attachments", json.dumps(grant.get("attachments", [])))])
         usage += "</details>"
-        cards.append(f'<article><h2>{e(grant["op"])}</h2><code>{e(grant["id"])}</code>{usage}{bar}{notice}{actions}</article>')
-    active = [{"grant_id": g["id"], "grant_revision": g.get("version"), "attachments": g.get("attachments", [])}
-              for g in grants if not g["revoked"]]
-    create = form("create-grant", csrf, textarea("grant", "New grant JSON with optional attachments", required=True),
-                  "Confirm grant")
-    rebind = form("rebind", csrf, textarea("changes", "Replace attachments for the listed grants", json.dumps(active, indent=2)),
-                  "Confirm all listed changes")
-    return ("".join(cards) or "<p>No grants have been issued.</p>") + "<h2>New grant</h2>" + create + (
-        "<h2>Review policy bindings</h2><p>Remove unchanged rows. Each listed grant advances one revision.</p>" + rebind if active else "")
-
-
-def policy_editor(csrf: str, row: dict[str, Any] | None = None, sample: str = "") -> str:
-    row = row or {}
-    editor = (
-        field("policy_id", "Policy ID", row.get("policy_id", ""))
-        + field("policy_revision", "Immutable revision (required for step-up)", row.get("policy_revision", ""))
-        + textarea("source", "Cedar source", row.get("source", ""))
-        + checkbox("enabled", "Apply wallet-wide", row.get("enabled", True))
-        + '<details><summary>Dry-run policy</summary>'
-        + textarea("input", "Sample PDP input JSON", sample)
-        + '<button type="submit" formaction="/actions/simulate">Simulate</button></details>'
-    )
-    return form("save-policy", csrf, editor, "Confirm policy revision")
+        cards.append(f'<article><h2>{e(grant["op"])}</h2><code>{e(grant["id"])}</code>{usage}{bar}{notice}{actions}'
+                     f'<a href="/policies?grant={quote(grant["id"])}">Try a request or change pins</a></article>')
+    return workspace(csrf, True) + '<h2 id="issued">Issued grants</h2>' + "".join(cards)
 
 
 async def policies_page(client: OwnerClient, csrf: str, did: str) -> str:
-    policies, wallet, grants = await asyncio.gather(client.policies(), client.wallet(), client.grants())
-    def affected(row: dict[str, Any]) -> str:
-        ids = [g["id"] for g in grants if row["enabled"] or any(
-            b["policy_id"] == row["policy_id"] and b["policy_revision"] == row["policy_revision"]
-            for b in g.get("attachments", []))]
-        return e(", ".join(ids) or "None")
+    wallet = await client.wallet()
     authorization = wallet["authorization"]
     authzen = authorization.get("authzen") or {}
     configured = (
@@ -326,19 +321,7 @@ async def policies_page(client: OwnerClient, csrf: str, did: str) -> str:
         + checkbox("pdp_discover", "Discover AuthZEN configuration", authzen.get("discover", False))
         + field("pdp_credential_handle", "AuthZEN credential handle", authzen.get("credential_handle") or "")
     )
-    cards = "".join(
-        f'<article><h2>{e(row["policy_id"])}@{e(row["policy_revision"])}</h2><p>Affected grants · {affected(row)}</p>{policy_editor(csrf, row)}'
-        f'{destructive("delete-policy", csrf, row["policy_id"] + "@" + row["policy_revision"], "Delete revision")}</article>'
-        for row in policies
-    )
-    return (
-        "<p>Wallet-wide changes affect all current and future grants. Current grants · "
-        + e(", ".join(g["id"] for g in grants) or "None")
-        + "</p><p>Use a new revision to change a rule. Attached grants stay pinned until rebound. "
-        "Deletion removes every revision of the ID and is blocked while referenced.</p>"
-        + cards + "<h2>New Cedar policy</h2>" + policy_editor(csrf)
-        + "<h2>Policy settings</h2>" + form("settings", csrf, configured, "Save settings")
-    )
+    return workspace(csrf, False) + "<h2>Policy settings</h2>" + form("settings", csrf, configured, "Save settings")
 
 
 async def migration_page(client: OwnerClient, csrf: str, did: str) -> str:

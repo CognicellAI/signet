@@ -205,6 +205,12 @@ enum GrantAction {
         /// Require fresh owner approval before executing each invocation
         #[arg(long)]
         step_up: bool,
+        /// Confirm an explicitly reviewed grant JSON file with its wallet digest
+        #[arg(long, requires = "from")]
+        review_digest: Option<String>,
+        /// Print the resolved change and digest without issuing a grant
+        #[arg(long, conflicts_with = "review_digest")]
+        prepare: bool,
     },
     Revoke {
         grant_id: String,
@@ -592,6 +598,8 @@ async fn main() -> Result<()> {
                 ttl,
                 budget,
                 step_up,
+                review_digest,
+                prepare,
             } => {
                 let grant: Value = if let Some(from) = from {
                     if from == "-" {
@@ -622,11 +630,50 @@ async fn main() -> Result<()> {
                     }
                     doc
                 };
-                print_json(
-                    &owner
-                        .send_json(reqwest::Method::POST, "/grants", &grant)
-                        .await?,
-                );
+                let change = json!({"grant":grant});
+                if let Some(digest) = review_digest {
+                    let response = owner
+                        .send_json(
+                            reqwest::Method::POST,
+                            "/authorization/confirm",
+                            &json!({"change":change,"review_digest":digest}),
+                        )
+                        .await?;
+                    print_json(&response["issued"]);
+                } else {
+                    use std::io::IsTerminal;
+                    let review = owner
+                        .send_json(reqwest::Method::POST, "/authorization/prepare", &change)
+                        .await?;
+                    if prepare {
+                        print_json(&review);
+                        return Ok(());
+                    }
+                    if !std::io::stdin().is_terminal() {
+                        print_json(&review);
+                        anyhow::bail!(
+                            "No grant created. Review the result and submit change.grant via --from with --review-digest"
+                        );
+                    }
+                    eprintln!(
+                        "{}\nGive access? [y/N]",
+                        serde_json::to_string_pretty(&review)?
+                    );
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    if line.trim().eq_ignore_ascii_case("y") {
+                        let confirmation =
+                            json!({"change":change,"review_digest":review["review_digest"]});
+                        let response = owner
+                            .send_json(
+                                reqwest::Method::POST,
+                                "/authorization/confirm",
+                                &confirmation,
+                            )
+                            .await?;
+                        print_json(&response["issued"]);
+                    }
+                }
             }
             GrantAction::Revoke { grant_id } => {
                 print_json(

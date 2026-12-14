@@ -29,11 +29,13 @@ def review_task(
         credential = task.get("credential_handle") or (grant or {}).get("credential_handle") or "Unavailable"
         bounds = [("Standing grant", task["grant_id"])]
         if grant:
-            budget = grant.get("budget_max")
+            snapshot = (task.get("decision") or {}).get("evidence")
+            budget = (snapshot or {}).get("budget_max")
             bounds.extend(fields(grant["target"], "Grant target"))
             bounds.extend([
-                ("Calls used / limit", f'{grant["used_calls"]} / {grant["limit_calls"]}'),
-                ("Budget spent / maximum", f'{grant["budget_spent"]} / {budget if budget is not None else "Uncapped"}'),
+                ("Calls used / limit", f'{snapshot["used_calls"]} / {snapshot["limit_calls"]}' if snapshot else "Unknown"),
+                ("Budget spent / maximum", f'{snapshot["budget_spent"]} / {budget if budget is not None else "Uncapped"}'
+                 + (f' {snapshot["grant_unit"]}' if snapshot.get("grant_unit") else "") if snapshot else "Unknown"),
                 ("Grant expires", grant["expires_utc"]),
             ])
         else:
@@ -48,6 +50,7 @@ def review_task(
         ]
     step_ups = (task.get("decision") or {}).get("step_up_policy_ids") or []
     return [
+        *explain(task.get("decision")),
         ("Agent DID", task["iss"]),
         ("App origin", (agent or {}).get("app_origin") or "Unavailable"),
         ("Account label", (agent or {}).get("account_label") or "Unavailable"),
@@ -58,6 +61,83 @@ def review_task(
           or [("Action details", "Unavailable")]),
         *bounds,
         *([("Approval required by", ", ".join(step_ups))] if step_ups else []),
-        ("Decision expires", task["expires_utc"]),
+        ("Approval deadline", task["expires_utc"]),
         *(fields(request.get("reason"), "Request reason") if request.get("reason") else []),
     ]
+
+
+def amount(value: int, facts: dict[str, Any]) -> str:
+    money = facts.get("money")
+    if not money:
+        return f"{value} {facts['unit']}"
+    digits = money["digits"]
+    whole, fraction = divmod(abs(value), 10 ** digits)
+    decimal = f".{fraction:0{digits}d}" if digits else ""
+    return f"{'-' if value < 0 else ''}{whole:,}{decimal} {money['currency']}"
+
+
+def explain(decision: dict[str, Any] | None) -> list[tuple[str, str]]:
+    """Format only facts recorded by the wallet. An owner can choose any @reason."""
+    if not decision:
+        return [("Local decision", "Unknown · no recorded evidence")]
+    remote = decision.get("external_check")
+    verdict = "allow" if remote else decision.get("verdict")
+    outcome = {"allow": "Allowed locally", "step_up": "Needs your approval", "deny": "Blocked",
+               "invalid": "Invalid request"}.get(verdict, "Unknown")
+    rows = [("Local decision", outcome)]
+    if remote:
+        rows.append(("External check", {"denied": "Denied", "allowed": "Allowed", "timeout": "Timed out",
+                                       "invalid_or_unavailable": "Invalid response or unavailable"}.get(remote, "Unknown")))
+    if verdict == "deny" and not decision.get("selected_grant_id"):
+        next_action = {
+            "ambiguous_grant_selection": "Select a single grant ID. Balances cannot be combined.",
+            "no_matching_grant": "Check the agent, operation and active grants.",
+        }.get(decision.get("reason_code"))
+        if next_action:
+            rows.append(("Next", next_action))
+    facts = decision.get("evidence")
+    if facts:
+        calls = facts["limit_calls"] - facts["used_calls"]
+        cost = facts["cost"]
+        rows.append(("Calls remaining at evaluation", str(calls)))
+        if facts["evaluated_at"] >= facts["expires_at"]:
+            rows.append(("Deadline", "Access expired. Review a new grant."))
+        elif calls <= 0:
+            rows.append(("Call limit", "All calls used. View usage."))
+        grant_unit = facts.get("grant_unit")
+        if grant_unit != facts["unit"]:
+            rows.append(("Budget", f"Request unit {facts['unit']} · grant unit {grant_unit or 'unknown'}. Cannot compare amounts."))
+        elif facts["budget_max"] is not None:
+            left = facts["budget_max"] - facts["budget_spent"]
+            rows.append(("Cost", f"{amount(cost, facts)} · {amount(left, facts)} remaining"))
+            if cost > left:
+                rows.append(("Total limit", f"Approval cannot cover the extra {amount(cost-left, facts)}. View usage."))
+            elif verdict in ("allow", "step_up") and remote in (None, "allowed"):
+                rows.append(("If executed", f"{amount(left-cost, facts)} and {calls-1} calls would remain"))
+    for key, title in (("step_up_policy_ids", "Required approvals"), ("firing_policy_ids", "Firing rules"),
+                       ("evaluated_policy_revisions", "Evaluated revisions")):
+        if decision.get(key) and (key != "step_up_policy_ids" or verdict == "step_up"):
+            rows.append((title, ", ".join(decision[key])))
+    skipped = set(decision.get("applicable_policy_revisions", [])) - set(decision.get("evaluated_policy_revisions", []))
+    if skipped:
+        rows.append(("Skipped revisions", ", ".join(sorted(skipped))))
+    rows.extend(fields(decision.get("effective_bounds") or decision.get("mandatory_bounds"), "Effective bounds"))
+    if decision.get("reason_code"):
+        rows.append(("Wallet reason", decision["reason_code"]))
+    if verdict == "step_up":
+        rows.append(("Next", "Review the proposed grant. Issuance alone cannot dispatch." if
+                     decision.get("reason_code") == "grant_review" and not decision.get("step_up_policy_ids")
+                     else "Review this request once. Approval cannot extend the grant."))
+    elif verdict == "deny" and decision.get("selected_grant_id"):
+        rows.append(("Next", "Review the grant, usage and firing restrictions. Approval cannot override a denial."))
+    return rows
+
+
+def present_suite(result: dict[str, Any]) -> dict[str, Any]:
+    for case in result["results"]:
+        for side in ("current", "candidate"):
+            decision = case[side]
+            case[side + "_summary"] = explain(decision)
+            if "if_approved" in decision:
+                case[side + "_summary"].extend(("If approved · " + k, v) for k, v in explain(decision["if_approved"]))
+    return result

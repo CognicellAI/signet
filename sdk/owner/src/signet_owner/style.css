@@ -49,3 +49,15 @@ button {
 summary { cursor: pointer; }
 pre { background: var(--panel); padding: 1rem; border: 1px solid var(--line); overflow-x: auto; }
 progress { accent-color: var(--accent); margin-right: 1rem; }
+[hidden] { display:none !important }
+.pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr)); gap:1rem; }
+.pair > * { min-width:0; overflow-wrap:anywhere }
+#studio button { margin-block:.35rem }
+#studio button:disabled { opacity:.6; cursor:default }
+#studio #commit:enabled { color:var(--panel); background:var(--accent) }
+#studio details { margin-block:.65rem }
+#studio pre { white-space:pre-wrap; overflow-wrap:anywhere }
+#highlight strong { color:var(--accent) }
+#problem:not(:empty), #notice:not(:empty) { border-left:.25rem solid currentColor; padding:.75rem; font-weight:600 }
+#outcomes[data-stale=true]::before { content:"Earlier results · rerun after editing"; font-weight:bold }
+:focus-visible { outline:3px solid var(--accent); outline-offset:3px }
