@@ -576,6 +576,54 @@ async fn connect_account(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustReview {
+    review_id: String,
+}
+
+async fn preview_network(State(st): State<OwnerState>, Path(handle): Path<String>) -> Response {
+    match st.service.preview_network(&handle).await {
+        Ok(review) => Json(review).into_response(),
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "unable to verify provider address and TLS",
+        ),
+    }
+}
+
+async fn change_network(
+    st: OwnerState,
+    handle: String,
+    trace: TraceContext,
+    id: Option<&str>,
+) -> Response {
+    match st.service.change_network_trust(&handle, id, &trace).await {
+        Ok(()) => Json(json!({"network_approved":id.is_some()})).into_response(),
+        Err(_) => api_error(
+            StatusCode::CONFLICT,
+            "network change failed, review the connection again",
+        ),
+    }
+}
+
+async fn trust_network(
+    State(st): State<OwnerState>,
+    Path(handle): Path<String>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+    Json(review): Json<TrustReview>,
+) -> Response {
+    change_network(st, handle, trace, Some(&review.review_id)).await
+}
+
+async fn revoke_network(
+    State(st): State<OwnerState>,
+    Path(handle): Path<String>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+) -> Response {
+    change_network(st, handle, trace, None).await
+}
+
 async fn delete_account(
     State(st): State<OwnerState>,
     axum::Extension(trace): axum::Extension<TraceContext>,
@@ -879,6 +927,11 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         .route("/oauth/start", post(start_oauth))
         .route("/accounts", get(list_accounts).post(connect_account))
         .route("/accounts/{handle}", delete(delete_account))
+        .route("/accounts/{handle}/network/preview", post(preview_network))
+        .route(
+            "/accounts/{handle}/network",
+            post(trust_network).delete(revoke_network),
+        )
         .route("/agents", get(list_agents))
         .route(
             "/agents/{did}/operation-listings",

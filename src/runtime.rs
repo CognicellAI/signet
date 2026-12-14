@@ -395,16 +395,73 @@ impl WalletService {
 
     pub async fn list_accounts(&self) -> Vec<AccountSummary> {
         let registry = self.registry();
-        self.custody
-            .accounts()
-            .await
-            .into_iter()
-            .map(|(handle, provider)| AccountSummary {
+        let mut accounts = Vec::new();
+        for (handle, provider) in self.custody.accounts().await {
+            let network_approved = self
+                .custody
+                .connection(&handle)
+                .await
+                .map(|c| c.network.active());
+            accounts.push(AccountSummary {
                 operations: registry.operations_for_provider(&provider),
                 handle,
                 provider,
-            })
-            .collect()
+                network_approved,
+            });
+        }
+        accounts
+    }
+
+    pub async fn preview_network(&self, handle: &str) -> Result<crate::network::Review> {
+        let _lease = self.pack_store.writer_lease()?;
+        let connection = self
+            .custody
+            .connection(handle)
+            .await
+            .context("no private connection")?;
+        connection.probe().await?;
+        connection.review(handle)
+    }
+
+    pub async fn change_network_trust(
+        &self,
+        handle: &str,
+        review_id: Option<&str>,
+        trace: &TraceContext,
+    ) -> Result<()> {
+        let _lease = self.pack_store.writer_lease()?;
+        if let Some(id) = review_id {
+            let connection = self
+                .custody
+                .connection(handle)
+                .await
+                .context("no private connection")?;
+            ensure!(
+                connection.review(handle)?.review_id == id,
+                "stale network review"
+            );
+            connection.probe().await?;
+        }
+        self.custody.set_network_trust(handle, review_id).await?;
+        self.telemetry.emit_event(
+            trace,
+            ConnectionEventDraft {
+                category: "account",
+                event_type: if review_id.is_some() {
+                    "account.network_approved"
+                } else {
+                    "account.network_revoked"
+                },
+                surface: Some("owner"),
+                outcome: "ok",
+                audit: AuditFields {
+                    credential_handle: Some(handle.into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        Ok(())
     }
 
     pub async fn connect_account(
@@ -450,6 +507,8 @@ impl WalletService {
             !operations.is_empty() || pdp_bearer,
             "unsupported credential provider"
         );
+        let network_approved = credential.connection().map(|_| false);
+        let _lease = self.pack_store.writer_lease()?;
         self.custody.connect(handle.clone(), credential).await?;
         self.telemetry.emit_event(
             trace,
@@ -468,6 +527,7 @@ impl WalletService {
             },
         );
         Ok(AccountSummary {
+            network_approved,
             handle,
             provider,
             operations,
@@ -483,6 +543,7 @@ impl WalletService {
         handle: &str,
         trace: &TraceContext,
     ) -> Result<()> {
+        let _lease = self.pack_store.writer_lease()?;
         let revoked = self.store.revoke_grants_for_credential(handle).await?;
         self.custody.disconnect(handle).await?;
         self.telemetry.emit_event(
@@ -1669,10 +1730,20 @@ impl WalletService {
                     };
                     err.context(crate::providers::BeforeDispatch(reason))
                 })?;
+            let connection = self.custody.connection(cred_handle).await;
+            let egress = self
+                .egress
+                .for_account(connection)
+                .await
+                .context(crate::providers::BeforeDispatch("network_unavailable"))?;
+            ensure!(
+                identity::now() < grant.expires_at,
+                crate::providers::BeforeDispatch("grant_expired")
+            );
             adapter
                 .execute(
                     self.custody.as_ref(),
-                    &self.egress,
+                    &egress,
                     cred_handle,
                     idem_key.as_deref(),
                     &grant.target,

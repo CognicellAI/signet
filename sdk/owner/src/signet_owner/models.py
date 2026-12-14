@@ -78,6 +78,7 @@ class OAuthSetup(TypedDict):
 
 
 class Account(TypedDict):
+    network_approved: NotRequired[bool]
     handle: str
     provider: str
     operations: list[str]

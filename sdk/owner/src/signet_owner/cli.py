@@ -30,7 +30,10 @@ def command_parser() -> argparse.ArgumentParser:
         "packs": {"ls": (), "add": ("file",)},
         "policies": {"ls": (), "put": ("policy_id", "file"), "rm": ("policy_id",)},
         "listings": {"get": ("did",), "set": ("did", "operations")},
-        "accounts": {"ls": (), "add": ("handle", "file"), "rm": ("handle",), "oauth": ("file",)},
+        "accounts": {
+            "ls": (), "add": ("handle", "file"), "rm": ("handle",), "oauth": ("file",),
+            "review-network": ("handle",), "trust-network": ("handle",), "revoke-network": ("handle",),
+        },
     }
     for resource, actions in definitions.items():
         group = commands.add_parser(resource)
@@ -41,6 +44,8 @@ def command_parser() -> argparse.ArgumentParser:
             add_connection_options(sub)
             for name in names:
                 sub.add_argument(name, nargs="*" if name == "operations" else None)
+            if resource == "accounts" and action == "trust-network":
+                sub.add_argument("--review-id", required=True, help="ID returned by review-network")
             if resource == "tasks" and action == "approve":
                 sub.add_argument("--approval", help="Path to approval overrides in JSON")
             if resource == "tasks" and action == "ls":
@@ -227,6 +232,12 @@ async def run(args: argparse.Namespace) -> None:
                 print_json(await client.accounts())
             case ("accounts", "add"):
                 print_json(await client.add_account(args.handle, read_document(args.file)))
+            case ("accounts", "review-network"):
+                print_json(await client.review_network(args.handle))
+            case ("accounts", "trust-network"):
+                print_json(await client.trust_network(args.handle, args.review_id))
+            case ("accounts", "revoke-network"):
+                print_json(await client.revoke_network(args.handle))
             case ("accounts", "rm"):
                 await client.delete_account(args.handle)
             case ("accounts", "oauth"):

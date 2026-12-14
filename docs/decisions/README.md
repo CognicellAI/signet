@@ -20,5 +20,6 @@
 | [0016](0016-mcp-revisions-and-inspection-summaries.md) | Support live MCP revisions (`2025-03-26`, `2025-06-18`) and plain-language inspection summaries | Accepted · [PR #49](https://github.com/CognicellAI/signet/pull/49) |
 | [0018](0018-size-optimized-release-profile.md) | Size-optimize the release profile | Proposed |
 | [0019](0019-authoritative-pdp.md) | One local Cedar policy decision point | Accepted |
+| [0020](0020-provider-network-trust.md) | Owner-controlled provider network trust | Accepted |
 
 The [v3 proposal](../v3-a2a-wallet-agent-proposal.md) and [A2A wire contract](../contracts/a2a-v1.md) define the architecture and delivery gates. The [delegated-use contract](../../delegated-use.md) defines behavior shared by implementations.

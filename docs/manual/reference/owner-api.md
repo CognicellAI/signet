@@ -21,7 +21,10 @@ The default request body limit is **64 KiB**. Pack installation accepts **1 MiB*
 | `POST /api/v1/policies/simulate` | Dry-run the local decision with an optional draft against editable input facts. |
 | `DELETE /api/v1/policies/{id}` | Remove all unreferenced revisions of an ID. Any reference blocks removal (`204 No Content` on success). |
 | `DELETE /api/v1/policies/{id}/revisions/{revision}` | Delete one unreferenced revision (`204 No Content`). Current and historical grant references block deletion with `409 Conflict`. |
-| `GET /api/v1/accounts` | List connected provider handles (`handle`, `provider`, `operations`). |
+| `GET /api/v1/accounts` | List connected provider handles (`handle`, `provider`, `operations`). Private and loopback accounts also return `network_approved`. |
+| `POST /api/v1/accounts/{handle}/network/preview` | Check the configured IPs and TLS without credentials. Returns the origin, addresses, CA fingerprint, approval state and `review_id`. |
+| `POST /api/v1/accounts/{handle}/network` | Confirm with `{"review_id":"…"}`. Rechecks the destination. Stale or unsuccessful confirmations return 409. |
+| `DELETE /api/v1/accounts/{handle}/network` | Withdraw network approval and invalidate prior review IDs. The credential and grants remain. |
 | `POST /api/v1/accounts` | Seal a credential JSON (`{"handle", "credential"}`) into `wallet.age`. |
 | `DELETE /api/v1/accounts/{handle}` | Delete a credential handle and revoke all linked grants. |
 | `POST /api/v1/oauth/start` | Start OAuth 2.1 + PKCE discovery and return `{"authorization_url": "..."}` (callback lands on `GET /oauth/callback`, no bearer required, 5-minute TTL). |
@@ -43,6 +46,8 @@ The default request body limit is **64 KiB**. Pack installation accepts **1 MiB*
 | `GET /api/v1/events` | Live `text/event-stream` SSE feed of wallet task/approval events. |
 | `GET /api/v1/events/recent` | Bounded recent security-decision timeline (up to 500 in-memory events; supports `?category=...` filter). |
 | `GET /api/v1/metrics` | OpenMetrics (`text/plain; version=0.0.4`) endpoint. |
+
+See [Connect a private HTTPS provider](../wallet-owners/accounts-and-access.md#connect-a-private-https-provider) for the credential format and review sequence.
 
 ## Common request payloads
 

@@ -145,11 +145,42 @@ async def connect_page(client: OwnerClient, csrf: str, did: str) -> str:
     )
 
 
+def network_controls(account: dict[str, Any], csrf: str) -> str:
+    if "network_approved" not in account:
+        return ""
+    handle = account["handle"]
+    approved = account["network_approved"]
+    status = "Approved" if approved else "Blocked pending review"
+    return (
+        f"<p>Private network access · {status}</p>"
+        + form("review-network", csrf, "<p>Check DNS and HTTPS without sending credentials.</p>",
+               "Review connection", scope=hidden("identifier", handle))
+        + (destructive("revoke-network", csrf, handle, "Revoke network access") if approved else "")
+    )
+
+
+def network_review(review: dict[str, Any], csrf: str) -> str:
+    return (
+        details([
+            ("Account", review["handle"]), ("Provider", review["provider"]),
+            ("HTTPS origin", review["origin"]), ("Network", review["access"]),
+            ("Verified addresses", ", ".join(review["addresses"])),
+            ("CA bundle SHA-256", review["ca_sha256"] or "System trust store"),
+        ])
+        + "<p>Approved operations can send this account’s credentials to this destination. "
+          "Existing grants may become usable immediately.</p>"
+        + form("trust-network", csrf, "", "Trust this connection",
+               scope=hidden("identifier", review["handle"]) + hidden("review_id", review["review_id"]))
+        + '<p><a href="/accounts">Cancel</a></p>'
+    )
+
+
 async def accounts_page(client: OwnerClient, csrf: str, did: str) -> str:
     accounts = await client.accounts()
     cards = "".join(
         f'<article><h2>{e(account["handle"])}</h2><p>{e(account["provider"])}</p>'
         f'<p>{e(", ".join(account["operations"]))}</p><p>Removal revokes this account’s linked grants.</p>'
+        f'{network_controls(account, csrf)}'
         f'{destructive("delete-account", csrf, account["handle"], "Remove account")}</article>'
         for account in accounts
     )
@@ -167,7 +198,10 @@ async def accounts_page(client: OwnerClient, csrf: str, did: str) -> str:
         cards + '<h2>Connect OAuth account</h2>' + form("oauth", csrf, oauth, "Start OAuth")
         + '<details><summary>Seal a provider credential</summary>'
         + form("add-account", csrf, field("handle", "Account handle", required=True)
-               + textarea("credential", "Provider credential JSON", required=True), "Seal credential") + '</details>'
+               + textarea("credential", "Provider credential JSON", required=True)
+               + select("access", "Provider network", ["public", "private", "loopback"])
+               + field("addresses", "Exact private or loopback IP addresses separated by spaces")
+               + textarea("ca_pem", "Optional private CA certificate (PEM)"), "Seal credential") + '</details>'
     )
 
 

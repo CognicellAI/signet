@@ -114,6 +114,20 @@ pub enum PackAction {
 #[derive(Clone, Subcommand)]
 pub enum AccountAction {
     Ls,
+    /// Check pinned addresses and HTTPS without sending credentials.
+    ReviewNetwork {
+        handle: String,
+    },
+    /// Approve exactly the connection shown by review-network.
+    TrustNetwork {
+        handle: String,
+        #[arg(long)]
+        review_id: String,
+    },
+    /// Disable private access without deleting the account.
+    RevokeNetwork {
+        handle: String,
+    },
     /// Seal a credential under a handle. --provider + --origin with --token,
     /// --token-file, or an interactive prompt; or pass a full credential JSON via --file.
     Add {
@@ -267,6 +281,33 @@ pub async fn run(
         },
         Command::Accounts { action } => match action {
             AccountAction::Ls => print_json(&owner.get_json("/accounts").await?),
+            AccountAction::ReviewNetwork { handle } => print_json(
+                &owner
+                    .send_json(
+                        reqwest::Method::POST,
+                        &format!("/accounts/{handle}/network/preview"),
+                        &json!({}),
+                    )
+                    .await?,
+            ),
+            AccountAction::TrustNetwork { handle, review_id } => print_json(
+                &owner
+                    .send_json(
+                        reqwest::Method::POST,
+                        &format!("/accounts/{handle}/network"),
+                        &json!({"review_id":review_id}),
+                    )
+                    .await?,
+            ),
+            AccountAction::RevokeNetwork { handle } => print_json(
+                &owner
+                    .send_json(
+                        reqwest::Method::DELETE,
+                        &format!("/accounts/{handle}/network"),
+                        &json!({}),
+                    )
+                    .await?,
+            ),
             AccountAction::Add {
                 handle,
                 provider,

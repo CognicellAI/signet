@@ -40,6 +40,10 @@ pub trait CustodyBackend: Send + Sync {
     /// Non-secret mapping of connected account handle -> provider kind (`stripe`, `github`, `s3`).
     async fn accounts(&self) -> BTreeMap<String, String>;
 
+    /// Non-secret connection metadata. Never return provider tokens.
+    async fn connection(&self, handle: &str) -> Option<crate::network::Connection>;
+    async fn set_network_trust(&self, handle: &str, review_id: Option<&str>) -> Result<()>;
+
     /// Store a validated credential under `handle`.
     async fn connect(&self, handle: String, credential: Credential) -> Result<()>;
 
@@ -136,6 +140,45 @@ impl CustodyBackend for LocalCustody {
             .collect()
     }
 
+    async fn connection(&self, handle: &str) -> Option<crate::network::Connection> {
+        self.vault
+            .lock()
+            .await
+            .credentials
+            .get(handle)?
+            .connection()
+    }
+
+    async fn set_network_trust(&self, handle: &str, review_id: Option<&str>) -> Result<()> {
+        let _guard = self.handle_lock(handle).await;
+        let mut vault = self.vault.lock().await;
+        let credential = vault
+            .credentials
+            .get_mut(handle)
+            .context("missing account")?;
+        let connection = credential.connection().context("no private network")?;
+        if let Some(id) = review_id {
+            ensure!(
+                connection.review(handle)?.review_id == id,
+                "stale network review"
+            );
+        }
+        credential
+            .network_mut()
+            .context("missing network")?
+            .reset(review_id.is_some());
+        if let Err(err) = self.persist_locked(&vault).await {
+            *vault
+                .credentials
+                .get_mut(handle)
+                .and_then(Credential::network_mut)
+                .context("missing network")? = connection.network;
+            return Err(err);
+        }
+        connection.network.invalidate();
+        Ok(())
+    }
+
     async fn connect(&self, handle: String, credential: Credential) -> Result<()> {
         let _guard = self.handle_lock(&handle).await;
         let mut vault = self.vault.lock().await;
@@ -157,6 +200,9 @@ impl CustodyBackend for LocalCustody {
         if let Err(err) = self.persist_locked(&vault).await {
             vault.credentials.insert(handle.to_owned(), removed);
             return Err(err);
+        }
+        if let Some(connection) = removed.connection() {
+            connection.network.invalidate();
         }
         Ok(())
     }
@@ -235,7 +281,9 @@ impl CustodyBackend for LocalCustody {
                     provider: p,
                     origin,
                     auth,
+                    network,
                 } => {
+                    egress.validate_http_auth(request, network.as_deref())?;
                     ensure!(
                         p == provider
                             && auth.kind() == scheme
