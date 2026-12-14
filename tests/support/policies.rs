@@ -27,6 +27,7 @@ impl PolicyWallet {
             pass(),
             RuntimeConfig {
                 egress,
+                visibility: Some(signet_core::policy::CardVisibility::Minimal),
                 history_dir: Some(dir.path().into()),
                 ..Default::default()
             },
@@ -342,6 +343,10 @@ async fn evaluate_authzen(
             json!({"decision":true,"context":{"obligations":{"max_ttl_secs":23,"max_limit_calls":1}}})
         }
         4 => json!({"decision":true,"context":{"obligations":{"unknown":true}}}),
+        9 => {
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            json!({"decision":true})
+        }
         5 => {
             tokio::time::sleep(Duration::from_secs(3)).await;
             json!({"decision":true})
@@ -1368,5 +1373,345 @@ async fn incompatible_schema_preserves_existing_rows() -> Result<()> {
             .await?,
         0
     );
+    Ok(())
+}
+
+impl PolicyWallet {
+    async fn proposed(&self, id: &str, action: &str) -> Result<Value> {
+        let (_, body)=self.rpc("SendMessage",id,json!({"message":{
+            "messageId":id,"role":"ROLE_USER","parts":[{"data":{
+                "wallet_did":self.service.store.wallet_did(),"request_id":id,"action":action,
+                "op":PRESIGN_GET,"args":{"bucket":"test-bucket","key":"status"},
+                "jit_grant":{"reason":"review","requested_limit":3,"requested_ttl_secs":600}
+            }}]
+        }})).await?;
+        Ok(body)
+    }
+}
+
+#[tokio::test]
+async fn jit_reviews_matching_invocation_rules_before_consent() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    w.publish("review",r#"@effect("step_up") forbid(principal,action,resource)
+        when { context.phase == "invoke" && resource.limit_calls > 1 && !context.approved_step_ups.contains("review@1") };"#).await?;
+    let body = w.proposed("jit-review", "invoke").await?;
+    let task = &body["result"]["task"];
+    assert_eq!(task["status"]["state"], STATE_AUTH_REQUIRED, "{body}");
+    assert!(!task.to_string().contains("review@1"));
+    let id = task["id"].as_str().unwrap();
+    let listing = w
+        .owner_request(reqwest::Method::GET, "/tasks")
+        .send()
+        .await?
+        .json::<Value>()
+        .await?;
+    assert_eq!(
+        listing["tasks"][0]["decision"]["step_up_policy_ids"],
+        json!(["mandatory@1", "review@1"])
+    );
+    assert!(w.service.list_grants().await?.is_empty());
+    let approved = w
+        .service
+        .approve_task(
+            id,
+            TaskApproval {
+                credential_handle: Some("s3".into()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(approved.state, STATE_COMPLETED);
+    assert_eq!(w.counts(approved.grant_id.as_ref().unwrap()).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn issuance_checks_requested_and_owner_selected_grant_entities() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    w.publish(
+        "limits",
+        r#"@reason("invalid_limit") forbid(principal,action,resource)
+        when {resource.limit_calls == 2 || resource.limit_calls > 3};"#,
+    )
+    .await?;
+    w.publish(
+        "each_use",
+        r#"@effect("step_up") forbid(principal,action,resource)
+        when { !context.approved_step_ups.contains("each_use@1") };"#,
+    )
+    .await?;
+    let body = w.proposed("issue", "request_grant").await?;
+    let task = &body["result"]["task"];
+    assert_eq!(task["status"]["state"], STATE_AUTH_REQUIRED, "{body}");
+    let approval = |calls| TaskApproval {
+        credential_handle: Some("s3".into()),
+        limit_calls: Some(calls),
+        ..Default::default()
+    };
+    let id = task["id"].as_str().unwrap();
+    let err = w.service.approve_task(id, approval(2)).await.unwrap_err();
+    assert!(err.to_string().contains("invalid_limit"), "{err}");
+    assert!(w.service.list_grants().await?.is_empty());
+    let stored = w.service.store.get_task(id).await?.unwrap();
+    assert_eq!(stored.state, STATE_CANCELED);
+    assert!(
+        !stored
+            .to_a2a_task(identity::now())
+            .to_string()
+            .contains("invalid_limit")
+    );
+    let body = w.proposed("narrow", "request_grant").await?;
+    let approved = w
+        .service
+        .approve_task(body["result"]["task"]["id"].as_str().unwrap(), approval(1))
+        .await?;
+    assert_eq!(approved.state, STATE_COMPLETED);
+    let grant = approved.grant_id.as_ref().unwrap();
+    assert_eq!(w.counts(grant).await?, 0);
+    let (_, next) = w.invoke("after-issue", grant, "status").await?;
+    assert_eq!(
+        next["result"]["task"]["status"]["state"], STATE_AUTH_REQUIRED,
+        "{next}"
+    );
+    assert_eq!(w.counts(grant).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_step_up_on_narrowing_requires_fresh_consent() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    w.publish(
+        "narrow",
+        r#"@effect("step_up") forbid(principal,action,resource)
+        when {resource.limit_calls == 1 && !context.approved_step_ups.contains("narrow@1")};"#,
+    )
+    .await?;
+    let body = w.proposed("before-narrow", "invoke").await?;
+    let id = body["result"]["task"]["id"].as_str().unwrap();
+    let result = w
+        .service
+        .approve_task(
+            id,
+            TaskApproval {
+                credential_handle: Some("s3".into()),
+                limit_calls: Some(1),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(result.is_err());
+    assert_eq!(
+        w.service.store.get_task(id).await?.unwrap().state,
+        STATE_CANCELED
+    );
+    assert!(w.service.list_grants().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn transient_veto_failure_preserves_pending_consent_request() -> Result<()> {
+    let (w, fixture) = authzen_wallet().await?;
+    let grant = w.grant("status", true).await?;
+    let (_, body) = w.invoke("retry-confirm", &grant, "status").await?;
+    let id = body["result"]["task"]["id"].as_str().unwrap();
+    fixture.mode.store(5, Ordering::SeqCst);
+    let response = w
+        .owner_request(reqwest::Method::POST, &format!("/tasks/{id}/approve"))
+        .json(&json!({}))
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.text().await?.contains("authzen_evaluation_failed"));
+    assert_eq!(
+        w.service.store.get_task(id).await?.unwrap().state,
+        STATE_AUTH_REQUIRED
+    );
+    assert_eq!(w.counts(&grant).await?, 0);
+    fixture.mode.store(0, Ordering::SeqCst);
+    assert_eq!(
+        w.service.approve_task(id, Default::default()).await?.state,
+        STATE_COMPLETED
+    );
+    assert_eq!(w.counts(&grant).await?, 1);
+    assert_eq!(fixture.evaluations.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn revision_history_and_active_rules_have_no_fixed_count_limit() -> Result<()> {
+    use signet_core::{pdp::Binding, policy::GrantRebind};
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let id = w.grant("status", false).await?;
+    let store = &w.service.store;
+    for n in 1..=20 {
+        let rev = n.to_string();
+        store
+            .publish_policy("history", Some(&rev), ALLOW, false)
+            .await?;
+        store
+            .rebind_grants(
+                &[GrantRebind {
+                    grant_id: id.clone(),
+                    grant_revision: n,
+                    attachments: vec![Binding {
+                        policy_id: "history".into(),
+                        policy_revision: rev,
+                    }],
+                }],
+                &w.service.registry(),
+            )
+            .await?;
+    }
+    assert_eq!(store.grant_revisions(&id).await?.len(), 21);
+    assert!(store.delete_policy("history").await.is_err());
+    store
+        .publish_policy("history", Some("unused"), ALLOW, false)
+        .await?;
+    let delete = |revision: &str| {
+        w.owner_request(
+            reqwest::Method::DELETE,
+            &format!("/policies/history/revisions/{revision}"),
+        )
+    };
+    assert_eq!(delete("1").send().await?.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        delete("unused").send().await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        delete("unused").send().await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(store.list_policies().await?.len(), 20);
+    // The current pin also applies wallet-wide. Evaluate it only once.
+    store
+        .publish_policy("history", Some("20"), ALLOW, true)
+        .await?;
+    for n in 1..=20 {
+        w.publish(&format!("active{n}"), ALLOW).await?;
+    }
+    let second = w.grant("second", false).await?;
+    let (status, body) = w.invoke("many-rules", &id, "status").await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listing = w
+        .owner_request(reqwest::Method::GET, "/tasks")
+        .send()
+        .await?
+        .json::<Value>()
+        .await?;
+    let revisions = listing["tasks"][0]["decision"]["evaluated_policy_revisions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(revisions.len(), 21);
+    assert!(revisions.contains(&json!("history@20")));
+
+    // A restriction beyond the former cutoff must still veto dispatch.
+    store
+        .publish_policy("zz_deny", Some("1"), DENY, false)
+        .await?;
+    store
+        .rebind_grants(
+            &[GrantRebind {
+                grant_id: id.clone(),
+                grant_revision: 21,
+                attachments: vec![Binding {
+                    policy_id: "zz_deny".into(),
+                    policy_revision: "1".into(),
+                }],
+            }],
+            &w.service.registry(),
+        )
+        .await?;
+    assert_eq!(
+        w.invoke("pinned-denial", &id, "status").await?.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(w.counts(&id).await?, 1);
+    assert_eq!(
+        w.invoke("other-grant", &second, "second").await?.0,
+        StatusCode::OK
+    );
+    w.publish("zz_deny", DENY).await?;
+    assert_eq!(
+        w.invoke("wide-denial", &second, "second").await?.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(w.counts(&second).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_mutations_require_live_writer_lease() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let id = w.grant("status", false).await?;
+    w.publish("keep", ALLOW).await?;
+    w.service.release_instance_lock();
+    let store = &w.service.store;
+    assert!(store.set_policy("new", DENY, true).await.is_err());
+    assert!(store.delete_policy("keep").await.is_err());
+    assert!(store.revoke_grant(&id).await.is_err());
+    assert!(store.revoke_grants_for_credential("s3").await.is_err());
+    assert!(w.grant("other", false).await.is_err());
+    assert!(
+        store
+            .rebind_grants(
+                &[signet_core::policy::GrantRebind {
+                    grant_id: id,
+                    grant_revision: 1,
+                    attachments: vec![]
+                }],
+                &w.service.registry()
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(store.list_policies().await?.len(), 1);
+    assert_eq!(store.list_grants().await?.len(), 1);
+    assert!(!store.list_grants().await?[0].revoked);
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_veto_cancels_and_only_owner_sees_the_reason() -> Result<()> {
+    let (w, fixture) = authzen_wallet().await?;
+    let grant = w.grant("status", true).await?;
+    let (_, body) = w.invoke("hard-veto", &grant, "status").await?;
+    let id = body["result"]["task"]["id"].as_str().unwrap();
+    fixture.mode.store(1, Ordering::SeqCst);
+    let response = w
+        .owner_request(reqwest::Method::POST, &format!("/tasks/{id}/approve"))
+        .json(&json!({}))
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(response.text().await?.contains("authzen_denied"));
+    let task = w.service.store.get_task(id).await?.unwrap();
+    assert_eq!(task.state, STATE_CANCELED);
+    assert!(
+        !task
+            .to_a2a_task(identity::now())
+            .to_string()
+            .contains("authzen_denied")
+    );
+    assert_eq!(w.counts(&grant).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unrelated_time_text_allows_slow_veto_without_retry() -> Result<()> {
+    let (w, fixture) = authzen_wallet().await?;
+    let grant = w.grant("status", false).await?;
+    w.publish(
+        "unknown",
+        r#"@reason("unknown") forbid(principal,action,resource) when {false};"#,
+    )
+    .await?;
+    fixture.mode.store(9, Ordering::SeqCst);
+    let (_, body) = w.invoke("slow-veto", &grant, "status").await?;
+    assert_eq!(
+        body["result"]["task"]["status"]["state"], STATE_COMPLETED,
+        "{body}"
+    );
+    assert_eq!(fixture.evaluations.load(Ordering::SeqCst), 1);
     Ok(())
 }

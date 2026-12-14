@@ -80,3 +80,27 @@ def test_terminal_step_up_offers_only_supported_actions(monkeypatch):
     assert outcome == "Approved"
     assert all("narrow" not in prompt for prompt in prompts)
     client.approve.assert_awaited_once_with("task", {})
+
+
+def test_review_identifies_all_step_up_revisions_before_consent():
+    task = pending(decision={"step_up_policy_ids": ["mandatory@1", "review@3"]})
+    assert dict(review_task(task, None, None))["Approval required by"] == "mandatory@1, review@3"
+
+
+def test_cli_revision_delete_reviews_only_the_selected_revision(monkeypatch):
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    pinned = {"policy_id": "review", "policy_revision": "2"}
+    client.policies.return_value = [
+        {"policy_id": "review", "policy_revision": "1", "enabled": True},
+        {**pinned, "enabled": False},
+    ]
+    client.grants.return_value = [{"id": "one"}, {"id": "two", "attachments": [pinned]}]
+    monkeypatch.setattr(cli, "OwnerClient", lambda **kwargs: client)
+    reviews = []
+    monkeypatch.setattr(cli, "review_change", lambda change: reviews.append(change) or True)
+    args = cli.command_parser().parse_args(["policies", "rm", "review", "--revision", "2"])
+    asyncio.run(cli.run(args))
+    assert reviews[0]["existing"] == [client.policies.return_value[1]]
+    assert reviews[0]["affected_grants"] == ["two"]
+    client.delete_policy.assert_awaited_once_with("review", "2")

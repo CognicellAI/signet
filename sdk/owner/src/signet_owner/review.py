@@ -46,6 +46,7 @@ def review_task(
             ("Requested budget maximum", str(budget) if budget is not None else "Uncapped"),
             ("Requested duration", f'{request.get("requested_ttl_secs", 900)} seconds'),
         ]
+    step_ups = (task.get("decision") or {}).get("step_up_policy_ids") or []
     return [
         ("Agent DID", task["iss"]),
         ("App origin", (agent or {}).get("app_origin") or "Unavailable"),
@@ -56,6 +57,7 @@ def review_task(
         *(fields(summary, "Grant request" if task["action"] == "request_grant" else "Action")
           or [("Action details", "Unavailable")]),
         *bounds,
+        *([("Approval required by", ", ".join(step_ups))] if step_ups else []),
         ("Decision expires", task["expires_utc"]),
         *(fields(request.get("reason"), "Request reason") if request.get("reason") else []),
     ]

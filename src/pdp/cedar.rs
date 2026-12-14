@@ -100,6 +100,37 @@ struct Sources {
     restrictions: Vec<(String, String, String, String)>,
 }
 
+struct Compiled {
+    main: PolicySet,
+    obligations: PolicySet,
+    clock_interval: Option<i64>,
+}
+
+// Read only direct context accesses in Cedar's expression tree. A policy
+// reading the entire context may depend on now through an indirect access.
+fn clock_interval(expr: &Value) -> Option<i64> {
+    match expr {
+        Value::Object(fields) => {
+            if let Some(access) = fields.get(".")
+                && access["left"]["Var"] == "context"
+            {
+                return match access["attr"].as_str() {
+                    Some("now") => Some(1),
+                    Some("hour_utc") => Some(3600),
+                    Some("weekday_utc") => Some(86400),
+                    _ => None,
+                };
+            }
+            if expr["Var"] == "context" {
+                return Some(1);
+            }
+            fields.values().filter_map(clock_interval).min()
+        }
+        Value::Array(items) => items.iter().filter_map(clock_interval).min(),
+        _ => None,
+    }
+}
+
 // Only memoize syntax. Inputs include every source byte and revision and
 // the generated grant policy is verified on every call. Never cache facts,
 // counters, evaluated conditions or decisions.
@@ -107,10 +138,10 @@ fn compiled(
     grant: Option<&GrantSummary>,
     adapter: &dyn CapabilityAdapter,
     policies: &[&StoredPolicy],
-) -> Result<std::rc::Rc<(PolicySet, PolicySet)>> {
+) -> Result<std::rc::Rc<Compiled>> {
     struct Entry {
         sources: Sources,
-        sets: std::rc::Rc<(PolicySet, PolicySet)>,
+        sets: std::rc::Rc<Compiled>,
     }
     thread_local! {static LAST:std::cell::RefCell<Option<Entry>>=const{std::cell::RefCell::new(None)};}
     let permit = if let Some(g) = grant {
@@ -159,7 +190,20 @@ fn compiled(
                 _ => {}
             }
         }
-        let sets = std::rc::Rc::new((main, obligations));
+        // Grant expiry is tracked separately. Only user rules can
+        // impose an additional clock boundary.
+        let mut interval = None;
+        for rule in main.policies().chain(obligations.policies()) {
+            if rule.id().to_string() != "grant" {
+                let dep = clock_interval(&rule.to_json()?["conditions"]);
+                interval = interval.into_iter().chain(dep).min();
+            }
+        }
+        let sets = std::rc::Rc::new(Compiled {
+            main,
+            obligations,
+            clock_interval: interval,
+        });
         *last = Some(Entry {
             sources,
             sets: sets.clone(),
@@ -187,41 +231,34 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
             }
     });
     let review = f.phase == "request_grant";
-    let grant = if review {
-        None
-    } else {
-        let Some(g) = matching.next() else {
-            out.deny("no_matching_grant");
-            return Ok(());
-        };
-        if matching.next().is_some() {
-            out.deny("ambiguous_grant_selection");
-            return Ok(());
-        }
-        out.selected_grant_id = Some(g.id.clone());
-        out.grant_revision = Some(g.version);
-        out.usage_version = Some(g.usage_version);
-        out.valid_until = out.valid_until.min(g.expires_at);
-        if g.op != op {
-            out.deny("operation_mismatch");
-            return Ok(());
-        }
-        if g.revoked {
-            out.deny("grant_revoked");
-            return Ok(());
-        }
-        if g.manifest_sha256.as_deref() != f.adapter.manifest_digest() {
-            out.deny("manifest_drift");
-            return Ok(());
-        }
-        Some(g)
+    let Some(g) = matching.next() else {
+        out.deny("no_matching_grant");
+        return Ok(());
     };
+    if matching.next().is_some() {
+        out.deny("ambiguous_grant_selection");
+        return Ok(());
+    }
+    out.selected_grant_id = Some(g.id.clone());
+    out.grant_revision = Some(g.version);
+    out.usage_version = Some(g.usage_version);
+    out.valid_until = out.valid_until.min(g.expires_at);
+    if g.op != op {
+        out.deny("operation_mismatch");
+        return Ok(());
+    }
+    if g.revoked {
+        out.deny("grant_revoked");
+        return Ok(());
+    }
+    if g.manifest_sha256.as_deref() != f.adapter.manifest_digest() {
+        out.deny("manifest_drift");
+        return Ok(());
+    }
     let mut policies = Vec::new();
     let mut attached = BTreeSet::new();
-    if let Some(g) = grant {
-        for binding in &g.attachments {
-            ensure!(attached.insert(binding.key()), "duplicate policy binding");
-        }
+    for binding in &g.attachments {
+        ensure!(attached.insert(binding.key()), "duplicate policy binding");
     }
     for stored in w.policies {
         let key = stored.key();
@@ -233,17 +270,21 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
             "duplicate policy"
         );
         policies.push(stored);
-        if ["now", "hour_utc", "weekday_utc"]
-            .iter()
-            .any(|token| stored.source.contains(token))
-        {
-            out.valid_until = out.valid_until.min(f.now.saturating_add(1));
-        }
     }
     ensure!(attached.is_empty(), "missing policy binding");
     let now = chrono::DateTime::from_timestamp(f.now, 0).context("invalid time")?;
-    let sets = compiled(grant, f.adapter, &policies)?;
-    let (main, obligations) = sets.as_ref();
+    // Grant-only review supplies a complete resource but never loads an
+    // execution permit or evaluates approval/obligation rules.
+    let sets = compiled((!review).then_some(g), f.adapter, &policies)?;
+    let Compiled {
+        main,
+        obligations,
+        clock_interval,
+    } = sets.as_ref();
+    if let Some(interval) = *clock_interval {
+        let remaining = interval - f.now.rem_euclid(interval);
+        out.valid_until = out.valid_until.min(f.now.saturating_add(remaining));
+    }
     let ctx = CedarContext::from_pairs([
         ("wallet_scid".into(), Expr::new_string(w.wallet_scid.into())),
         ("caller_kid".into(), Expr::new_string(f.caller_kid.into())),
@@ -294,39 +335,39 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
             labels(w.settings.agent_labels.get(f.agent_did)),
         ),
     ])?;
-    let schema = schema::action_schema(op, &f.adapter.input_schema())?;
-    let id = grant.map_or("requested", |g| g.id.as_str());
-    let resource = EntityUid::from_type_name_and_id("Grant".parse()?, id.parse()?);
+    let shape = if review {
+        f.adapter.grant_target_schema()
+    } else {
+        f.adapter.input_schema()
+    };
+    let schema = schema::action_schema(op, &shape)?;
+    let resource = EntityUid::from_type_name_and_id("Grant".parse()?, g.id.parse()?);
     let request = Request::new(
         EntityUid::from_type_name_and_id("Agent".parse()?, f.agent_did.parse()?),
         EntityUid::from_type_name_and_id("Action".parse()?, op.parse()?),
         resource.clone(),
         ctx,
-        (!review).then_some(&schema),
+        Some(&schema),
     )?;
-    let entities = if let Some(g) = grant {
-        let attrs = [
-            ("revoked".into(), Expr::new_bool(g.revoked)),
-            ("used_calls".into(), Expr::new_long(g.used_calls)),
-            ("budget_spent".into(), Expr::new_long(g.budget_spent)),
-            ("limit_calls".into(), Expr::new_long(g.limit_calls)),
-            (
-                "budget_max".into(),
-                Expr::new_long(g.budget_max.unwrap_or(i64::MAX)),
-            ),
-            ("revision".into(), Expr::new_long(g.version)),
-            (
-                "expires_at".into(),
-                Expr::new_datetime(format_utc(g.expires_at)),
-            ),
-        ];
-        Entities::from_entities(
-            [Entity::new(resource, attrs.into(), Default::default())?],
-            Some(&schema),
-        )?
-    } else {
-        Entities::empty()
-    };
+    let attrs = [
+        ("revoked".into(), Expr::new_bool(g.revoked)),
+        ("used_calls".into(), Expr::new_long(g.used_calls)),
+        ("budget_spent".into(), Expr::new_long(g.budget_spent)),
+        ("limit_calls".into(), Expr::new_long(g.limit_calls)),
+        (
+            "budget_max".into(),
+            Expr::new_long(g.budget_max.unwrap_or(i64::MAX)),
+        ),
+        ("revision".into(), Expr::new_long(g.version)),
+        (
+            "expires_at".into(),
+            Expr::new_datetime(format_utc(g.expires_at)),
+        ),
+    ];
+    let entities = Entities::from_entities(
+        [Entity::new(resource, attrs.into(), Default::default())?],
+        Some(&schema),
+    )?;
     let auth = Authorizer::new();
     // A concrete Deny's reasons omit satisfied permits. Obtain that evidence
     // from the same evaluation before converting the response to diagnostics.
@@ -360,7 +401,7 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
             }
         }
     }
-    if !permit && let Some(g) = grant {
+    if !review && !permit {
         // Explain the failed permit only after Cedar has denied it.
         out.deny(if f.now >= g.expires_at {
             "grant_expired"
@@ -393,10 +434,6 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
         // This verdict only opens the approval queue. It never permits execution.
         out.verdict = PdpVerdict::StepUp;
         out.reason_code = "grant_review".into();
-        // A new grant always starts at revision 1. Record consent for
-        // the initial owner-reviewed invocation before opening the queue.
-        // A grant-only request never dispatches or carries consent forward.
-        out.step_up_policy_ids.insert("mandatory@1".into());
         return Ok(());
     }
     ensure!(permit, "missing grant permit");

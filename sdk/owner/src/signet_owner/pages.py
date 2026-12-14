@@ -294,7 +294,7 @@ async def policies_page(client: OwnerClient, csrf: str, did: str) -> str:
     )
     cards = "".join(
         f'<article><h2>{e(row["policy_id"])}@{e(row["policy_revision"])}</h2><p>Affected grants · {affected(row)}</p>{policy_editor(csrf, row)}'
-        f'{destructive("delete-policy", csrf, row["policy_id"], "Delete policy")}</article>'
+        f'{destructive("delete-policy", csrf, row["policy_id"] + "@" + row["policy_revision"], "Delete revision")}</article>'
         for row in policies
     )
     return (

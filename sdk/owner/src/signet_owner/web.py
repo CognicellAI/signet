@@ -279,7 +279,10 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                 case "save-policy":
                     await client.put_policy(policy_fields())
                 case "delete-policy":
-                    await client.delete_policy(identifier)
+                    policy_id, _, revision = identifier.partition("@")
+                    if not policy_id or not revision or "@" in revision:
+                        raise ValueError("Specify a single policy revision.")
+                    await client.delete_policy(policy_id, revision)
                 case "settings":
                     settings = {key: json_object(get(key)) for key in ("wallet_labels", "agent_labels")}
                     settings["pdp_mode"] = get("pdp_mode")

@@ -2215,12 +2215,19 @@ impl WalletService {
         trace: &TraceContext,
     ) -> Result<TaskRecord> {
         let result = self.approve_task_inner(task_id, approval, trace).await;
-        if result.is_err() {
+        if let Err(err) = &result {
+            let reason = if let Some(denial) = err.downcast_ref::<crate::policy::PolicyDenied>() {
+                denial.0.as_str()
+            } else if err.is::<crate::policy::AuthZenUnavailable>() {
+                "authzen_evaluation_failed"
+            } else {
+                "approval_rejected"
+            };
             self.owner_failure(
                 trace,
                 "task",
                 "task.approval_rejected",
-                "approval_rejected",
+                reason,
                 None,
                 Some(task_id.into()),
             );
@@ -2512,6 +2519,10 @@ pub async fn open_with_config(
         config.public_base_url.as_deref(),
     )
     .await?;
+    *sqlite
+        .instance_lock
+        .lock()
+        .map_err(|_| anyhow!("writer lock unavailable"))? = Some(Arc::new(instance_lock));
     if let Some(vis) = config.visibility {
         sqlite.update_settings(None, Some(vis)).await?;
     }
@@ -2536,10 +2547,6 @@ pub async fn open_with_config(
 
     let (notifier, events) = BroadcastWebhookNotifier::new(config.approval_webhook)?;
     let registry = sqlite.capability_registry().await?;
-    *sqlite
-        .instance_lock
-        .lock()
-        .map_err(|_| anyhow!("writer lock unavailable"))? = Some(Arc::new(instance_lock));
     let sqlite = Arc::new(sqlite);
     Ok(Arc::new(WalletService {
         store: sqlite.clone(),

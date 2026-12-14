@@ -124,7 +124,28 @@ fn slack_channel_and_broadcast() -> Result<()> {
 #[test]
 #[ignore = "manual release footprint measurement"]
 fn integrated_latency() -> Result<()> {
-    let c = Case::commerce()?;
+    measure_latency(&Case::commerce()?)
+}
+
+#[test]
+#[ignore = "manual release policy scaling measurement"]
+fn policy_count_latency() -> Result<()> {
+    let mut c = Case::commerce()?;
+    for count in [2, 16, 32, 64, 128] {
+        for i in c.policies.len()..count {
+            let source = format!(
+                "forbid(principal,action,resource) when {{ context.cost.amount > {} }};",
+                30000 + i
+            );
+            c.policies.push(rule(&format!("limit_{i}"), "1", &source));
+        }
+        print!("policies={count} ");
+        measure_latency(&c)?;
+    }
+    Ok(())
+}
+
+fn measure_latency(c: &Case) -> Result<()> {
     let op = c.purchase(15000);
     let mut times = Vec::with_capacity(10000);
     for i in 0..10500 {
@@ -132,6 +153,7 @@ fn integrated_latency() -> Result<()> {
         let result = std::hint::black_box(c.run(&op));
         let elapsed = start.elapsed().as_nanos();
         assert_eq!(result.verdict, Allow);
+        assert_eq!(result.evaluated_policy_revisions.len(), c.policies.len());
         assert_eq!(result.mandatory_bounds.max_response_bytes, Some(65536));
         if i >= 500 {
             times.push(elapsed);
@@ -320,5 +342,27 @@ async fn restore_checks_the_evaluation_route_without_a_decision() -> Result<()> 
     server.abort();
     let _ = server.await;
     assert!(reconnect_authzen(&remote, &egress, &custody).await.is_err());
+    Ok(())
+}
+
+#[test]
+fn time_dependencies_follow_cedar_attributes() -> Result<()> {
+    let mut c = Case::commerce()?;
+    let op = c.purchase(15000);
+    for (condition, seconds, expected) in [
+        (r#"context.caller_kid == "unknown""#, 1, 3),
+        ("context.hour_utc < 0", 3599, 1),
+        ("context.hour_utc < 0", 3598, 2),
+        ("context.weekday_utc < 0", 3599, 3),
+        ("context.weekday_utc < 0", 86399, 1),
+        (r#"context.now < datetime("2025-01-01T00:00:00Z")"#, 1, 1),
+    ] {
+        c.now = 1_797_206_400 + seconds;
+        c.policies.push(rule("clock","1",&format!("// now weekday_utc hour_utc\nforbid(principal,action,resource) when {{ {condition} }};")));
+        let d = c.run(&op);
+        assert_eq!(d.verdict, Allow);
+        assert_eq!(d.valid_until - c.now, expected, "{condition}");
+        c.policies.pop();
+    }
     Ok(())
 }

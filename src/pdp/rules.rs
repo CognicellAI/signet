@@ -14,8 +14,12 @@ pub(crate) fn policy(id: &str, source: &str) -> Result<Policy> {
     Ok(Policy::parse(Some(id.parse()?), source)?)
 }
 
+fn quoted(value: &str) -> String {
+    cedar_policy::Expression::new_string(value.to_owned()).to_string()
+}
+
 fn guard(key: &str) -> String {
-    format!("!context.approved_step_ups.contains({key:?})")
+    format!("!context.approved_step_ups.contains({})", quoted(key))
 }
 
 // Compare parsed expressions. A guard buried in an OR, a comment or an
@@ -103,16 +107,16 @@ pub(crate) fn permit_source(g: &GrantSummary, adapter: &dyn CapabilityAdapter) -
         "context.now < resource.expires_at".into(),
         "context.cost.amount >= 0".into(),
         "resource.budget_spent + context.cost.amount <= resource.budget_max".into(),
-        format!("context.cost.unit == {:?}", g.budget_unit),
-        format!("context.wallet_scid == {:?}", g.wallet_scid),
+        format!("context.cost.unit == {}", quoted(&g.budget_unit)),
+        format!("context.wallet_scid == {}", quoted(&g.wallet_scid)),
         format!(
-            "context.manifest_sha256 == {:?}",
-            g.manifest_sha256.as_deref().unwrap_or("")
+            "context.manifest_sha256 == {}",
+            quoted(g.manifest_sha256.as_deref().unwrap_or(""))
         ),
         format!("resource.revision == {}", g.version),
     ];
     if let Some(kid) = &g.pinned_kid {
-        conditions.push(format!("context.caller_kid == {kid:?}"));
+        conditions.push(format!("context.caller_kid == {}", quoted(kid)));
     }
     let input = adapter.input_schema();
     let threshold = adapter.approval_threshold(&g.target)?;
@@ -132,13 +136,14 @@ pub(crate) fn permit_source(g: &GrantSummary, adapter: &dyn CapabilityAdapter) -
             continue;
         };
         let literal = match value {
-            Value::String(s) => format!("{s:?}"),
+            Value::String(s) => quoted(s),
             Value::Bool(_) => value.to_string(),
             Value::Number(n) if n.is_i64() => n.to_string(),
             _ => bail!("unsupported scope value"),
         };
+        let arg = quoted(arg);
         conditions.push(format!(
-            "context.args has {arg:?} && context.args[{arg:?}] {op} {literal}"
+            "context.args has {arg} && context.args[{arg}] {op} {literal}"
         ));
     }
     // Pin the owner-reviewed values that live on the Grant entity or in
@@ -155,15 +160,15 @@ pub(crate) fn permit_source(g: &GrantSummary, adapter: &dyn CapabilityAdapter) -
     ))?);
     Ok(format!(
         r#"// Reviewed grant SHA-256 {intent}
-@grant_id({:?})
+@grant_id({})
 @grant_revision("{}")
-permit(principal == Agent::{:?}, action == Action::{:?}, resource == Grant::{:?})
+permit(principal == Agent::{}, action == Action::{}, resource == Grant::{})
 when {{ {} }};"#,
-        g.id,
+        quoted(&g.id),
         g.version,
-        g.agent_did,
-        g.op,
-        g.id,
+        quoted(&g.agent_did),
+        quoted(&g.op),
+        quoted(&g.id),
         conditions.join(" && ")
     ))
 }
@@ -196,4 +201,15 @@ forbid(principal,action,resource) when {{ {condition} && {} }};"#,
         )?)?;
     }
     Ok(set)
+}
+
+#[test]
+fn cedar_strings_round_trip_as_one_literal() -> Result<()> {
+    let value = "O'Brien λ 🛫\n\t\\\"; forbid(principal,action,resource); //";
+    let source = format!(
+        "@test({}) forbid(principal,action,resource);",
+        quoted(value)
+    );
+    assert_eq!(policy("test", &source)?.annotation("test"), Some(value));
+    Ok(())
 }

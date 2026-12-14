@@ -441,7 +441,20 @@ async fn delete_policy(
     Path(id): Path<String>,
     axum::Extension(trace): axum::Extension<TraceContext>,
 ) -> Response {
-    match st.service.store.delete_policy(&id).await {
+    remove_policy(st, trace, id, None).await
+}
+
+async fn remove_policy(
+    st: OwnerState,
+    trace: TraceContext,
+    id: String,
+    revision: Option<String>,
+) -> Response {
+    let result = match &revision {
+        Some(rev) => st.service.store.delete_policy_revision(&id, rev).await,
+        None => st.service.store.delete_policy(&id).await,
+    };
+    match result {
         Ok(true) => {
             st.service.telemetry.emit_event(
                 &trace,
@@ -452,6 +465,7 @@ async fn delete_policy(
                     outcome: "ok",
                     audit: AuditFields {
                         policy_id: Some(id),
+                        policy_revision: revision,
                         ..Default::default()
                     },
                     ..Default::default()
@@ -460,6 +474,9 @@ async fn delete_policy(
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(false) => api_error(StatusCode::NOT_FOUND, "policy does not exist"),
+        Err(err) if err.is::<crate::policy::pdp_store::ReferencedPolicy>() => {
+            api_error(StatusCode::CONFLICT, &err.to_string())
+        }
         Err(_) => api_error(StatusCode::SERVICE_UNAVAILABLE, "policies unavailable"),
     }
 }
@@ -750,6 +767,13 @@ async fn approve_task(
 ) -> Response {
     match st.service.approve_task_traced(&id, approval, &trace).await {
         Ok(task) => Json(task).into_response(),
+        Err(err) if err.is::<crate::policy::AuthZenUnavailable>() => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &crate::policy::AuthZenUnavailable.to_string(),
+        ),
+        Err(err) if err.is::<crate::policy::PolicyDenied>() => {
+            api_error(StatusCode::FORBIDDEN, &err.to_string())
+        }
         Err(err) if err.is::<StandingGrantOverrides>() => {
             api_error(StatusCode::BAD_REQUEST, &StandingGrantOverrides.to_string())
         }
@@ -846,6 +870,12 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
                 .delete(|state, trace| delete_policy(state, Path("simulate".into()), trace)),
         )
         .route("/policies/{id}", delete(delete_policy))
+        .route(
+            "/policies/{id}/revisions/{revision}",
+            delete(|State(st), Path((id, rev)), axum::Extension(trace)| {
+                remove_policy(st, trace, id, Some(rev))
+            }),
+        )
         .route("/oauth/start", post(start_oauth))
         .route("/accounts", get(list_accounts).post(connect_account))
         .route("/accounts/{handle}", delete(delete_account))

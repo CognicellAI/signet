@@ -29,6 +29,8 @@ def test_session_origin_csrf_and_typed_confirmation():
             return httpx.Response(200, json={"events": []})
         if request.url.path.endswith("grants/grant-id/revoke"):
             return httpx.Response(200, json={"revoked": "grant-id"})
+        if request.url.path.endswith("policies/rule/revisions/3"):
+            return httpx.Response(204)
         if request.url.path.endswith("policies"):
             return httpx.Response(200, json={"policies": []})
         raise AssertionError(request.url)
@@ -55,6 +57,11 @@ def test_session_origin_csrf_and_typed_confirmation():
         assert browser.post("/actions/revoke", data=context, headers=headers).status_code == 400
         assert browser.post("/actions/revoke", data=context | {"confirmation": "grant-id"}, headers=headers, follow_redirects=False).status_code == 303
         assert wallet_calls.count(("POST", "/api/v1/grants/grant-id/revoke")) == 1
+        for identifier, expected in [("rule", 400), ("rule@3", 303)]:
+            delete = {"identifier": identifier, "csrf": csrf, "confirmation": identifier}
+            response = browser.post("/actions/delete-policy", data=delete, headers=headers, follow_redirects=False)
+            assert response.status_code == expected
+        assert [path for method, path in wallet_calls if method == "DELETE"] == ["/api/v1/policies/rule/revisions/3"]
 
 
 def test_steps_with_existing_grants_discovery_listings_and_revocation_notice():

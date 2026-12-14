@@ -19,7 +19,8 @@ The default request body limit is **64 KiB**. Pack installation accepts **1 MiB*
 | `GET /api/v1/policies` | List immutable Cedar revisions (`policy_id`, `policy_revision`, `source`, `enabled`). |
 | `POST /api/v1/policies` | Publish a Cedar rule with `policy_id`, optional `policy_revision`, `source` and `enabled` (wallet-wide by default). |
 | `POST /api/v1/policies/simulate` | Dry-run the local decision with an optional draft against editable input facts. |
-| `DELETE /api/v1/policies/{id}` | Remove all unreferenced revisions of an ID. Any reference blocks removal (`204 No Content`). |
+| `DELETE /api/v1/policies/{id}` | Remove all unreferenced revisions of an ID. Any reference blocks removal (`204 No Content` on success). |
+| `DELETE /api/v1/policies/{id}/revisions/{revision}` | Delete one unreferenced revision (`204 No Content`). Current and historical grant references block deletion with `409 Conflict`. |
 | `GET /api/v1/accounts` | List connected provider handles (`handle`, `provider`, `operations`). |
 | `POST /api/v1/accounts` | Seal a credential JSON (`{"handle", "credential"}`) into `wallet.age`. |
 | `DELETE /api/v1/accounts/{handle}` | Delete a credential handle and revoke all linked grants. |
@@ -66,7 +67,7 @@ When creating a grant, supply a `credential_handle` and any narrower bounds. For
 ```
 Only setting `step_up: false` enables unattended recurring reuse for multi-call grants.
 
-Read the returned task state. A narrower scope that excludes the operation cannot authorize dispatch. Invalidated approval requires a fresh request.
+Read the returned task state. A narrower scope that excludes the operation cannot authorize dispatch. The owner receives `403` with a reason code for a hard denial. Invalidated approval requires a fresh request. A `503` with `authzen_evaluation_failed` leaves an unexpired task pending with no reservation. Confirm again to repeat local authorization and the veto check. The agent receives no policy details.
 
 ### Install a pack live (`POST /api/v1/packs`)
 ```json

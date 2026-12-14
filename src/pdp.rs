@@ -25,7 +25,6 @@ use std::{
 };
 use url::Url;
 pub const MAX_POLICY_BYTES: usize = 16_384;
-pub(crate) const MAX_POLICIES: i64 = 16;
 
 pub type Labels = BTreeMap<String, String>;
 
@@ -223,6 +222,9 @@ pub struct PolicyObligations {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalDecision {
+    // An owner-authored @reason must never select the retry path.
+    #[serde(skip)]
+    pub(crate) remote_failed: bool,
     pub decision_id: String,
     pub request_digest: String,
     pub verdict: PdpVerdict,
@@ -339,7 +341,10 @@ impl PolicyEvaluation<'_> {
             {
                 Ok(Ok(true)) => {}
                 Ok(Ok(false)) => result.deny("authzen_denied"),
-                _ => result.deny("authzen_evaluation_failed"),
+                _ => {
+                    result.remote_failed = true;
+                    result.deny("authzen_evaluation_failed");
+                }
             }
             self.record(facts, &result, start, "authzen_http");
         }

@@ -10,6 +10,16 @@ pub(super) struct PolicyState {
 }
 
 #[derive(Debug)]
+pub(crate) struct ReferencedPolicy;
+
+impl std::fmt::Display for ReferencedPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cannot delete a referenced policy")
+    }
+}
+impl std::error::Error for ReferencedPolicy {}
+
+#[derive(Debug)]
 pub(crate) struct AuthorizationChanged;
 
 impl std::fmt::Display for AuthorizationChanged {
@@ -58,6 +68,7 @@ pub(crate) async fn bump_policy_revision(conn: &mut SqliteConnection) -> Result<
 pub(super) async fn policy_state(
     conn: &mut SqliteConnection,
     wallet_scid: &str,
+    candidates: Option<&[GrantSummary]>,
 ) -> Result<PolicyState> {
     let raw: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='authorization_settings'")
@@ -68,20 +79,57 @@ pub(super) async fn policy_state(
         .map(serde_json::from_str)
         .transpose()?
         .unwrap_or_default();
-    let policies = sqlx::query(
-        "SELECT * FROM policies WHERE wallet_scid=?1 ORDER BY policy_id,policy_revision",
-    )
-    .bind(wallet_scid)
-    .fetch_all(&mut *conn)
-    .await?
-    .iter()
-    .map(stored_policy)
-    .collect::<Result<Vec<_>>>()?;
+    let policies = match candidates {
+        Some(rows) => {
+            applicable_policies(
+                conn,
+                wallet_scid,
+                rows.iter().flat_map(|g| &g.attachments).collect(),
+            )
+            .await?
+        }
+        None => all_policies(conn, wallet_scid).await?,
+    };
     Ok(PolicyState {
         revision: policy_revision(conn).await?,
         settings,
         policies,
     })
+}
+
+pub(super) async fn all_policies(
+    conn: &mut SqliteConnection,
+    scid: &str,
+) -> Result<Vec<StoredPolicy>> {
+    let rows = sqlx::query(
+        "SELECT * FROM policies WHERE wallet_scid=? ORDER BY policy_id,policy_revision",
+    )
+    .bind(scid)
+    .fetch_all(conn)
+    .await?;
+    rows.iter().map(stored_policy).collect()
+}
+
+// Use the active index and exact primary keys. Archived sources need only
+// be loaded by history, simulation and restore. UNION deduplicates shared pins.
+pub(super) async fn applicable_policies(
+    conn: &mut SqliteConnection,
+    scid: &str,
+    pins: Vec<&Binding>,
+) -> Result<Vec<StoredPolicy>> {
+    let rows = sqlx::query(
+        "SELECT * FROM policies WHERE wallet_scid=?1 AND enabled=1
+         UNION
+         SELECT p.* FROM json_each(?2) b JOIN policies p
+           ON p.wallet_scid=?1 AND p.policy_id=json_extract(b.value,'$.policy_id')
+             AND p.policy_revision=json_extract(b.value,'$.policy_revision')
+         ORDER BY policy_id,policy_revision",
+    )
+    .bind(scid)
+    .bind(serde_json::to_string(&pins)?)
+    .fetch_all(conn)
+    .await?;
+    rows.iter().map(stored_policy).collect()
 }
 
 async fn open_policy_reader(path: &Path) -> Result<SqliteConnection> {
@@ -97,7 +145,7 @@ async fn read_local_policy_state(conn: &mut SqliteConnection) -> Result<(String,
         sqlx::query_scalar("SELECT value FROM settings WHERE key='wallet_scid'")
             .fetch_one(&mut *conn)
             .await?;
-    let state = policy_state(conn, &wallet_scid).await?;
+    let state = policy_state(conn, &wallet_scid, None).await?;
     Ok((wallet_scid, state))
 }
 
@@ -164,17 +212,6 @@ impl SqlitePolicyStore {
             registry.get(op)?.as_ref(),
             args,
         )
-    }
-
-    pub(super) async fn read_policies(
-        &self,
-        conn: &mut SqliteConnection,
-    ) -> Result<Vec<StoredPolicy>> {
-        let rows = sqlx::query("SELECT * FROM policies WHERE wallet_scid=?1 ORDER BY policy_id")
-            .bind(&self.wallet_scid)
-            .fetch_all(conn)
-            .await?;
-        rows.iter().map(stored_policy).collect()
     }
 
     pub(super) async fn connected_agent(
@@ -306,7 +343,7 @@ impl SqlitePolicyStore {
             .step_up
             .unwrap_or_else(|| limit_calls > 1 || jit.and_then(|j| j.step_up).unwrap_or(false));
         let approval_ttl = approval.approval_ttl.unwrap_or(DEFAULT_APPROVAL_TTL_SECS);
-        let expires_at = now + expires_in;
+        let expires_at = now.checked_add(expires_in).context("invalid expiry")?;
         let new_grant = NewGrant {
             attachments: vec![],
             agent_did: task.iss.clone(),
@@ -388,7 +425,7 @@ impl SqlitePolicyStore {
         let registry = self.capability_registry().await?;
         let schema = schema::registry_schema(&registry)?;
         let mut conn = self.pool.begin().await?;
-        let state = policy_state(&mut conn, &self.wallet_scid).await?;
+        let state = policy_state(&mut conn, &self.wallet_scid, None).await?;
         validate_settings(&state.settings)?;
         for p in &state.policies {
             rules::validate_restriction(&schema, p)?;
@@ -399,10 +436,10 @@ impl SqlitePolicyStore {
                 WHERE g.id IS NULL OR r.version<1 OR r.version>=g.version OR r.wallet_scid<>g.wallet_scid)")
             .fetch_one(&mut *conn).await?;
         ensure!(!gap, "incomplete grant revision history");
+        let now = identity::now();
         // An offline manifest may replace a native operation once all of its
         // grants are inactive. History still belongs to the original adapter.
         let native = CapabilityRegistry::default_registry();
-        let now = identity::now();
         for row in sqlx::query("SELECT *,0 AS archived FROM grants UNION ALL SELECT *,1 AS archived FROM grant_revisions")
             .fetch_all(&mut *conn)
             .await?
@@ -451,16 +488,18 @@ impl SqlitePolicyStore {
             &schema::registry_schema(&self.capability_registry().await?)?,
             &record,
         )?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let prior = self.read_policies(&mut tx).await?;
-        let existing = prior.iter().find(|p| p.key() == record.key());
-        if let Some(p) = existing {
-            ensure!(p.source == source, "policy revision is immutable");
-        } else {
-            ensure!(
-                prior.len() < crate::pdp::MAX_POLICIES as usize,
-                "wallet policy limit reached"
-            );
+        let (mut tx, _lease) = self.begin_write().await?;
+        let existing: Option<(String, bool)> = sqlx::query_as(
+            "SELECT source,enabled FROM policies
+             WHERE wallet_scid=? AND policy_id=? AND policy_revision=?",
+        )
+        .bind(&self.wallet_scid)
+        .bind(id)
+        .bind(&record.policy_revision)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((prior, _)) = &existing {
+            ensure!(prior == source, "policy revision is immutable");
         }
         if enabled {
             sqlx::query("UPDATE policies SET enabled=0 WHERE wallet_scid=? AND policy_id=?")
@@ -473,23 +512,25 @@ impl SqlitePolicyStore {
             VALUES (?1,?2,?3,?4,?5,?6,?7,?7) ON CONFLICT(wallet_scid,policy_id,policy_revision) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at")
             .bind(&self.wallet_scid).bind(id).bind(&record.policy_revision).bind(source).bind(&record.source_digest).bind(enabled).bind(now)
             .execute(&mut *tx).await?;
-        if enabled || existing.is_some_and(|p| p.enabled) {
+        if enabled || existing.is_some_and(|(_, wide)| wide) {
             bump_policy_revision(&mut tx).await?;
         }
         tx.commit().await?;
         Ok(record)
     }
 
-    pub(super) async fn remove_policy(&self, id: &str) -> Result<bool> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let referenced:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM
+    pub(super) async fn remove_policy(&self, id: &str, revision: Option<&str>) -> Result<bool> {
+        let (mut tx, _lease) = self.begin_write().await?;
+        let referenced: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM
             (SELECT wallet_scid,attachments FROM grants UNION ALL SELECT wallet_scid,attachments FROM grant_revisions) g,
-            json_each(g.attachments) b WHERE g.wallet_scid=? AND json_extract(b.value,'$.policy_id')=?)")
-            .bind(&self.wallet_scid).bind(id).fetch_one(&mut *tx).await?;
-        ensure!(!referenced, "cannot delete a referenced policy");
-        let result = sqlx::query("DELETE FROM policies WHERE wallet_scid=? AND policy_id=?")
+            json_each(g.attachments) b WHERE g.wallet_scid=?1 AND json_extract(b.value,'$.policy_id')=?2
+            AND (?3 IS NULL OR json_extract(b.value,'$.policy_revision')=?3))")
+            .bind(&self.wallet_scid).bind(id).bind(revision).fetch_one(&mut *tx).await?;
+        ensure!(!referenced, ReferencedPolicy);
+        let result = sqlx::query("DELETE FROM policies WHERE wallet_scid=?1 AND policy_id=?2 AND (?3 IS NULL OR policy_revision=?3)")
             .bind(&self.wallet_scid)
-            .bind(id)
+            .bind(id).bind(revision)
             .execute(&mut *tx)
             .await?;
         if result.rows_affected() > 0 {
@@ -505,8 +546,12 @@ impl SqlitePolicyStore {
         registry: &CapabilityRegistry,
     ) -> Result<Vec<GrantSummary>> {
         ensure!(!changes.is_empty(), "empty rebind");
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let policies = self.read_policies(&mut tx).await?;
+        let (mut tx, _lease) = self.begin_write().await?;
+        let pins = changes
+            .iter()
+            .flat_map(|change| &change.attachments)
+            .collect();
+        let policies = applicable_policies(&mut tx, &self.wallet_scid, pins).await?;
         let mut results = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for change in changes {

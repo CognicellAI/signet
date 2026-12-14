@@ -49,6 +49,8 @@ def command_parser() -> argparse.ArgumentParser:
             if resource == "packs" and action == "add":
                 sub.add_argument("--expected-publisher")
                 sub.add_argument("--allow-unsigned", action="store_true")
+            if resource == "policies" and action == "rm":
+                sub.add_argument("--revision", help="Delete only this revision, preserving other revisions")
             if resource == "policies" and action == "put":
                 sub.add_argument("--disabled", action="store_true", help="Only apply where attached")
                 sub.add_argument("--revision", help="Immutable revision used by step-up guards")
@@ -197,6 +199,9 @@ async def run(args: argparse.Namespace) -> None:
                 grants, rules = await asyncio.gather(client.grants(), client.policies())
                 revisions = [p for p in rules if p["policy_id"] == args.policy_id]
                 publish = args.action == "put"
+                deleting_revision = not publish and args.revision is not None
+                if deleting_revision:
+                    revisions = [p for p in revisions if p["policy_revision"] == args.revision]
                 policy = None
                 if publish:
                     policy = {
@@ -206,11 +211,12 @@ async def run(args: argparse.Namespace) -> None:
                     }
                 wide = any(p["enabled"] for p in revisions) or (publish and not args.disabled)
                 affected = [g["id"] for g in grants if wide or any(
-                    b["policy_id"] == args.policy_id for b in g.get("attachments", []))]
+                    b["policy_id"] == args.policy_id and (not deleting_revision or b["policy_revision"] == args.revision)
+                    for b in g.get("attachments", []))]
                 if review_change({"existing": revisions, "affected_grants": affected,
-                                  "change": policy or {"delete": args.policy_id}}):
+                                  "change": policy or {"delete": args.policy_id, "revision": args.revision}}):
                     if policy is None:
-                        await client.delete_policy(args.policy_id)
+                        await client.delete_policy(args.policy_id, args.revision)
                     else:
                         print_json(await client.put_policy(policy))
             case ("listings", "get"):

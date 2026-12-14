@@ -34,16 +34,18 @@ For a new grant, include `"attachments":[{"policy_id":"review","policy_revision"
 ]
 ```
 
-Every supplied grant revision must still match. A stale grant, duplicate binding or missing rule aborts the batch. A successful rebind advances each grant revision and preserves calls and spend. To detach all rules use an empty array of attachments. `DELETE /policies/{id}` removes all revisions of the ID and is blocked if any revision is referenced. Historical and revoked revisions keep their bindings for restoration. Inspect them with `GET /grants/{id}/revisions` or `signet-approve grants revisions GRANT_ID`.
+Every supplied grant revision must still match. A stale grant, duplicate binding or missing rule aborts the batch. A successful rebind advances each grant revision and preserves calls and spend. To detach all rules use an empty array of attachments. `DELETE /policies/{id}` removes all revisions of the ID and is blocked if any revision is referenced. Use `signet-approve policies rm ID --revision REVISION` or `DELETE /policies/{id}/revisions/{revision}` to remove one unreferenced revision even when another revision is pinned. Historical and revoked revisions keep their bindings for restoration. Inspect them with `GET /grants/{id}/revisions` or `signet-approve grants revisions GRANT_ID`.
 
 ## Rule contract
 
-Each source contains one Cedar policy, at most 16 KiB. The wallet accepts up to 16 stored revisions. IDs, revisions and reason codes contain 1–64 ASCII letters, digits, dots, hyphens or underscores.
+Each source contains one Cedar policy, at most 16 KiB. There is no fixed limit on stored revisions or the number of rules in a decision. Signet evaluates the wallet-wide rules and the selected grant’s attachments, including each distinct revision once. A decision that misses its deadline cannot authorize dispatch. IDs, revisions and reason codes contain 1–64 ASCII letters, digits, dots, hyphens or underscores.
 
 - A plain `forbid` is a hard denial. An optional `@reason("maintenance")` supplies an owner reason.
 - An approval restriction needs `@effect("step_up")` and a mandatory negative membership check for the exact revision. A guard hidden inside a disjunction is invalid. Confirmation applies to that task and the recorded revisions only. Any new, unsatisfied step-up or changed binding invalidates consent. Submit a fresh request ID for a canceled task.
 - An obligation uses a separate `permit` with a positive decimal `@max_response_bytes("65536")` for wallet-executed operations or `@max_artifact_ttl("30")` for S3. Restrict the action to adapters that can enforce the bound. Matching caps combine by minimum. A matched unsupported bound or any evaluation error denies execution.
 - No owner-authored permit enters the grant authorization set. The obligation pass runs only after a concrete local allow.
+
+For a just-in-time invocation, the approval summary lists the matching step-up revisions for the requested grant and action. For a grant-only request, Signet checks hard denials against the proposed grant and checks again with the limits and target you approve. Issuing a grant consumes no calls or spend. Future invocations still require their own policy checks.
 
 Use `principal` for the agent, `action` for the operation and `resource` for the grant. Grant attributes include `used_calls`, `limit_calls`, `budget_spent`, `budget_max`, `revoked`, `revision` and `expires_at`. Context includes `args`, `cost.amount`, `cost.unit`, `wallet_scid`, `caller_kid`, `app_origin`, `manifest_sha256`, `phase`, `now`, `hour_utc`, `weekday_utc` (Monday is 0), `approved_step_ups`, and wallet and agent labels as sets of strings such as `context.wallet_labels.contains("incident=active")`. Use `has` before reading optional fields. Costs are signed 64-bit integers. Call-only operations have zero monetary cost.
 
@@ -69,7 +71,7 @@ Set `pdp_mode` to `authzen` in `PUT /settings`, with an HTTPS `pdp_url`, optiona
 
 Only a local allow produces a remote POST. The subject contains the agent ID, key ID and application origin. The action names the operation, provider, manifest and phase. The resource contains the validated target reference and cost. Context carries wallet SCID, time, owner confirmation state, selected grant and revision. No raw arguments, provider payloads, proofs or unrelated grants are sent.
 
-Return HTTP 200, echo the exact `X-Request-ID` and send `{"decision":true}` or `{"decision":false}`. Optional response context keys are `reason_admin`, `reason_user` and `reason_code`. They have no enforcement effect. Timeouts after two seconds, malformed responses, remote approval instructions and remote bounds all deny execution. Simulation reports `authzen_skipped: true` when configured.
+Return HTTP 200, echo the exact `X-Request-ID` and send `{"decision":true}` or `{"decision":false}`. Optional response context keys are `reason_admin`, `reason_user` and `reason_code`. They have no enforcement effect. Timeouts after two seconds, malformed responses, remote approval instructions and remote bounds all deny execution. If the veto service fails during confirmation, the task remains pending until its deadline. Confirm again to repeat all checks. An explicit veto cancels the task. Simulation reports `authzen_skipped: true` when configured.
 
 ## Storage and transfer
 

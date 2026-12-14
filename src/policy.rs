@@ -54,6 +54,15 @@ impl std::fmt::Display for PolicyDenied {
 }
 impl std::error::Error for PolicyDenied {}
 
+#[derive(Debug)]
+pub(crate) struct AuthZenUnavailable;
+impl std::fmt::Display for AuthZenUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("authzen_evaluation_failed")
+    }
+}
+impl std::error::Error for AuthZenUnavailable {}
+
 /// Owner-only grant provenance for a denial evaluated outside the writer transaction.
 #[derive(Debug)]
 pub(crate) struct DeniedGrant {
@@ -450,6 +459,7 @@ pub trait PolicyStore: Send + Sync {
         registry: &CapabilityRegistry,
     ) -> Result<Vec<GrantSummary>>;
     async fn delete_policy(&self, id: &str) -> Result<bool>;
+    async fn delete_policy_revision(&self, id: &str, revision: &str) -> Result<bool>;
     async fn update_settings_with_policy(
         &self,
         public_base_url: Option<&str>,
@@ -561,6 +571,17 @@ impl SqlitePolicyStore {
                 .context("missing wallet directory")?,
         )?;
         Ok(lease)
+    }
+
+    // Check custody after waiting for SQLite, and retain it until commit.
+    async fn begin_write(
+        &self,
+    ) -> Result<(
+        sqlx::Transaction<'static, sqlx::Sqlite>,
+        std::sync::Arc<std::fs::File>,
+    )> {
+        let tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        Ok((tx, self.writer_lease()?))
     }
 
     async fn decision_snapshot(
@@ -882,7 +903,7 @@ impl PolicyStore for SqlitePolicyStore {
         visibility: Option<CardVisibility>,
         authorization: Option<(&PolicySettings, &PolicySettings)>,
     ) -> Result<WalletSettings> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (mut tx, _lease) = self.begin_write().await?;
         if let Some(url_str) = public_base_url {
             let parsed = url::Url::parse(url_str)?;
             ensure!(
@@ -906,7 +927,7 @@ impl PolicyStore for SqlitePolicyStore {
         }
         if let Some((previous, next)) = authorization {
             pdp_store::validate_settings(next)?;
-            let state = policy_state(&mut tx, &self.wallet_scid).await?;
+            let state = policy_state(&mut tx, &self.wallet_scid, None).await?;
             ensure!(
                 &state.settings == previous,
                 "policy settings changed before commit"
@@ -924,12 +945,12 @@ impl PolicyStore for SqlitePolicyStore {
     }
 
     async fn list_policies(&self) -> Result<Vec<StoredPolicy>> {
-        self.read_policies(&mut *self.pool.acquire().await?).await
+        pdp_store::all_policies(&mut *self.pool.acquire().await?, &self.wallet_scid).await
     }
 
     async fn policy_snapshot(&self) -> Result<(PolicySettings, Vec<StoredPolicy>)> {
         let mut tx = self.pool.begin().await?;
-        let state = policy_state(&mut tx, &self.wallet_scid).await?;
+        let state = policy_state(&mut tx, &self.wallet_scid, None).await?;
         tx.commit().await?;
         Ok((state.settings, state.policies))
     }
@@ -955,7 +976,10 @@ impl PolicyStore for SqlitePolicyStore {
     }
 
     async fn delete_policy(&self, id: &str) -> Result<bool> {
-        self.remove_policy(id).await
+        self.remove_policy(id, None).await
+    }
+    async fn delete_policy_revision(&self, id: &str, revision: &str) -> Result<bool> {
+        self.remove_policy(id, Some(revision)).await
     }
 
     async fn update_wallet_did(&self, new_did: &str) -> Result<()> {
@@ -984,7 +1008,7 @@ impl PolicyStore for SqlitePolicyStore {
         let proj_json = serde_json::to_string(&proj)?;
         let domain = identity::domain_of_did(did);
 
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (mut tx, _lease) = self.begin_write().await?;
         if let Some(c) = &connection {
             ensure!(
                 c.proof_expires_at > identity::now() - 30,
@@ -1110,7 +1134,7 @@ impl PolicyStore for SqlitePolicyStore {
 
     async fn disconnect_agent(&self, did: &str) -> Result<()> {
         let now = identity::now();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (mut tx, _lease) = self.begin_write().await?;
         let res = sqlx::query(
             "UPDATE agents SET connected=0, updated_at=?1 WHERE did=?2 AND connected=1",
         )
@@ -1152,7 +1176,7 @@ impl PolicyStore for SqlitePolicyStore {
             operations.len() <= crate::discovery::MAX_OPERATIONS,
             "too many listings"
         );
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (mut tx, _lease) = self.begin_write().await?;
         require_connected(&mut tx, did).await?;
         sqlx::query("DELETE FROM operation_listings WHERE agent_did=?")
             .bind(did)
@@ -1241,7 +1265,7 @@ impl PolicyStore for SqlitePolicyStore {
             grant,
             registry.get(&grant.op)?.as_ref(),
         )?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (mut tx, _lease) = self.begin_write().await?;
         let pin = registry.get(&grant.op)?.manifest_digest();
         self.verify_pin(&mut tx, &grant.op, pin, pin).await?;
         let agent_ok: Option<i64> =
@@ -1251,7 +1275,15 @@ impl PolicyStore for SqlitePolicyStore {
                 .await?;
         ensure!(agent_ok == Some(1), "agent is not connected or active");
 
-        pdp_store::validate_bindings(&grant.attachments, &self.read_policies(&mut tx).await?)?;
+        if !grant.attachments.is_empty() {
+            let policies = pdp_store::applicable_policies(
+                &mut tx,
+                &self.wallet_scid,
+                grant.attachments.iter().collect(),
+            )
+            .await?;
+            pdp_store::validate_bindings(&grant.attachments, &policies)?;
+        }
         grant.insert(&mut tx, now).await?;
         tx.commit().await?;
         Ok(grant)
@@ -1274,7 +1306,7 @@ impl PolicyStore for SqlitePolicyStore {
 
     async fn revoke_grant(&self, grant_id: &str) -> Result<()> {
         let now = identity::now();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (mut tx, _lease) = self.begin_write().await?;
         let res = sqlx::query(
             "UPDATE grants SET revoked=1, version=version+1, updated_at=?1
              WHERE id=?2 AND wallet_scid=?3 AND revoked=0",
@@ -1301,7 +1333,7 @@ impl PolicyStore for SqlitePolicyStore {
 
     async fn revoke_grants_for_credential(&self, credential_handle: &str) -> Result<u64> {
         let now = identity::now();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (mut tx, _lease) = self.begin_write().await?;
         let res = sqlx::query(
             "UPDATE grants SET revoked=1, version=version+1, updated_at=?1
              WHERE credential_handle=?2 AND wallet_scid=?3 AND revoked=0",
@@ -1350,15 +1382,15 @@ impl PolicyStore for SqlitePolicyStore {
         let args = input.payload.get("args").context("task requires args")?;
         let adapter = registry.get(op)?.as_ref();
         let operation = operation_facts(adapter, &input.action, args)?;
-        let state = policy_state(&mut read, &self.wallet_scid).await?;
         let grants = self
             .candidates(&mut read, &input.iss, op, input.grant_id.as_deref())
             .await?;
         let epoch = self.grant_epoch(&mut read, &input.iss, op).await?;
+        let state = policy_state(&mut read, &self.wallet_scid, Some(&grants)).await?;
         read.commit().await?;
 
         let snapshot = state.snapshot(&self.wallet_scid, &grants, epoch);
-        let mut facts = RequestFacts {
+        let facts = RequestFacts {
             agent_did: &input.iss,
             caller_kid: &input.caller_kid,
             app_origin: agent.summary.app_origin.as_deref(),
@@ -1372,15 +1404,64 @@ impl PolicyStore for SqlitePolicyStore {
             owner_approved: false,
             approved_step_ups: &Default::default(),
         };
-        let mut decision = evaluator.check(&facts, &snapshot).await;
-        if decision.selected_grant_id.is_none()
-            && decision.reason_code == "no_matching_grant"
-            && input.jit_grant.is_some()
-            && input.grant_id.is_none()
-        {
-            facts.phase = "request_grant";
-            decision = evaluator.check(&facts, &snapshot).await;
-        }
+        let standing = if input.action == "request_grant" {
+            None
+        } else {
+            Some(evaluator.check(&facts, &snapshot).await)
+        };
+        let decision = match standing {
+            Some(d)
+                if d.reason_code != "no_matching_grant"
+                    || d.selected_grant_id.is_some()
+                    || input.jit_grant.is_none()
+                    || input.grant_id.is_some() =>
+            {
+                d
+            }
+            _ => {
+                // Review a concrete, unissued grant. A JIT invocation uses its
+                // actual arguments and an unconditional first-use approval rule.
+                // Nothing is stored or dispatched before owner confirmation.
+                let jit = input.jit_grant.as_ref();
+                let ttl = jit.map_or_else(default_jit_ttl, |j| j.requested_ttl_secs);
+                let proposal = NewGrant {
+                    agent_did: input.iss.clone(),
+                    pinned_kid: None,
+                    credential_handle: "pending".into(),
+                    op: op.into(),
+                    target: if input.action == "request_grant" {
+                        args.clone()
+                    } else {
+                        adapter.invocation_target(args)?
+                    },
+                    limit_calls: jit.map_or_else(default_limit, |j| j.requested_limit),
+                    budget_max: jit.and_then(|j| j.requested_budget_max),
+                    expires_at: now.checked_add(ttl).context("invalid expiry")?,
+                    step_up: true,
+                    approval_ttl: DEFAULT_APPROVAL_TTL_SECS,
+                    attachments: vec![],
+                };
+                Self::validate_new_grant(&proposal, registry)?;
+                let proposed = GrantSummary::synthesize(
+                    &self.wallet_scid,
+                    format!("grt_{}", identity::nonce()),
+                    &proposal,
+                    adapter,
+                )?;
+                let review =
+                    state.snapshot(&self.wallet_scid, std::slice::from_ref(&proposed), epoch);
+                let preview = RequestFacts {
+                    grant_id: Some(&proposed.id),
+                    ..facts
+                };
+                let d = evaluator.check(&preview, &review).await;
+                ensure!(
+                    d.verdict != PdpVerdict::Allow,
+                    "unissued grant cannot authorize execution"
+                );
+                d
+            }
+        };
         let selected = grants
             .iter()
             .find(|g| Some(&g.id) == decision.selected_grant_id.as_ref());
@@ -1399,11 +1480,11 @@ impl PolicyStore for SqlitePolicyStore {
             }
             return Err(denied.into());
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (mut tx, _lease) = self.begin_write().await?;
         if let Some(task) = Self::existing_task(&mut tx, input).await? {
             return Ok(IdempotentTaskResult::Existing(task));
         }
-        let _lease = self.writer_lease()?;
+
         self.verify_decision(&mut tx, &agent, adapter, &decision, selected)
             .await?;
         let now = identity::now();
@@ -1411,15 +1492,8 @@ impl PolicyStore for SqlitePolicyStore {
             start.elapsed().as_secs() < 3 && now >= facts.now && now < decision.valid_until,
             AuthorizationChanged
         );
-        if selected.is_none() {
-            let jit = input.jit_grant.as_ref().context("missing grant request")?;
-            ensure!(
-                jit.requested_limit > 0 && (1..=31_536_000).contains(&jit.requested_ttl_secs),
-                "invalid requested JIT bounds"
-            );
-            if agent.cooldown_until > now {
-                return Err(RateLimited("agent in denial cooldown").into());
-            }
+        if selected.is_none() && agent.cooldown_until > now {
+            return Err(RateLimited("agent in denial cooldown").into());
         }
         let pending = decision.verdict == PdpVerdict::StepUp;
         let (task_state, deadline, amount) = if pending {
@@ -1532,17 +1606,23 @@ impl PolicyStore for SqlitePolicyStore {
         ensure!(
             previous.request_digest == before.canonical_request_digest
                 && previous.verdict == PdpVerdict::StepUp
-                && previous.selected_grant_id == before.grant_id,
+                && previous.selected_grant_id.is_some()
+                && before
+                    .grant_id
+                    .as_ref()
+                    .is_none_or(|id| previous.selected_grant_id.as_ref() == Some(id)),
             "pending decision mismatch"
         );
-        let state = policy_state(&mut read, &self.wallet_scid).await?;
         let epoch = self.grant_epoch(&mut read, &before.iss, op).await?;
         let creating = before.grant_id.is_none();
         let grants = if creating {
             let new = Self::approval_grant(&before, approval, registry, adapter.as_ref(), now)?;
             vec![GrantSummary::synthesize(
                 &self.wallet_scid,
-                format!("grt_{}", identity::nonce()),
+                previous
+                    .selected_grant_id
+                    .clone()
+                    .context("missing proposed grant")?,
                 &new,
                 adapter.as_ref(),
             )?]
@@ -1550,6 +1630,7 @@ impl PolicyStore for SqlitePolicyStore {
             self.candidates(&mut read, &before.iss, op, before.grant_id.as_deref())
                 .await?
         };
+        let state = policy_state(&mut read, &self.wallet_scid, Some(&grants)).await?;
         read.commit().await?;
         let grant = grants.first().context("missing grant")?;
         let operation = operation_facts(adapter.as_ref(), &before.action, args)?;
@@ -1557,6 +1638,13 @@ impl PolicyStore for SqlitePolicyStore {
             before.normalized_args.as_ref() == Some(&operation.normalized_arguments),
             "pending arguments changed"
         );
+        // Grant-only approval reviews the owner's final scope, including
+        // any narrowing. Invocation facts always retain the signed arguments.
+        let operation = if before.action == "request_grant" {
+            operation_facts(adapter.as_ref(), &before.action, &grant.target)?
+        } else {
+            operation
+        };
         let snapshot = state.snapshot(&self.wallet_scid, &grants, epoch);
         let facts = RequestFacts {
             agent_did: &before.iss,
@@ -1573,14 +1661,15 @@ impl PolicyStore for SqlitePolicyStore {
             approved_step_ups: &previous.step_up_policy_ids,
         };
         let consent_current = previous.wallet_policy_epoch == state.revision
-            && (creating || previous.grant_revision == Some(grant.version));
+            && previous.grant_revision == Some(grant.version)
+            && (!creating || previous.subject_op_grant_epoch == epoch);
         let decision = if consent_current && now < before.expires_at {
             Some(evaluator.check(&facts, &snapshot).await)
         } else {
             None
         };
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let _lease = self.writer_lease()?;
+        let (mut tx, _lease) = self.begin_write().await?;
+
         let row = sqlx::query("SELECT * FROM tasks WHERE id=? AND wallet_scid=?")
             .bind(task_id)
             .bind(&self.wallet_scid)
@@ -1599,6 +1688,11 @@ impl PolicyStore for SqlitePolicyStore {
         );
         let now = identity::now();
         let expired = now >= task.expires_at;
+        if !expired && decision.as_ref().is_some_and(|d| d.remote_failed) {
+            // There is no reusable consent or reservation. A subsequent
+            // confirmation must repeat all local checks and the remote veto.
+            return Err(AuthZenUnavailable.into());
+        }
         let invalid = decision.as_ref().is_none_or(|d| {
             d.verdict == PdpVerdict::Deny
                 || (task.action == "invoke" && d.verdict != PdpVerdict::Allow)
@@ -1619,7 +1713,11 @@ impl PolicyStore for SqlitePolicyStore {
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
-            return Err(PolicyDenied(reason.into()).into());
+            let owner_reason = decision
+                .as_ref()
+                .filter(|d| !expired && d.verdict == PdpVerdict::Deny)
+                .map_or(reason, |d| d.reason_code.as_str());
+            return Err(PolicyDenied(owner_reason.into()).into());
         }
         let decision = decision.context("missing approval decision")?;
         self.verify_decision(
@@ -1685,7 +1783,7 @@ impl PolicyStore for SqlitePolicyStore {
         _registry: &CapabilityRegistry,
     ) -> Result<TaskRecord> {
         let now = identity::now();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (mut tx, _lease) = self.begin_write().await?;
 
         match transition {
             TaskTransition::Deny { task_id } => {
@@ -1838,7 +1936,7 @@ impl PolicyStore for SqlitePolicyStore {
 
 impl SqlitePolicyStore {
     pub(crate) async fn sweep_expired_decisions(&self, now: i64) -> Result<(Vec<TaskRecord>, u64)> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (mut tx, _lease) = self.begin_write().await?;
         let t = sqlx::query(
             "UPDATE tasks SET state=?1, error='approval_expired', updated_at=?2
              WHERE state=?3 AND expires_at<=?2 RETURNING *",

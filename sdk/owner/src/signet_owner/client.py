@@ -120,8 +120,11 @@ class OwnerClient:
     async def put_policy(self, policy: m.Policy) -> m.Policy:
         return await self._json("POST", "policies", body=policy)
 
-    async def delete_policy(self, policy_id: str) -> None:
-        await self._request("DELETE", f"policies/{segment(policy_id)}")
+    async def delete_policy(self, policy_id: str, revision: str | None = None) -> None:
+        path = f"policies/{segment(policy_id)}"
+        if revision is not None:
+            path += f"/revisions/{segment(revision)}"
+        await self._request("DELETE", path)
 
     async def simulate_policy(self, input_document: m.Document, source: str | None = None) -> m.Document:
         body = {"input": input_document}
