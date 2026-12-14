@@ -33,6 +33,40 @@ For providers supporting OAuth 2.1 + PKCE discovery, start authorization from th
 2. Call `POST /api/v1/oauth/start` with `handle`, `provider`, `issuer`, `resource`, `client_id`, `client_auth_method`, and `scopes`.
 3. Open the returned `authorization_url` in the owner's browser, review the consent screen, and confirm `GET /api/v1/accounts` lists the new handle once the callback finishes (transactions expire after 5 minutes).
 
+### Connect a private HTTPS provider
+
+By default Signet limits outgoing provider requests to public destinations. To connect a self-hosted service, install an operation for the service's exact origin. In the Owner Companion, open **Accounts → Seal a provider credential**, enter the HTTP credential, choose **private** or **loopback** and supply the exact IP addresses. Add the service’s CA certificate in PEM format if the wallet host does not trust it. A supplied CA bundle replaces system roots for this connection only. Never paste the CA private key.
+
+For the CLI, save a credential like the following in an owner-only file. Replace the provider, origin, addresses and token with your own. The provider must have an installed operation.
+
+```json
+{
+  "type": "http_auth",
+  "provider": "git",
+  "origin": "https://git.home.example:8443",
+  "auth": {"scheme": "bearer", "token": "<owner secret>"},
+  "network": {"access": "private", "allowed_addresses": ["192.168.1.50/32"]}
+}
+```
+
+```sh
+signet --dir "$wallet" owner accounts add home-git --file credential.json
+signet --dir "$wallet" owner accounts review-network home-git
+```
+
+The account starts blocked. **Review connection** checks DNS and sends an HTTPS HEAD request to the origin root without a token. Verify the handle, provider, origin including port, all addresses and the optional CA bundle fingerprint. Approval can make existing grants usable immediately. Choose **Trust this connection** or use the review ID in the CLI.
+
+```sh
+signet --dir "$wallet" owner accounts trust-network home-git --review-id "$review_id"
+```
+
+To disable access while retaining the credential and grants, use **Revoke network access** or run `signet --dir "$wallet" owner accounts revoke-network home-git`. It cannot recall previously dispatched requests. After a restore or handoff, repeat review and approval on the new host.
+
+- Private access accepts exact RFC 1918 IPv4 or unique-local IPv6 addresses. Loopback requires its own selection. Ranges and mixed public/private DNS answers are rejected. Use one entry per address, optionally with /32 or /128.
+- Signet checks the entire DNS answer set on each invocation. If addresses change, verify the new destination and replace the account. Removing an account revokes its grants.
+- TLS verification stays enabled. Use an origin without a path or trailing slash. A literal IP needs a matching IP certificate.
+- This applies to origin-bound bearer, Basic and header-key credentials. OAuth discovery, token refresh, AuthZEN and public wallet infrastructure retain public-only networking.
+
 ## 3. Pair an agent and set discovery listings
 
 1. **Confirm pairing:** When an application initiates Connect, inspect its verified `app_origin`, `agent_did`, and `account_label` via `POST /api/v1/connect/inspect`, then confirm with `POST /api/v1/connect/confirm`. Pairing establishes identity only and grants zero authority.

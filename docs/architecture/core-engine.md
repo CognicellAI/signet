@@ -2,6 +2,8 @@
 
 **Implementation reference.** This page is for wallet implementers and manifest authors. The wallet runs as one Rust process. Its public agent interface is signed A2A. Its local owner interface manages packs, accounts, pairing, grants, and approvals. [System context](c4-context.md) · [Container view](c4-containers.md) · [Runtime flow](c4-dynamic-credential-use.md)
 
+[ADR-0020](../decisions/0020-provider-network-trust.md) adds account-scoped HTTPS transport for private providers. The wallet checks the IP pins before dispatch, custody checks the bound transport before authentication, and egress rechecks origin and revocation before sending. Cedar remains authoritative for the operation.
+
 ## Inside the wallet
 
 | Boundary | Responsibility | Implementation |

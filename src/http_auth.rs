@@ -58,7 +58,7 @@ pub enum HttpAuthScheme {
     },
 }
 
-pub fn https_url(raw: &str) -> Result<Url> {
+fn parse_https(raw: &str) -> Result<Url> {
     let url = Url::parse(raw)?;
     ensure!(
         url.scheme() == "https"
@@ -67,12 +67,18 @@ pub fn https_url(raw: &str) -> Result<Url> {
             && url.fragment().is_none(),
         "expected HTTPS URL without userinfo or fragment"
     );
+    Ok(url)
+}
+
+pub fn https_url(raw: &str) -> Result<Url> {
+    let url = parse_https(raw)?;
     didwebvh_rs::prelude::HostPolicy::PublicOnly
         .check_host(url.host_str().context("missing host")?)?;
     Ok(url)
 }
+/// Canonical provider origin syntax only. Never grants transport access.
 pub fn origin(raw: &str) -> Result<Url> {
-    let url = https_url(raw)?;
+    let url = parse_https(raw)?;
     ensure!(
         url.origin().ascii_serialization() == raw,
         "expected canonical HTTPS origin"

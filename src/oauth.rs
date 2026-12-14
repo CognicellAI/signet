@@ -182,6 +182,7 @@ impl Flow {
                     .origin()
                     .ascii_serialization(),
                 auth: Box::new(auth),
+                network: None,
             },
         ))
     }

@@ -29,6 +29,7 @@ LOGIN_TTL = 5 * 60
 FORM_LIMIT = 3 * 1024 * 1024
 
 DESTINATIONS = {
+    "review-network": "accounts", "trust-network": "accounts", "revoke-network": "accounts",
     "inspect": "connect", "confirm": "connect", "oauth": "accounts", "add-account": "accounts",
     "delete-account": "accounts", "install-pack": "packs", "disconnect": "agents",
     "listings": "agents", "revoke": "grants", "approve": "approvals", "narrow": "approvals",
@@ -197,7 +198,7 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
             if not same_secret(get("csrf"), current.csrf):
                 return Response("Invalid form token", status_code=403)
             identifier = get("identifier")
-            if name in {"disconnect", "revoke", "delete-account", "delete-policy"}:
+            if name in {"disconnect", "revoke", "delete-account", "delete-policy", "revoke-network"}:
                 if not identifier or get("confirmation") != identifier:
                     raise ValueError("Confirmation must match the identifier exactly.")
             match name:
@@ -242,7 +243,25 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                             '<p>After the provider callback completes, return to Accounts and refresh.</p>')
                     return HTMLResponse(pages.page("Authorize provider", body, "accounts"))
                 case "add-account":
-                    await client.add_account(get("handle"), json_object(get("credential")))
+                    credential = json_object(get("credential"))
+                    access = get("access", "public")
+                    if "network" in credential:
+                        raise ValueError("Use the provider network fields below the credential.")
+                    if access in {"private", "loopback"}:
+                        credential["network"] = {
+                            "access": access, "allowed_addresses": get("addresses").split(),
+                            "ca_pem": get("ca_pem").strip() or None,
+                        }
+                    elif access != "public" or get("addresses") or get("ca_pem"):
+                        raise ValueError("Select private or loopback access for a pinned provider.")
+                    await client.add_account(get("handle"), credential)
+                case "review-network":
+                    review = await client.review_network(identifier)
+                    return HTMLResponse(pages.page("Review network access", pages.network_review(review, current.csrf), "accounts"))
+                case "trust-network":
+                    await client.trust_network(identifier, get("review_id"))
+                case "revoke-network":
+                    await client.revoke_network(identifier)
                 case "delete-account":
                     await client.delete_account(identifier)
                 case "install-pack":

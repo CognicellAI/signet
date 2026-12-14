@@ -115,6 +115,7 @@ pub struct DispatchResult {
 pub struct EgressClient {
     client: reqwest::Client,
     override_origin: Option<Url>,
+    bound: Option<Arc<crate::network::BoundTransport>>,
 }
 
 impl EgressClient {
@@ -136,6 +137,7 @@ impl EgressClient {
         Ok(Self {
             client,
             override_origin: None,
+            bound: None,
         })
     }
 
@@ -158,11 +160,45 @@ impl EgressClient {
         Ok(Self {
             client,
             override_origin: Some(parsed),
+            bound: None,
         })
+    }
+
+    pub(crate) async fn for_account(
+        &self,
+        connection: Option<crate::network::Connection>,
+    ) -> Result<Self> {
+        let Some(connection) = connection else {
+            return Ok(self.clone());
+        };
+        ensure!(
+            self.override_origin.is_none() && self.bound.is_none(),
+            "incompatible transport"
+        );
+        Ok(Self {
+            client: self.client.clone(),
+            override_origin: None,
+            bound: Some(Arc::new(connection.bind().await?)),
+        })
+    }
+
+    pub(crate) fn validate_http_auth(
+        &self,
+        request: &reqwest::Request,
+        network: Option<&crate::network::Network>,
+    ) -> Result<()> {
+        match (&self.bound, network) {
+            (Some(bound), Some(network)) => bound.validate(request, network),
+            (None, None) => crate::http_auth::https_url(request.url().as_str()).map(|_| ()),
+            _ => bail!("credential transport mismatch"),
+        }
     }
 
     /// Only the explicit loopback fixture transport may substitute its local server.
     pub async fn send(&self, mut request: reqwest::Request) -> Result<reqwest::Response> {
+        if let Some(bound) = &self.bound {
+            return bound.send(request).await;
+        }
         crate::http_auth::https_url(request.url().as_str())?;
         if let Some(base) = &self.override_origin {
             let mut url = base.clone();

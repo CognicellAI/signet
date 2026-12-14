@@ -9,7 +9,10 @@ import json
 import os
 import secrets
 import socket
+import ssl
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sys
 import time
 from pathlib import Path
@@ -118,9 +121,9 @@ class WalletFixture:
         }).encode()
         return {"proof_jws": self.proof(body), "payload_json": body.decode()}
 
-    def invoke(self, *, grant_id=None, calls=3, key=TARGET["key"]):
+    def invoke(self, *, grant_id=None, calls=3, key=TARGET["key"], operation=OPERATION, args=None):
         nonce = secrets.token_urlsafe(16)
-        payload = {"wallet_did": self.did, "request_id": nonce, "action": "invoke", "op": OPERATION, "args": TARGET | {"key": key}}
+        payload = {"wallet_did": self.did, "request_id": nonce, "action": "invoke", "op": operation, "args": args or TARGET | {"key": key}}
         if grant_id is not None:
             payload["grant_id"] = grant_id
         else:
@@ -355,3 +358,158 @@ def test_terminal_approve_narrow_deny_and_revoke(wallet):
     grant_id = asyncio.run(verify())
     subprocess.run([cli, "grants", "revoke", grant_id, *commands], check=True, timeout=10)
     assert wallet.invoke(grant_id=grant_id, key="second.csv").status_code == 403
+
+
+@pytest.fixture
+def tls_provider(tmp_path):
+    """An isolated provider with a fresh test CA. No system trust changes."""
+    def openssl(*args):
+        subprocess.run(["openssl", *args], cwd=tmp_path, check=True, stderr=subprocess.PIPE)
+
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Fixture CA",
+            "-keyout", "ca.key", "-out", "ca.pem", "-addext", "basicConstraints=critical,CA:TRUE")
+    openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=fixture",
+            "-keyout", "server.key", "-out", "server.csr")
+    (tmp_path / "extensions").write_text("subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n")
+    openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial",
+            "-days", "1", "-extfile", "extensions", "-out", "server.pem")
+    requests = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            requests.append((self.command, self.path, self.headers.get("Authorization")))
+            self.send_response(302)
+            self.send_header("Location", "/unexpected")
+            self.end_headers()
+
+        def do_POST(self):
+            requests.append((self.command, self.path, self.headers.get("Authorization")))
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            result = {"id": 7, "html_url": "https://git.example/comment/7"}
+            if self.path == "/mcp":
+                assert payload["method"] == "tools/call"
+                result = {"jsonrpc": "2.0", "id": payload["id"], "result": {"structuredContent": result}}
+            body = json.dumps(result).encode()
+            self.send_response(200 if self.path == "/mcp" else 201)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(tmp_path / "server.pem", tmp_path / "server.key")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"https://localhost:{server.server_port}", (tmp_path / "ca.pem").read_text(), requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_private_network_review_dispatch_and_handoff(wallet, tls_provider, tmp_path):
+    origin, ca, calls = tls_provider
+    manifest = json.loads((ROOT / "tests/fixtures/packs/github/github.issue.comment.v1.json").read_text())
+    manifest["origin"] = origin
+    path = tmp_path / "operation.json"
+    path.write_text(json.dumps(manifest))
+    wallet.stop()
+    wallet.command(wallet.wallet_dir, "manifest", "add", str(path))
+    mcp = manifest | {
+        "operation": "github.issue.mcp.v1", "transport": "mcp_http", "tool": "post",
+        "protocol_version": "2025-11-25", "path_template": "/mcp", "param_bindings": {}, "success_status": 200,
+        "upstream_output_schema": {"type": "object", "additionalProperties": False, "required": ["id", "html_url"],
+                                   "properties": {"id": {"type": "integer"}, "html_url": {"type": "string"}}},
+    }
+    path.write_text(json.dumps(mcp))
+    wallet.command(wallet.wallet_dir, "manifest", "add", str(path))
+    wallet.start()
+
+    addresses = sorted({a[4][0] for a in socket.getaddrinfo("localhost", 443, type=socket.SOCK_STREAM)})
+    network = {"access": "loopback", "allowed_addresses": addresses}
+    credential = {"type": "http_auth", "origin": origin, "provider": "github",
+                  "auth": {"scheme": "bearer", "token": "fixture-only"}}
+    target = {"owner": "org", "repo": "project", "issue": 1}
+
+    async def run():
+        async with wallet.owner() as owner:
+            with pytest.raises(OwnerError):
+                await owner.add_account("public", credential)
+            await owner.add_account("no-ca", credential | {"network": network})
+            await owner.add_account("git", credential | {"network": network | {"ca_pem": ca}})
+            await owner.add_account("wrong-name", credential | {
+                "origin": origin.replace("localhost", "127.0.0.1"),
+                "network": {"access": "loopback", "allowed_addresses": ["127.0.0.1"], "ca_pem": ca},
+            })
+            with pytest.raises(OwnerError):
+                await owner.review_network("wrong-name")
+            assert not calls
+            await owner.connect(wallet.envelope())
+            grant = await owner.create_grant({
+                "agent_did": wallet.agent_did, "credential_handle": "git", "op": manifest["operation"],
+                "target": target, "limit_calls": 5, "expires_at": int(time.time()) + 600,
+            })
+
+            def invoke():
+                return wallet.invoke(operation=manifest["operation"], grant_id=grant["id"],
+                                     args=target | {"body": "hello"}).json()["result"]["task"]["status"]["state"]
+
+            assert invoke() != "TASK_STATE_COMPLETED"
+            assert not calls
+            assert (await owner.grants())[0]["used_calls"] == 0
+            review = await owner.review_network("git")
+            assert sorted(review["addresses"]) == addresses and review["origin"] == origin
+            assert review["ca_sha256"] == hashlib.sha256(ca.encode()).hexdigest()
+            assert calls == [("HEAD", "/", None)]
+            with pytest.raises(OwnerError):
+                await owner.trust_network("git", "unreviewed")
+            confirmed = json.loads(wallet.command(wallet.wallet_dir, "--owner-url", wallet.owner_url + "/api/v1",
+                                                   "owner", "accounts", "trust-network", "git",
+                                                   "--review-id", review["review_id"]))
+            assert confirmed["network_approved"]
+            assert calls == [("HEAD", "/", None)] * 2
+            with pytest.raises(OwnerError):
+                await owner.review_network("no-ca")
+            assert invoke() == "TASK_STATE_COMPLETED"
+            assert calls[-1] == ("POST", "/repos/org/project/issues/1/comments", "Bearer fixture-only")
+            await owner.revoke_network("git")
+            with pytest.raises(OwnerError):
+                await owner.trust_network("git", review["review_id"])
+            assert invoke() != "TASK_STATE_COMPLETED"
+            assert len(calls) == 3
+            assert (await owner.grants())[0]["used_calls"] == 1
+            await owner.trust_network("git", (await owner.review_network("git"))["review_id"])
+        wallet.stop()
+        wallet.start()
+        async with wallet.owner() as owner:
+            assert (await owner.review_network("git"))["approved"]
+            old = (await owner.review_network("git"))["review_id"]
+        wallet.stop()
+        bundle = tmp_path / "handoff.age"
+        wallet.command(wallet.wallet_dir, "export", str(bundle), "--handoff")
+        wallet.wallet_dir = tmp_path / "destination"
+        wallet.command(wallet.wallet_dir, "restore", str(bundle), "--resume-handoff")
+        wallet.start()
+        async with wallet.owner() as owner:
+            before = len(calls)
+            assert invoke() != "TASK_STATE_COMPLETED"
+            assert len(calls) == before
+            with pytest.raises(OwnerError):
+                await owner.trust_network("git", old)
+            review = await owner.review_network("git")
+            assert not review["approved"]
+            await owner.trust_network("git", review["review_id"])
+            assert invoke() == "TASK_STATE_COMPLETED"
+            assert (await owner.grants())[0]["used_calls"] == 2
+            mcp_grant = await owner.create_grant({
+                "agent_did": wallet.agent_did, "credential_handle": "git", "op": mcp["operation"],
+                "target": target, "limit_calls": 1, "expires_at": int(time.time()) + 600,
+            })
+            result = wallet.invoke(operation=mcp["operation"], grant_id=mcp_grant["id"],
+                                   args=target | {"body": "hello"}).json()
+            assert result["result"]["task"]["status"]["state"] == "TASK_STATE_COMPLETED"
+            assert calls[-1] == ("POST", "/mcp", "Bearer fixture-only")
+
+    asyncio.run(run())

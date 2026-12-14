@@ -138,6 +138,15 @@ class OwnerClient:
     async def add_account(self, handle: str, credential: m.Document) -> m.Account:
         return await self._json("POST", "accounts", body={"handle": handle, "credential": credential})
 
+    async def review_network(self, handle: str) -> m.Document:
+        return await self._json("POST", f"accounts/{segment(handle)}/network/preview")
+
+    async def trust_network(self, handle: str, review_id: str) -> m.Document:
+        return await self._json("POST", f"accounts/{segment(handle)}/network", body={"review_id": review_id})
+
+    async def revoke_network(self, handle: str) -> m.Document:
+        return await self._json("DELETE", f"accounts/{segment(handle)}/network")
+
     async def delete_account(self, handle: str) -> None:
         await self._request("DELETE", f"accounts/{segment(handle)}")
 

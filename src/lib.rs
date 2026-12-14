@@ -3,6 +3,7 @@ pub mod a2a;
 pub mod custody;
 pub mod discovery;
 pub mod identity;
+pub mod network;
 pub mod owner;
 pub mod owner_cli;
 pub mod pdp;

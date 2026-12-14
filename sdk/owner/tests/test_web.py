@@ -111,3 +111,51 @@ def test_steps_with_existing_grants_discovery_listings_and_revocation_notice():
         picker = browser.get("/agents", params={"did": agent["did"]}).text
         assert "stripe.refund.create.v1" in picker and "ineligible.op" not in picker
         assert "Previously issued capabilities remain usable until they expire" in browser.get("/grants").text
+
+
+def test_network_review_requires_explicit_confirmation_and_supports_revocation():
+    import json
+
+    approved = False
+    calls = []
+
+    async def owner(request):
+        nonlocal approved
+        path = request.url.path.removeprefix("/api/v1/")
+        if request.method == "GET" and path == "accounts":
+            return httpx.Response(200, json={"accounts": [
+                {"handle": "home", "provider": "git", "operations": [], "network_approved": approved},
+            ]})
+        calls.append((request.method, path))
+        if path == "accounts/home/network/preview":
+            return httpx.Response(200, json={
+                "provider": "git", "handle": "home", "origin": "https://git.example:8443",
+                "access": "private", "addresses": ["10.0.0.7"], "ca_sha256": "fingerprint", "review_id": "abc",
+            })
+        assert path == "accounts/home/network"
+        if request.method == "POST":
+            assert json.loads(request.content) == {"review_id": "abc"}
+            approved = True
+        else:
+            assert request.method == "DELETE"
+            approved = False
+        return httpx.Response(200, json={"network_approved": approved})
+
+    sdk = OwnerClient("test-token", transport=httpx.MockTransport(owner))
+    with TestClient(make_app(sdk, 8092, "test-login"), base_url=ORIGIN) as browser:
+        headers = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
+        assert browser.post("/login", data={"login": "test-login"}, headers=headers).status_code == 204
+        page = browser.get("/accounts")
+        assert "Blocked pending review" in page.text
+        csrf = re.search(r'name="csrf" value="([^"]+)"', page.text)[1]
+        data = {"identifier": "home", "csrf": csrf}
+        review = browser.post("/actions/review-network", data=data, headers=headers)
+        assert all(term in review.text for term in ["https://git.example:8443", "10.0.0.7", "fingerprint", "Trust this connection"])
+        assert calls == [("POST", "accounts/home/network/preview")]
+        assert 'name="review_id" value="abc"' in review.text
+        page = browser.post("/actions/trust-network", data=data | {"review_id": "abc"}, headers=headers)
+        assert "Revoke network access" in page.text and approved
+        assert browser.post("/actions/revoke-network", data=data, headers=headers).status_code == 400
+        assert approved
+        page = browser.post("/actions/revoke-network", data=data | {"confirmation": "home"}, headers=headers)
+        assert "Blocked pending review" in page.text and not approved

@@ -189,7 +189,19 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
         &STANDARD.decode(b.wallet_age)?,
         false,
     )?;
-    let audit_vault = Vault::open(&path.join("wallet.age"), pass)?;
+    let mut audit_vault = Vault::open(&path.join("wallet.age"), pass)?;
+    // Approval is local to the source network. Rotate even pending reviews.
+    let mut changed = false;
+    for credential in audit_vault.credentials.values_mut() {
+        if let Some(network) = credential.network_mut() {
+            network.reset(false);
+            credential.validate()?;
+            changed = true;
+        }
+    }
+    if changed {
+        audit_vault.save(&path.join("wallet.age"), pass, false)?;
+    }
     let key = audit_vault.identity.as_ref().context("missing identity")?;
     ensure!(key.did == b.wallet, "bundle identity mismatch");
     let hist = identity::validate_history(&key.did, &key.history)?;
@@ -222,7 +234,7 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
             .context("missing AuthZEN credential")?;
         credential.validate()?;
         ensure!(
-            matches!(credential,crate::vault::Credential::HttpAuth{provider,origin,auth}
+            matches!(credential,crate::vault::Credential::HttpAuth{provider,origin,auth,network:None}
                 if provider=="authzen" && auth.kind()=="bearer" &&
                 crate::http_auth::https_url(origin)?.origin()==remote.pdp_url.origin()),
             "invalid AuthZEN credential binding"

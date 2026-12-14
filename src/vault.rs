@@ -12,6 +12,9 @@ pub enum Credential {
         provider: String,
         origin: String,
         auth: Box<crate::http_auth::HttpAuthScheme>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[zeroize(skip)]
+        network: Option<Box<crate::network::Network>>,
     },
     Stripe {
         api_key: Zeroizing<String>,
@@ -32,9 +35,34 @@ pub struct AccountSummary {
     pub handle: String,
     pub provider: String,
     pub operations: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_approved: Option<bool>,
 }
 
 impl Credential {
+    pub(crate) fn connection(&self) -> Option<crate::network::Connection> {
+        match self {
+            Self::HttpAuth {
+                provider,
+                origin,
+                network: Some(network),
+                ..
+            } => Some(crate::network::Connection {
+                provider: provider.clone(),
+                origin: origin.clone(),
+                network: (**network).clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn network_mut(&mut self) -> Option<&mut crate::network::Network> {
+        match self {
+            Self::HttpAuth { network, .. } => network.as_deref_mut(),
+            _ => None,
+        }
+    }
+
     pub fn provider_kind(&self) -> &str {
         match self {
             Self::HttpAuth { provider, .. } => provider,
@@ -50,12 +78,22 @@ impl Credential {
                 provider,
                 origin,
                 auth,
+                network,
             } => {
                 ensure!(
                     crate::identity::valid_request_id(provider),
                     "invalid provider"
                 );
-                crate::http_auth::origin(origin)?;
+                if let Some(network) = network {
+                    ensure!(
+                        provider != "authzen" && auth.kind() != "oauth2",
+                        "public-only infrastructure"
+                    );
+                    network.validate(origin)?;
+                } else {
+                    crate::http_auth::origin(origin)?;
+                    crate::http_auth::https_url(origin)?;
+                }
                 if let crate::http_auth::HttpAuthScheme::OAuth2 { client, .. } = auth.as_ref()
                     && let Some(resource) = &client.resource
                 {
@@ -219,7 +257,7 @@ impl Vault {
         Self::write_encrypted(path, &bytes, create)
     }
 
-    pub fn insert(&mut self, id: String, value: Credential) -> Result<()> {
+    pub fn insert(&mut self, id: String, mut value: Credential) -> Result<()> {
         ensure!(
             !id.is_empty()
                 && id.len() <= 80
@@ -230,6 +268,9 @@ impl Vault {
             "invalid or duplicate credential handle"
         );
         value.validate()?;
+        if let Some(network) = value.network_mut() {
+            network.initialize()?;
+        }
         self.credentials.insert(id, value);
         Ok(())
     }
