@@ -55,7 +55,7 @@ Active standing grants also make their covered operations visible in `GetExtende
 | Check a decision | Query `GET /api/v1/tasks` or stream `GET /api/v1/events` (SSE) and match `task_id`, `op`, `grant_id`, and `reason_code`. |
 | Approve or narrow a pending task | Call `POST /api/v1/tasks/{id}/approve` with `credential_handle` and optional tighter `limit_calls`, `budget_max`, `expires_in`, `target`, and `step_up` (`false` enables unattended reuse). |
 | Deny a pending task | Call `POST /api/v1/tasks/{id}/deny`. |
-| Add dynamic time, origin, or spend rules | Install a Rego module via `POST /api/v1/policies` or configure AuthZEN in `PUT /api/v1/settings` ([policies](policies.md)). |
+| Add dynamic time, origin, or spend rules | Install a Cedar rule via `POST /api/v1/policies` or configure AuthZEN in `PUT /api/v1/settings` ([policies](policies.md)). |
 | End one authorization | Call `POST /api/v1/grants/{id}/revoke`. Other grants remain independent. |
 | End an agent relationship | Call `POST /api/v1/agents/{did}/disconnect` (revokes all grants for that agent and clears its `operation_listings`). |
 | Remove a provider account | Call `DELETE /api/v1/accounts/{handle}` (removes the credential and revokes linked grants; revoke at the provider separately). |

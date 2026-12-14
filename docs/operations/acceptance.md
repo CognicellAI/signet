@@ -2,6 +2,12 @@
 
 The [P0 proposal coverage record](p0-proposal-coverage.md) lists the six implementations, local checks, artifact digests and outstanding acceptance gates.
 
+## Authoritative Cedar PDP · 14 December 2026
+
+The [follow-up measurements](../../experiments/authoritative-pdp/cutover/follow-up.md) compare the prototype and production evaluator in the same executable. The size and latency checks passed. Peak RSS remains above the original isolated target.
+
+The [ADR-0019 cutover report](../../experiments/authoritative-pdp/cutover/README.md) maps the proposal gates to tests and records the mock pack checks, release size, latency and memory measurements.
+
 ## MCP and TypeScript caller interoperability · 10 December 2026
 
 The local integration test pairs a disposable caller with a Rust wallet and a counted HTTP provider. An MCP client discovers the listed operation, requests a bounded grant, receives `TASK_STATE_AUTH_REQUIRED`, and retrieves the completed task after owner approval. The Node client verifies the same wallet and retries the MCP invocation using the original business request ID. Both callers receive the same task and the provider read count stays at one. A fresh request increments the count to two. Changing the target under the grant returns HTTP 403. Revoking the grant also produces HTTP 403 on a fresh request for the original target. [Shared-wallet test](../../tests/callers/test_interop.py) · [CI reproduction](../../.github/workflows/ci.yml)

@@ -109,6 +109,8 @@ async def approvals_page(client: OwnerClient, csrf: str, did: str) -> str:
             continue
         grant = by_grant.get(task.get("grant_id"))
         review = review_task(task, by_did.get(task["iss"]), grant, by_task.get(task_id))
+        if task.get("decision"):
+            review.append(("Authorization decision", json.dumps(task["decision"], indent=2)))
         scope = hidden("identifier", task_id)
         handles = [account["handle"] for account in accounts if task.get("op") in account["operations"]]
         if task.get("grant_id"):
@@ -243,43 +245,64 @@ async def grants_page(client: OwnerClient, csrf: str, did: str) -> str:
         notice = ""
         if grant["op"] in target_enforced:
             notice = "<p>Revocation stops future issuance. Previously issued capabilities remain usable until they expire.</p>"
+        usage += '<details><summary>Grant permit and pinned policies</summary>'
+        usage += f'<pre>{e(grant.get("permit_source", ""))}</pre>'
+        usage += details([("Revision", grant.get("version")), ("Permit digest", grant.get("permit_digest")),
+                          ("Unit", grant.get("budget_unit")), ("Attachments", json.dumps(grant.get("attachments", [])))])
+        usage += "</details>"
         cards.append(f'<article><h2>{e(grant["op"])}</h2><code>{e(grant["id"])}</code>{usage}{bar}{notice}{actions}</article>')
-    return "".join(cards) or "<p>No grants have been issued.</p>"
+    active = [{"grant_id": g["id"], "grant_revision": g.get("version"), "attachments": g.get("attachments", [])}
+              for g in grants if not g["revoked"]]
+    create = form("create-grant", csrf, textarea("grant", "New grant JSON with optional attachments", required=True),
+                  "Confirm grant")
+    rebind = form("rebind", csrf, textarea("changes", "Replace attachments for the listed grants", json.dumps(active, indent=2)),
+                  "Confirm all listed changes")
+    return ("".join(cards) or "<p>No grants have been issued.</p>") + "<h2>New grant</h2>" + create + (
+        "<h2>Review policy bindings</h2><p>Remove unchanged rows. Each listed grant advances one revision.</p>" + rebind if active else "")
 
 
 def policy_editor(csrf: str, row: dict[str, Any] | None = None, sample: str = "") -> str:
     row = row or {}
     editor = (
         field("policy_id", "Policy ID", row.get("policy_id", ""))
-        + textarea("source", "Rego source", row.get("source", ""))
-        + checkbox("enabled", "Enabled", row.get("enabled", True))
+        + field("policy_revision", "Immutable revision (required for step-up)", row.get("policy_revision", ""))
+        + textarea("source", "Cedar source", row.get("source", ""))
+        + checkbox("enabled", "Apply wallet-wide", row.get("enabled", True))
         + '<details><summary>Dry-run policy</summary>'
         + textarea("input", "Sample PDP input JSON", sample)
         + '<button type="submit" formaction="/actions/simulate">Simulate</button></details>'
     )
-    return form("save-policy", csrf, editor, "Save policy")
+    return form("save-policy", csrf, editor, "Confirm policy revision")
 
 
 async def policies_page(client: OwnerClient, csrf: str, did: str) -> str:
-    policies, wallet = await asyncio.gather(client.policies(), client.wallet())
+    policies, wallet, grants = await asyncio.gather(client.policies(), client.wallet(), client.grants())
+    def affected(row: dict[str, Any]) -> str:
+        ids = [g["id"] for g in grants if row["enabled"] or any(
+            b["policy_id"] == row["policy_id"] and b["policy_revision"] == row["policy_revision"]
+            for b in g.get("attachments", []))]
+        return e(", ".join(ids) or "None")
     authorization = wallet["authorization"]
     authzen = authorization.get("authzen") or {}
     configured = (
         textarea("wallet_labels", "Wallet labels JSON", json.dumps(authorization["wallet_labels"], indent=2))
         + textarea("agent_labels", "Agent labels JSON", json.dumps(authorization["agent_labels"], indent=2))
-        + select("pdp_mode", "Policy engine", ["rego", "authzen"], "authzen" if authzen else "rego")
+        + select("pdp_mode", "Local Cedar or Cedar with AuthZEN veto", ["cedar", "authzen"], "authzen" if authzen else "cedar")
         + field("pdp_url", "AuthZEN endpoint", authzen.get("pdp_url", ""))
         + checkbox("pdp_discover", "Discover AuthZEN configuration", authzen.get("discover", False))
         + field("pdp_credential_handle", "AuthZEN credential handle", authzen.get("credential_handle") or "")
-        + checkbox("pdp_wallet_extensions", "Send wallet extensions", authzen.get("wallet_extensions", False))
     )
     cards = "".join(
-        f'<article><h2>{e(row["policy_id"])}</h2>{policy_editor(csrf, row)}'
+        f'<article><h2>{e(row["policy_id"])}@{e(row["policy_revision"])}</h2><p>Affected grants · {affected(row)}</p>{policy_editor(csrf, row)}'
         f'{destructive("delete-policy", csrf, row["policy_id"], "Delete policy")}</article>'
         for row in policies
     )
     return (
-        cards + "<h2>New Rego policy</h2>" + policy_editor(csrf)
+        "<p>Wallet-wide changes affect all current and future grants. Current grants · "
+        + e(", ".join(g["id"] for g in grants) or "None")
+        + "</p><p>Use a new revision to change a rule. Attached grants stay pinned until rebound. "
+        "Deletion removes every revision of the ID and is blocked while referenced.</p>"
+        + cards + "<h2>New Cedar policy</h2>" + policy_editor(csrf)
         + "<h2>Policy settings</h2>" + form("settings", csrf, configured, "Save settings")
     )
 

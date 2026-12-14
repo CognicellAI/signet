@@ -47,8 +47,7 @@ async fn signed_bridge_approval_budget_preflight_digest_and_transfer() -> Result
         .push(json!("units"));
     m["param_bindings"]["units"] = json!({"in":"query"});
     m["budget_field"] = json!("units");
-    m["grant_target_schema"]["properties"]["threshold"] = json!({"type":"integer","minimum":0});
-    m["step_up_rules"] = json!([{"op":"step_up_above","arg":"units","target":"threshold"}]);
+    m["budget_unit"] = json!("units");
     m["preflight"] = json!({"method":"GET","path":"/capacity","assertions":[{"pointer":"/available","op":"gte","arg":"units"}]});
     let bytes = serde_json::to_vec(&m)?;
     let digest = install(&wd, &w, &bytes).await?;
@@ -78,7 +77,9 @@ async fn signed_bridge_approval_budget_preflight_digest_and_transfer() -> Result
     )
     .await?;
     browser_connect(&svc, &b, "https://bob.example", "test").await?;
-    let target = json!({"owner":"acme","repo":"app","issue":42,"threshold":3});
+    let target = json!({"owner":"acme","repo":"app","issue":42});
+    svc.store.publish_policy("units",Some("rev1"),r#"@effect("step_up")
+        forbid(principal,action,resource) when { context.cost.amount > 3 && !context.approved_step_ups.contains("units@rev1") };"#,true).await?;
     let grant=svc.create_grant(&serde_json::from_value(json!({"agent_did":b.did,"credential_handle":"alice","op":COMMENT,"target":target,"limit_calls":10,"budget_max":8,"expires_at":identity::now()+600}))?).await?;
     assert_eq!(grant.manifest_sha256.as_deref(), Some(digest.as_str()));
     let base = format!("http://{}", spawn_public_a2a(svc.clone()).await?);
@@ -300,7 +301,18 @@ async fn pinned_mcp_result_gate_and_preflight_block() -> Result<()> {
         ))
         .await?;
         let r = a
-            .execute(svc.custody.as_ref(), &e, "alice", None, &target, &args, 60)
+            .execute(
+                svc.custody.as_ref(),
+                &e,
+                "alice",
+                None,
+                &target,
+                &args,
+                signet_core::providers::DispatchBounds {
+                    remaining_seconds: 60,
+                    max_response_bytes: 65536,
+                },
+            )
             .await;
         if ok {
             assert_eq!(
@@ -316,7 +328,18 @@ async fn pinned_mcp_result_gate_and_preflight_block() -> Result<()> {
     let a = DeclarativeAdapter::parse(&serde_json::to_vec(&m)?)?;
     let e = mock(Router::new().route("/check", get(|| async { Json(json!({"id":2})) }))).await?;
     let err = a
-        .execute(svc.custody.as_ref(), &e, "alice", None, &target, &args, 60)
+        .execute(
+            svc.custody.as_ref(),
+            &e,
+            "alice",
+            None,
+            &target,
+            &args,
+            signet_core::providers::DispatchBounds {
+                remaining_seconds: 60,
+                max_response_bytes: 65536,
+            },
+        )
         .await
         .err()
         .unwrap();
@@ -648,23 +671,20 @@ fn manifest_schema_jcs_grant_bounds_and_header_validation() -> Result<()> {
     assert!(a.validate_approval_target(&target, &wide).is_err());
     wide["max_amount_cents"] = json!(300);
     a.validate_approval_target(&target, &wide)?;
-    assert!(a.evaluate_grant(&wide, &args).is_err());
+    assert_eq!(a.extract_facts(&args)?.budget_amount, 450);
     let mut m: Value = serde_json::from_str(COMMENT_DOC)?;
-    m["target_matchers"][1]["op"] = json!("prefix");
-    m["grant_target_schema"]["properties"]["owner"] =
-        json!({"type":"array","items":{"type":"string"}});
-    m["target_matchers"][0]["op"] = json!("in_grant_array");
-    let adapter = DeclarativeAdapter::parse(&serde_json::to_vec(&m)?)?;
+    m["target_matchers"] = json!([{"op":"prefix","arg":"repo","target":"repo"}]);
+    assert!(DeclarativeAdapter::parse(&serde_json::to_vec(&m)?).is_err());
+    let adapter = DeclarativeAdapter::parse(COMMENT_DOC.as_bytes())?;
     let args = json!({"owner":"acme","repo":"web-ui","issue":1,"body":"hello"});
-    let target = json!({"owner":["acme","internal"],"repo":"web-","issue":1});
-    adapter.evaluate_grant(&target, &args)?;
     assert_eq!(
-        adapter.audit_execution_target(&args).as_deref(),
+        adapter.extract_facts(&args)?.target_ref.as_deref(),
         Some("github:issue:acme/web-ui#1")
     );
-    let mut wrong = args.clone();
+    let scope = adapter.invocation_target(&args)?;
+    let mut wrong = scope.clone();
     wrong["owner"] = json!("other");
-    assert!(adapter.evaluate_grant(&target, &wrong).is_err());
+    assert!(adapter.validate_approval_target(&scope, &wrong).is_err());
     Ok(())
 }
 
@@ -788,10 +808,15 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
         };
         let grant = svc
             .create_grant(&NewGrant {
+                attachments: vec![],
                 op: op.into(),
                 agent_did: bob.did.clone(),
                 credential_handle: credential_handle.into(),
-                target: json!({"max_amount_cents":25,"currency":"usd"}),
+                target: if op == MCP_REFUND {
+                    json!({"amount_cents":25,"currency":"usd"})
+                } else {
+                    json!({"max_amount_cents":25,"currency":"usd"})
+                },
                 step_up: true,
                 limit_calls: 1,
                 budget_max: Some(25),
@@ -1010,7 +1035,18 @@ async fn manifest_author_controls_linear_issue_mapping_across_mcp_sessions() -> 
     let read = registry.get("linear.issue.read.v3")?;
     let args = json!({"team":"example","title":"Sample issue"});
     let result = create
-        .execute(svc.custody.as_ref(), &e, "alice", None, &args, &args, 60)
+        .execute(
+            svc.custody.as_ref(),
+            &e,
+            "alice",
+            None,
+            &args,
+            &args,
+            signet_core::providers::DispatchBounds {
+                remaining_seconds: 60,
+                max_response_bytes: 65536,
+            },
+        )
         .await?
         .payload;
     assert_eq!(
@@ -1018,7 +1054,20 @@ async fn manifest_author_controls_linear_issue_mapping_across_mcp_sessions() -> 
         json!({"id":"DEMO-42","title":"Sample issue","url":"https://example.org/issue/DEMO-42"})
     );
     let args = json!({"id":result["id"]});
-    let invoke = || read.execute(svc.custody.as_ref(), &e, "alice", None, &args, &args, 60);
+    let invoke = || {
+        read.execute(
+            svc.custody.as_ref(),
+            &e,
+            "alice",
+            None,
+            &args,
+            &args,
+            signet_core::providers::DispatchBounds {
+                remaining_seconds: 60,
+                max_response_bytes: 65536,
+            },
+        )
+    };
     assert_eq!(invoke().await?.payload, result);
     let drift = invoke().await.expect_err("missing declared ID must fail");
     assert!(drift.to_string().contains("missing required property"));
@@ -1050,7 +1099,18 @@ async fn manifest_author_controls_linear_issue_mapping_across_mcp_sessions() -> 
     let revision = DeclarativeAdapter::parse(&serde_json::to_vec(&revised)?)?;
     assert_ne!(revision.manifest_digest(), read.manifest_digest());
     let revised_output = revision
-        .execute(svc.custody.as_ref(), &e, "alice", None, &args, &args, 60)
+        .execute(
+            svc.custody.as_ref(),
+            &e,
+            "alice",
+            None,
+            &args,
+            &args,
+            signet_core::providers::DispatchBounds {
+                remaining_seconds: 60,
+                max_response_bytes: 65536,
+            },
+        )
         .await?;
     assert_eq!(revised_output.payload["identifier"], "decoy");
     assert_eq!(invocations.load(Ordering::SeqCst), 4);
@@ -1318,5 +1378,72 @@ async fn authenticated_catalog_is_wallet_caller_and_request_bound() -> Result<()
     browser_connect(&a, &bob, "https://finbrief.example", "alice").await?;
     let (_, card, digest) = discover(addr, alice.did.clone()).await?;
     assert!(verify_card(&card, &ah, &bob.did, &digest)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn replacement_manifest_keeps_native_grant_history_portable() -> Result<()> {
+    use signet_core::policy::PolicyStore;
+    let dir = tempdir()?;
+    let wd = dir.path().join("wallet");
+    let wallet = init_wallet_dir(&wd, "https://alice.example", false).await?;
+    let agent = LocalIdentity::create("https://agent.example", false).await?;
+    write_mirror(dir.path(), &agent.did, &agent.history)?;
+    let service = runtime::open_with_config(
+        &wd,
+        pass(),
+        RuntimeConfig {
+            history_dir: Some(dir.path().into()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    browser_connect(&service, &agent, "https://app.example", "fixture").await?;
+    let grant = service
+        .store
+        .create_grant(
+            &NewGrant {
+                agent_did: agent.did.clone(),
+                credential_handle: "github".into(),
+                op: COMMENT.into(),
+                target: json!({"owner":"example","repo":"demo","issue":7}),
+                pinned_kid: None,
+                limit_calls: 2,
+                budget_max: None,
+                expires_at: identity::now() + 3600,
+                step_up: false,
+                approval_ttl: 300,
+                attachments: vec![],
+            },
+            &signet_core::providers::CapabilityRegistry::default(),
+        )
+        .await?;
+    service.revoke_grant(&grant.id).await?;
+    drop(service);
+    install(&wd, &wallet, COMMENT_DOC.as_bytes()).await?;
+    let bundle = dir.path().join("move");
+    signet_core::transfer::export(&wd, &bundle, &pass(), true).await?;
+    let dest = dir.path().join("dest");
+    signet_core::transfer::restore(&dest, &bundle, &pass(), true).await?;
+    let store = SqlitePolicyStore::open(
+        &dest.join("policy.sqlite"),
+        wallet.did.clone(),
+        wallet.scid()?,
+        None,
+    )
+    .await?;
+    let history = store.grant_revisions(&grant.id).await?;
+    assert_eq!(history.len(), 2);
+    assert!(history[1].revoked);
+    assert_eq!(history[0].permit_digest, grant.permit_digest);
+    assert!(history.iter().all(|g| g.manifest_sha256.is_none()));
+    assert!(
+        store
+            .capability_registry()
+            .await?
+            .get(COMMENT)?
+            .manifest_digest()
+            .is_some()
+    );
     Ok(())
 }

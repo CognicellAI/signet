@@ -239,7 +239,7 @@ fn schema(doc: &Value, v: &Value, depth: usize, budget: &mut usize) -> Result<Va
     Ok(s)
 }
 fn draft() -> Value {
-    json!({"version":1,"operation":"TODO","provider":"TODO","transport":"http","auth_scheme":"TODO","redirects":false,"supports_idempotency_key":false,"idempotency_header":null,"param_bindings":{},"input_schema":closed(),"grant_target_schema":"TODO","target_matchers":"TODO","budget_field":"TODO","step_up_rules":"TODO","target_ref_template":"TODO","output_schema":"TODO","output_projection":"TODO"})
+    json!({"version":1,"operation":"TODO","provider":"TODO","transport":"http","auth_scheme":"TODO","redirects":false,"supports_idempotency_key":false,"idempotency_header":null,"param_bindings":{},"input_schema":closed(),"required_scope_fields":"TODO","budget_field":"TODO","budget_unit":"TODO","target_ref_template":"TODO","output_schema":"TODO","output_projection":"TODO"})
 }
 /// Parameters the wallet injects from sealed custody; never caller inputs.
 fn credential_parameter(name: &str) -> bool {
@@ -655,16 +655,16 @@ mod tests {
                 "provider",
                 "auth_scheme",
                 "budget_field",
-                "grant_target_schema",
-                "target_matchers",
-                "step_up_rules",
+                "required_scope_fields",
+                "budget_unit",
                 "target_ref_template",
                 "output_projection",
                 "output_schema",
             ] {
                 m[k] = overlay[k].clone();
             }
-            m["target_matchers"][2]["arg"] = json!("issue_number");
+            m["required_scope_fields"][2] = json!("issue_number");
+            m["target_ref_template"] = json!("github:issue:{owner}/{repo}#{issue_number}");
             DeclarativeAdapter::parse(&serde_json::to_vec(&m)?)?;
         }
         Ok(())

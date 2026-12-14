@@ -30,13 +30,12 @@ use crate::{
     vault::{AccountSummary, Credential, Vault, ensure_owner_only_dir},
 };
 use age::secrecy::SecretString;
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    fs,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -236,7 +235,6 @@ pub struct WalletService {
     pub public_history: std::sync::RwLock<String>,
     pub history_dir: Option<PathBuf>,
     pub owner_token: String,
-    instance_lock: std::sync::Mutex<Option<fs::File>>,
     events: broadcast::Sender<WalletEvent>,
     notifier: Arc<dyn ApprovalNotifier>,
     refresh_gate: Mutex<DidRefreshGate>,
@@ -360,7 +358,7 @@ impl WalletService {
     }
 
     pub fn release_instance_lock(&self) {
-        if let Ok(mut guard) = self.instance_lock.lock() {
+        if let Ok(mut guard) = self.pack_store.instance_lock.lock() {
             let _ = guard.take();
         }
     }
@@ -1622,14 +1620,26 @@ impl WalletService {
             &fallback
         };
         let args = task
-            .payload
-            .get("args")
-            .ok_or_else(|| anyhow!("task missing args"))?;
+            .normalized_args
+            .as_ref()
+            .context("missing authorized arguments")?;
+        let decision = task
+            .decision
+            .as_ref()
+            .context("missing committed decision")?;
+        ensure!(
+            decision.verdict == crate::pdp::PdpVerdict::Allow
+                && decision.selected_grant_id.as_deref() == Some(gid)
+                && decision.grant_revision == Some(grant.version)
+                && decision.request_digest == task.canonical_request_digest,
+            "invalid dispatch binding"
+        );
         let adapter = registry.get(op)?;
         let provider = adapter.provider_kind();
         let remaining_seconds = grant.expires_at.saturating_sub(identity::now()).max(0) as u64;
-        let remaining_seconds = task
-            .effective_ttl_secs
+        let remaining_seconds = decision
+            .mandatory_bounds
+            .max_artifact_ttl
             .map_or(remaining_seconds, |max| remaining_seconds.min(max));
         let idem_key = adapter.meta().supports_idempotency_key.then(|| {
             identity::sha256_hex(
@@ -1640,6 +1650,10 @@ impl WalletService {
         let child = trace.child();
         let start_ns = now_unix_ns();
         let exec_res = async {
+            let _lease = self
+                .pack_store
+                .writer_lease()
+                .context(crate::providers::BeforeDispatch("writer_unavailable"))?;
             ensure!(
                 remaining_seconds > 0,
                 crate::providers::BeforeDispatch("grant_expired")
@@ -1663,7 +1677,13 @@ impl WalletService {
                     idem_key.as_deref(),
                     &grant.target,
                     args,
-                    remaining_seconds,
+                    crate::providers::DispatchBounds {
+                        remaining_seconds,
+                        max_response_bytes: decision
+                            .mandatory_bounds
+                            .max_response_bytes
+                            .unwrap_or(crate::providers::RESPONSE_LIMIT),
+                    },
                 )
                 .await
         }
@@ -2516,6 +2536,10 @@ pub async fn open_with_config(
 
     let (notifier, events) = BroadcastWebhookNotifier::new(config.approval_webhook)?;
     let registry = sqlite.capability_registry().await?;
+    *sqlite
+        .instance_lock
+        .lock()
+        .map_err(|_| anyhow!("writer lock unavailable"))? = Some(Arc::new(instance_lock));
     let sqlite = Arc::new(sqlite);
     Ok(Arc::new(WalletService {
         store: sqlite.clone(),
@@ -2527,7 +2551,6 @@ pub async fn open_with_config(
         public_history: std::sync::RwLock::new(public_history),
         history_dir: config.history_dir,
         owner_token: identity::nonce(),
-        instance_lock: std::sync::Mutex::new(Some(instance_lock)),
         events,
         notifier: Arc::new(notifier),
         refresh_gate: Mutex::new(DidRefreshGate::default()),

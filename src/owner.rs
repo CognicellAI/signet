@@ -58,7 +58,6 @@ struct UpdateSettingsRequest {
     pdp_url: Option<url::Url>,
     pdp_discover: Option<bool>,
     pdp_credential_handle: Option<String>,
-    pdp_wallet_extensions: Option<bool>,
     wallet_labels: Option<crate::pdp::Labels>,
     agent_labels: Option<std::collections::BTreeMap<String, crate::pdp::Labels>>,
 }
@@ -66,13 +65,14 @@ struct UpdateSettingsRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum PdpMode {
-    Rego,
+    Cedar,
     Authzen,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PutPolicy {
+    policy_revision: Option<String>,
     policy_id: String,
     source: String,
     #[serde(default = "default_enabled")]
@@ -240,11 +240,9 @@ async fn apply_settings(
     if let Some(labels) = req.agent_labels {
         next.agent_labels = labels;
     }
-    let remote_configured = req.pdp_url.is_some()
-        || req.pdp_discover.is_some()
-        || req.pdp_credential_handle.is_some()
-        || req.pdp_wallet_extensions.is_some();
-    if matches!(req.pdp_mode, Some(PdpMode::Rego)) {
+    let remote_configured =
+        req.pdp_url.is_some() || req.pdp_discover.is_some() || req.pdp_credential_handle.is_some();
+    if matches!(req.pdp_mode, Some(PdpMode::Cedar)) {
         anyhow::ensure!(!remote_configured, "remote settings require AuthZEN");
         next.authzen = None;
     } else if remote_configured || matches!(req.pdp_mode, Some(PdpMode::Authzen)) {
@@ -278,10 +276,6 @@ async fn apply_settings(
             access_evaluation_endpoint: endpoint,
             discover,
             credential_handle,
-            wallet_extensions: req
-                .pdp_wallet_extensions
-                .or_else(|| old.map(|c| c.wallet_extensions))
-                .unwrap_or(false),
         });
     }
     service
@@ -347,6 +341,35 @@ async fn list_policies(State(st): State<OwnerState>) -> Response {
     }
 }
 
+async fn grant_revisions(State(st): State<OwnerState>, Path(id): Path<String>) -> Response {
+    match st.service.store.grant_revisions(&id).await {
+        Ok(rows) if rows.is_empty() => api_error(StatusCode::NOT_FOUND, "unknown grant"),
+        Ok(rows) => Json(json!({"revisions":rows})).into_response(),
+        Err(_) => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "grant revisions unavailable",
+        ),
+    }
+}
+
+async fn rebind_grants(
+    State(st): State<OwnerState>,
+    Json(changes): Json<Vec<crate::policy::GrantRebind>>,
+) -> Response {
+    match st
+        .service
+        .store
+        .rebind_grants(&changes, &st.service.registry())
+        .await
+    {
+        Ok(grants) => Json(json!({"grants":grants})).into_response(),
+        Err(_) => api_error(
+            StatusCode::CONFLICT,
+            "invalid binding or stale grant revision",
+        ),
+    }
+}
+
 async fn put_policy(
     State(st): State<OwnerState>,
     axum::Extension(trace): axum::Extension<TraceContext>,
@@ -355,7 +378,12 @@ async fn put_policy(
     match st
         .service
         .store
-        .set_policy(&req.policy_id, &req.source, req.enabled)
+        .publish_policy(
+            &req.policy_id,
+            req.policy_revision.as_deref(),
+            &req.source,
+            req.enabled,
+        )
         .await
     {
         Ok(policy) => {
@@ -394,7 +422,15 @@ async fn simulate_policy(
     let Ok((settings, policies)) = st.service.store.policy_snapshot().await else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "policies unavailable");
     };
-    match crate::pdp::simulate(&settings, &policies, &req.input, req.policy_source).await {
+    match crate::pdp::simulate(
+        &st.service.registry(),
+        &settings,
+        &policies,
+        &req.input,
+        req.policy_source,
+    )
+    .await
+    {
         Ok(result) => Json(result).into_response(),
         Err(error) => api_error(StatusCode::BAD_REQUEST, &error.to_string()),
     }
@@ -674,6 +710,7 @@ async fn revoke_grant(
 
 #[derive(Serialize)]
 struct OwnerTask {
+    decision: Option<crate::pdp::LocalDecision>,
     #[serde(flatten)]
     task: TaskRecord,
     approval_summary: Option<Value>,
@@ -693,6 +730,7 @@ async fn list_tasks(State(st): State<OwnerState>, Query(filter): Query<TaskFilte
                             None
                         };
                     OwnerTask {
+                        decision: task.decision.clone(),
                         task,
                         approval_summary,
                     }
@@ -798,6 +836,8 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
                 .layer(DefaultBodyLimit::max(crate::packs::MAX_BUNDLE_BYTES)),
         )
         .route("/settings", put(put_settings))
+        .route("/grants/rebind", post(rebind_grants))
+        .route("/grants/{id}/revisions", get(grant_revisions))
         .route("/policies", get(list_policies).post(put_policy))
         .route(
             "/policies/simulate",

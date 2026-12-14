@@ -67,7 +67,7 @@ Both profiles resolve the caller's key through the same pinned `did:webvh` histo
 | HTTP | JSON-RPC Code | Cause |
 | --- | --- | --- |
 | `401` | `-32001` | Invalid, expired, or replayed proof; tampered body (`content_sha256` / `Content-Digest`); dual proof mechanisms (`Authorization` + `Signature`); malformed RFC 9421 headers (`duplicate_header`, `malformed_signature_input`, `malformed_signature`, `malformed_content_digest`, `malformed_target_did`, `unsupported_covered_components`, `unsupported_signature_alg`, `invalid_nonce`) (`id: null`). |
-| `403` | `-32001` | Unconnected/deactivated agent, disallowed `Host`, `PolicyDenied` (`grant_revoked`, `grant_expired`, `grant_quota_exhausted`, `grant_budget_exceeded`, `pinned_kid_mismatch`, `manifest_drift`, `pdp_obligation_exceeded`, Rego/AuthZEN `reason_code`), or task owned by another DID. |
+| `403` | `-32001` | Access denied. A policy denial returns `policy_denied`. The owner can inspect decision evidence on the wallet. |
 | `404` | `-32001` | Unknown `task_id` (`Task not found`). |
 | `409` | `-32010` | `request_id` reused with mutated payload (`request_id reused with different content`). |
 | `429` | `-32029` | IP rate limit, denial cooldown, or too many pending approval tasks (`> 5`). |

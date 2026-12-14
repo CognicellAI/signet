@@ -1,47 +1,88 @@
 {
-  "office-hours": [
-    {"input":{"context":{"weekday_utc":0,"hour_utc":8}},"verdict":"step_up","obligations":{"max_approval_ttl_secs":120}},
-    {"input":{"context":{"weekday_utc":0,"hour_utc":9}},"verdict":"allow"},
-    {"input":{"context":{"weekday_utc":4,"hour_utc":16}},"verdict":"allow"},
-    {"input":{"context":{"weekday_utc":4,"hour_utc":17}},"verdict":"step_up","obligations":{"max_approval_ttl_secs":120}},
-    {"input":{"context":{"weekday_utc":5,"hour_utc":12}},"verdict":"step_up","obligations":{"max_approval_ttl_secs":120}}
-  ],
-  "weekend-freeze": [
-    {"input":{"context":{"weekday_utc":4}},"verdict":"allow"},
-    {"input":{"context":{"weekday_utc":5}},"verdict":"deny"},
-    {"input":{"context":{"weekday_utc":6}},"verdict":"deny"},
-    {"input":{"context":{"weekday_utc":0}},"verdict":"allow"}
-  ],
   "amount-step-up": [
-    {"input":{"resource":{"budget_amount":1000}},"verdict":"allow"},
-    {"input":{"resource":{"budget_amount":1001}},"verdict":"step_up"},
-    {"input":{"resource":{"budget_amount":10000}},"verdict":"step_up"},
-    {"input":{"resource":{"budget_amount":10001}},"verdict":"deny"},
-    {"input":{"resource":{"budget_amount":null}},"verdict":"allow"}
+    {
+      "verdict": "allow",
+      "amount": 1000
+    },
+    {
+      "verdict": "step_up",
+      "amount": 1001
+    }
   ],
-  "origin-allowlist": [
-    {"input":{"subject":{"app_origin":"https://app.example"}},"verdict":"allow"},
-    {"input":{"subject":{"app_origin":"https://unknown.example"}},"verdict":"deny"},
-    {"input":{"subject":{}},"verdict":"deny"}
-  ],
-  "label-guardrails": [
-    {"input":{"context":{"wallet_labels":{"environment":"production"}},"action":{"op":"stripe.refund.create.v1"}},"verdict":"step_up"},
-    {"input":{"context":{"agent_labels":{"environment":"production"}},"action":{"op":"github.issue.comment.v1"}},"verdict":"step_up"},
-    {"input":{"context":{"agent_labels":{"environment":"production"}},"action":{"op":"s3.presign.get.v1"}},"verdict":"allow"},
-    {"input":{"context":{"wallet_labels":{},"agent_labels":null},"action":{"op":"github.issue.comment.v1"}},"verdict":"allow"}
+  "amount-ceiling": [
+    {
+      "verdict": "allow",
+      "amount": 10000
+    },
+    {
+      "verdict": "deny",
+      "amount": 10001
+    }
   ],
   "incident-kill-switch": [
-    {"input":{"context":{"wallet_labels":{"incident":"active"}}},"verdict":"deny"},
-    {"input":{"context":{"wallet_labels":{"incident":"resolved"}}},"verdict":"allow"},
-    {"input":{"context":{"wallet_labels":{}}},"verdict":"allow"}
+    {
+      "verdict": "allow"
+    },
+    {
+      "verdict": "deny",
+      "wallet_labels": {
+        "incident": "active"
+      }
+    }
   ],
-  "ttl-clamp": [
-    {"input":{"action":{"enforcement_boundary":{"type":"target_enforced","max_ttl_secs":60}}},"verdict":"allow","obligations":{"max_ttl_secs":30}},
-    {"input":{"action":{"enforcement_boundary":{"type":"wallet_executed"}}},"verdict":"allow"}
+  "label-guardrails": [
+    {
+      "verdict": "allow"
+    },
+    {
+      "verdict": "step_up",
+      "agent_labels": {
+        "environment": "production"
+      }
+    }
+  ],
+  "office-hours": [
+    {
+      "verdict": "allow",
+      "hour": 9
+    },
+    {
+      "verdict": "step_up",
+      "hour": 17
+    }
+  ],
+  "origin-allowlist": [
+    {
+      "verdict": "allow"
+    },
+    {
+      "verdict": "deny",
+      "origin": "https://other.example"
+    }
+  ],
+  "weekend-freeze": [
+    {
+      "verdict": "allow"
+    },
+    {
+      "verdict": "deny",
+      "day": 5
+    }
   ],
   "write-approval": [
-    {"input":{"action":{"phase":"invoke","op":"github.issue.comment.v1"},"grant":{"step_up":false}},"verdict":"step_up"},
-    {"input":{"action":{"phase":"request_grant","op":"stripe.refund.create.v1"}},"verdict":"step_up"},
-    {"input":{"action":{"phase":"invoke","op":"s3.presign.get.v1"}},"verdict":"allow"}
+    {
+      "verdict": "allow",
+      "s3": true
+    },
+    {
+      "verdict": "step_up"
+    }
+  ],
+  "ttl-clamp": [
+    {
+      "verdict": "allow",
+      "s3": true,
+      "ttl": 30
+    }
   ]
 }

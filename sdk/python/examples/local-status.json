@@ -14,17 +14,12 @@
     "type": "object", "additionalProperties": false, "required": ["id"],
     "properties": {"id": {"type": "integer", "minimum": 1, "maximum": 100}}
   },
-  "grant_target_schema": {
-    "type": "object", "additionalProperties": false, "required": ["id"],
-    "properties": {"id": {"type": "integer", "minimum": 1, "maximum": 100}}
-  },
-  "target_matchers": [{"arg": "id", "target": "id", "op": "exact"}],
+  "required_scope_fields": ["id"],
   "target_ref_template": "demo:resource:{id}",
   "output_schema": {
     "type": "object", "additionalProperties": false, "required": ["status", "reads"],
     "properties": {"status": {"type": "string"}, "reads": {"type": "integer"}}
   },
   "output_projection": {"status": "/status", "reads": "/reads"},
-  "step_up_rules": [],
   "success_status": 200
 }

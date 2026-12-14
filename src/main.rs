@@ -118,7 +118,16 @@ async fn policy_command(directory: &Path, command: &PolicyCommand) -> Result<()>
                     )?)?)
                 })
                 .transpose()?;
-            serde_json::to_value(pdp::simulate(&settings, &installed, &input, source).await?)?
+            serde_json::to_value(
+                pdp::simulate(
+                    &SqlitePolicyStore::read_registry(&database).await?,
+                    &settings,
+                    &installed,
+                    &input,
+                    source,
+                )
+                .await?,
+            )?
         }
     };
     println!("{}", serde_json::to_string_pretty(&output)?);

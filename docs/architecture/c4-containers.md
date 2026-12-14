@@ -1,6 +1,6 @@
 # Signet containers and storage
 
-**Implementation view.** For operators and integrators, this view shows the wallet process, its local stores, and its external connections. Embedded Rego evaluation, grant enforcement, custody, and telemetry export run inside the wallet process. [HTML diagram](c4-containers.html) · [PNG diagram](c4-containers.png) · [System context](c4-context.md) · [Core components](core-engine.md)
+**Implementation view.** For operators and integrators, this view shows the wallet process, its local stores, and its external connections. Embedded Cedar evaluation, grant enforcement, custody, and telemetry export run inside the wallet process. [HTML diagram](c4-containers.html) · [PNG diagram](c4-containers.png) · [System context](c4-context.md) · [Core components](core-engine.md)
 
 ```mermaid
 C4Container
@@ -8,8 +8,8 @@ C4Container
   System_Ext(agent, "Agent runtime", "signet-client, ADK/LangChain adapters, or hosted DID client")
   System_Ext(ui, "Owner interface", "Installs packs, pairs agents and approves operations")
   System_Boundary(signet, "Owner-controlled wallet") {
-    Container(core, "Signet core", "Rust process", "Evaluates Rego and enforces grants and approvals")
-    ContainerDb(store, "Policy state", "SQLite", "Installed Rego policies, pack receipts, manifests, grant pins, listings and tasks")
+    Container(core, "Signet core", "Rust process", "Evaluates Cedar and enforces grants and approvals")
+    ContainerDb(store, "Policy state", "SQLite", "Installed Cedar policies, pack receipts, manifests, grant pins, listings and tasks")
     ContainerDb(files, "Custody and manifest files", "Owner-only filesystem", "Encrypted vault and installed manifest files")
   }
   System_Ext(authzen, "AuthZEN policy service (optional)", "External policy decisions")
@@ -25,6 +25,6 @@ C4Container
   UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
 
-The wallet directory holds `policy.sqlite`, `wallet.age`, and digest-named manifest files. SQLite holds the installed Rego modules and their digests. When the owner configures AuthZEN, the wallet can also request a policy decision over HTTPS. Signet still enforces grant limits and owner approval before execution. Grants reference a credential handle and pin the reviewed manifest for declarative operations. Per-agent `operation_listings` and active grants control what `GetExtendedAgentCard` exposes to a connected caller. A caller receives only the projected result or a bounded artifact. The owner’s provider credential stays under wallet custody. [SQLite schema](../../migrations/001_wallet.sql) · [Wallet policy configuration](../operations/wallet-policy.md) · [Manifest installation](../../src/manifests.rs) · [Execution and handoff](c4-dynamic-credential-use.md) · [SDK & runtime adapters](../../sdk/python/README.md)
+The wallet directory holds `policy.sqlite`, `wallet.age`, and digest-named manifest files. SQLite holds the installed Cedar rules and their digests. When the owner configures AuthZEN, the wallet can also request a policy decision over HTTPS. Signet still enforces grant limits and owner approval before execution. Grants reference a credential handle and pin the reviewed manifest for declarative operations. Per-agent `operation_listings` and active grants control what `GetExtendedAgentCard` exposes to a connected caller. A caller receives only the projected result or a bounded artifact. The owner’s provider credential stays under wallet custody. [SQLite schema](../../migrations/001_wallet.sql) · [Wallet policy configuration](../operations/wallet-policy.md) · [Manifest installation](../../src/manifests.rs) · [Execution and handoff](c4-dynamic-credential-use.md) · [SDK & runtime adapters](../../sdk/python/README.md)
 
 SQLite stores the latest pack receipt in `manifest_packs` and the canonical definitions and individual operation digests in `manifests`. Digest-named files in the wallet directory are checked against those records. On startup the wallet rebuilds its in-memory capability registry from installed definitions. The separate `signet-import` binary runs on the maintainer’s machine during authoring. [Pack lifecycle](c4-dynamic-manifest-pack.md) · [Install and startup code](../../src/manifests.rs)

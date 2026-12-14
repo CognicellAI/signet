@@ -1,6 +1,6 @@
 use super::{
-    AdapterMeta, CapabilityAdapter, DispatchResult, EgressClient, EnforcementBoundary,
-    PolicyDecision, ProviderStatus,
+    AdapterMeta, CapabilityAdapter, DispatchBounds, DispatchResult, EgressClient,
+    EnforcementBoundary, ProviderStatus,
 };
 use crate::custody::CustodyBackend;
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -170,6 +170,11 @@ impl CapabilityAdapter for StripeRefundAdapter {
         STRIPE_REFUND
     }
 
+    fn sample_arguments(&self) -> Option<Value> {
+        Some(
+            json!({"charge":"ch_example","currency":"usd","amount_cents":500,"reason":"duplicate"}),
+        )
+    }
     fn provider_kind(&self) -> &'static str {
         "stripe"
     }
@@ -261,24 +266,23 @@ impl CapabilityAdapter for StripeRefundAdapter {
         Ok(())
     }
 
-    fn evaluate_grant(&self, grant_target: &Value, args: &Value) -> Result<PolicyDecision> {
-        let policy: StripeRefundGrantTarget = serde_json::from_value(grant_target.clone())?;
-        let call = StripeRefund::parse(args.clone())?;
-        ensure!(call.currency == policy.currency, "currency outside grant");
-        ensure!(
-            call.amount_cents <= policy.max_amount_cents,
-            "amount exceeds grant max_amount_cents"
-        );
-        if let Some(expected_charge) = &policy.charge {
-            ensure!(&call.charge == expected_charge, "charge outside grant");
-        }
-        let dynamic_step_up = policy
-            .step_up_above_cents
-            .is_some_and(|threshold| call.amount_cents > threshold);
-        Ok(PolicyDecision {
-            dynamic_step_up,
-            budget_amount: i64::try_from(call.amount_cents)?,
-        })
+    fn approval_threshold(&self, target: &Value) -> Result<Option<super::ApprovalThreshold>> {
+        let field = "step_up_above_cents";
+        target
+            .get(field)
+            .map(|v| {
+                Ok(super::ApprovalThreshold {
+                    field,
+                    amount: v.as_i64().context("invalid approval threshold")?,
+                })
+            })
+            .transpose()
+    }
+
+    fn budget_unit(&self, args: &Value) -> Result<String> {
+        let currency = args["currency"].as_str().context("missing currency")?;
+        validate_currency(currency)?;
+        Ok(format!("{}_MINOR", currency.to_ascii_uppercase()))
     }
 
     fn audit_target(&self, target: &Value) -> Option<String> {
@@ -307,7 +311,7 @@ impl CapabilityAdapter for StripeRefundAdapter {
         idempotency_key: Option<&str>,
         grant_target: &Value,
         args: &Value,
-        _remaining_seconds: u64,
+        bounds: DispatchBounds,
     ) -> Result<DispatchResult> {
         let (req, call) = self
             .prepare_refund(custody, egress, handle, idempotency_key, grant_target, args)
@@ -322,7 +326,7 @@ impl CapabilityAdapter for StripeRefundAdapter {
         if status != 200 {
             return Err(ProviderStatus(status).into());
         }
-        let body: Value = reply.json().await?;
+        let body: Value = super::bounded_json_with_limit(reply, bounds.max_response_bytes).await?;
         let refund_id = body["id"]
             .as_str()
             .ok_or_else(|| anyhow!("missing Stripe refund id"))?;
@@ -378,7 +382,7 @@ impl StripeRefundAdapter {
         if lookup_status != 200 {
             return Err(ProviderStatus(lookup_status).into());
         }
-        let charge_doc: Value = lookup_reply.json().await?;
+        let charge_doc: Value = super::bounded_json(lookup_reply).await?;
         let actual_currency = charge_doc["currency"]
             .as_str()
             .ok_or_else(|| anyhow!("missing currency on Stripe charge"))?;

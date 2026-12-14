@@ -1,4 +1,4 @@
-//! `PolicyStore` trait seam (14 core domain methods + settings/identity helpers) and
+//! `PolicyStore` trait seam and
 //! default SQLite implementation (`SqlitePolicyStore`, ADR-0007).
 
 use crate::{
@@ -17,9 +17,10 @@ use sqlx::{
 };
 use std::{collections::BTreeMap, path::Path};
 
-mod pdp_store;
+pub(crate) mod pdp_store;
+use crate::pdp::RequestFacts;
 pub(crate) use pdp_store::AuthorizationChanged;
-use pdp_store::{PolicyFacts, policy_state};
+use pdp_store::{operation_facts, policy_state};
 
 pub const DEFAULT_APPROVAL_TTL_SECS: i64 = 300;
 pub const MAX_APPROVAL_TTL_SECS: i64 = 86_400;
@@ -53,7 +54,7 @@ impl std::fmt::Display for PolicyDenied {
 }
 impl std::error::Error for PolicyDenied {}
 
-/// The explicit grant evaluated inside the policy transaction. Preserve the public denial reason.
+/// Owner-only grant provenance for a denial evaluated outside the writer transaction.
 #[derive(Debug)]
 pub(crate) struct DeniedGrant {
     pub grant: GrantSummary,
@@ -144,6 +145,8 @@ pub struct AgentRecord {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewGrant {
+    #[serde(default)]
+    pub attachments: Vec<crate::pdp::Binding>,
     pub agent_did: String,
     #[serde(default)]
     pub pinned_kid: Option<String>,
@@ -166,6 +169,11 @@ fn default_approval_ttl() -> i64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GrantSummary {
+    pub budget_unit: String,
+    pub usage_version: i64,
+    pub permit_source: String,
+    pub permit_digest: String,
+    pub attachments: Vec<crate::pdp::Binding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_sha256: Option<String>,
     pub id: String,
@@ -235,7 +243,9 @@ pub struct TaskRecord {
     #[serde(skip)]
     pub(crate) caller_kid: Option<String>,
     #[serde(skip)]
-    pub(crate) effective_ttl_secs: Option<u64>,
+    pub(crate) decision: Option<crate::pdp::LocalDecision>,
+    #[serde(skip)]
+    pub(crate) normalized_args: Option<Value>,
     pub id: String,
     pub context_id: String,
     pub iss: String,
@@ -348,6 +358,14 @@ pub enum IdempotentTaskResult {
     PendingAuth(TaskRecord),
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantRebind {
+    pub grant_id: String,
+    pub grant_revision: i64,
+    pub attachments: Vec<crate::pdp::Binding>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TaskFilter {
     pub state: Option<String>,
@@ -419,6 +437,18 @@ pub trait PolicyStore: Send + Sync {
     async fn list_policies(&self) -> Result<Vec<StoredPolicy>>;
     async fn policy_snapshot(&self) -> Result<(PolicySettings, Vec<StoredPolicy>)>;
     async fn set_policy(&self, id: &str, source: &str, enabled: bool) -> Result<StoredPolicy>;
+    async fn publish_policy(
+        &self,
+        id: &str,
+        revision: Option<&str>,
+        source: &str,
+        enabled: bool,
+    ) -> Result<StoredPolicy>;
+    async fn rebind_grants(
+        &self,
+        changes: &[GrantRebind],
+        registry: &CapabilityRegistry,
+    ) -> Result<Vec<GrantSummary>>;
     async fn delete_policy(&self, id: &str) -> Result<bool>;
     async fn update_settings_with_policy(
         &self,
@@ -468,6 +498,7 @@ pub trait PolicyStore: Send + Sync {
         registry: &CapabilityRegistry,
     ) -> Result<GrantSummary>;
     async fn list_grants(&self) -> Result<Vec<GrantSummary>>;
+    async fn grant_revisions(&self, id: &str) -> Result<Vec<GrantSummary>>;
     async fn revoke_grant(&self, grant_id: &str) -> Result<()>;
     async fn revoke_grants_for_credential(&self, credential_handle: &str) -> Result<u64>;
 
@@ -507,6 +538,7 @@ pub fn format_utc(ts: i64) -> String {
 }
 
 pub struct SqlitePolicyStore {
+    pub(crate) instance_lock: std::sync::Mutex<Option<std::sync::Arc<std::fs::File>>>,
     pub(crate) manifest_dir: std::path::PathBuf,
     pub pool: SqlitePool,
     wallet_did: std::sync::RwLock<String>,
@@ -514,6 +546,23 @@ pub struct SqlitePolicyStore {
 }
 
 impl SqlitePolicyStore {
+    // The cloned file keeps the exclusive lock alive until the transaction ends,
+    // including when shutdown races a decision waiting for the SQLite writer.
+    pub(crate) fn writer_lease(&self) -> Result<std::sync::Arc<std::fs::File>> {
+        let lease = self
+            .instance_lock
+            .lock()
+            .map_err(|_| anyhow!("writer lock unavailable"))?
+            .clone()
+            .context("writer lock released")?;
+        crate::transfer::active(
+            self.manifest_dir
+                .parent()
+                .context("missing wallet directory")?,
+        )?;
+        Ok(lease)
+    }
+
     async fn decision_snapshot(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         task: &TaskRecord,
@@ -544,53 +593,27 @@ impl SqlitePolicyStore {
             .max_connections(4)
             .connect_with(options)
             .await?;
-        let schema = include_str!("../migrations/001_wallet.sql");
-        for stmt in schema.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-            sqlx::query(stmt).execute(&pool).await?;
-        }
-        let mut migration = pool.begin_with("BEGIN IMMEDIATE").await?;
-        let legacy_packs: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='connector_packs'",
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut *tx)
+            .await?;
+        let tables: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
         )
-        .fetch_one(&mut *migration)
+        .fetch_one(&mut *tx)
         .await?;
-        if legacy_packs > 0 {
-            // 001_wallet.sql created an empty manifest_packs above; replace it
-            // with the pre-rename receipt table.
-            sqlx::query("DROP TABLE manifest_packs")
-                .execute(&mut *migration)
+        if version == 0 && tables == 0 {
+            sqlx::raw_sql(include_str!("../migrations/001_wallet.sql"))
+                .execute(&mut *tx)
                 .await?;
-            sqlx::query("ALTER TABLE connector_packs RENAME TO manifest_packs")
-                .execute(&mut *migration)
-                .await?;
+        } else {
+            ensure!(
+                version == 19,
+                "incompatible policy database (expected schema 19). Wallet data left intact"
+            );
+            sqlx::query("SELECT permit_source,permit_digest,usage_version,attachments,budget_unit FROM grant_revisions LIMIT 0").execute(&mut *tx).await?;
         }
-        let has_pin: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pragma_table_info('grants') WHERE name='manifest_sha256'",
-        )
-        .fetch_one(&mut *migration)
-        .await?;
-        if has_pin == 0 {
-            sqlx::query("ALTER TABLE grants ADD COLUMN manifest_sha256 TEXT")
-                .execute(&mut *migration)
-                .await?;
-        }
-        for (column, statement) in [
-            ("caller_kid", "ALTER TABLE tasks ADD COLUMN caller_kid TEXT"),
-            (
-                "effective_ttl_secs",
-                "ALTER TABLE tasks ADD COLUMN effective_ttl_secs INTEGER",
-            ),
-        ] {
-            let exists: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM pragma_table_info('tasks') WHERE name=?1")
-                    .bind(column)
-                    .fetch_one(&mut *migration)
-                    .await?;
-            if exists == 0 {
-                sqlx::query(statement).execute(&mut *migration).await?;
-            }
-        }
-        migration.commit().await?;
+        tx.commit().await?;
         crate::vault::set_owner_only_file(path)?;
 
         let existing_scid: Option<String> =
@@ -635,6 +658,7 @@ impl SqlitePolicyStore {
         .await?;
 
         Ok(Self {
+            instance_lock: Default::default(),
             manifest_dir: path
                 .parent()
                 .context("missing wallet directory")?
@@ -675,6 +699,11 @@ impl SqlitePolicyStore {
     fn row_to_grant(row: &sqlx::sqlite::SqliteRow) -> Result<GrantSummary> {
         let expires_at: i64 = row.try_get("expires_at")?;
         Ok(GrantSummary {
+            budget_unit: row.try_get("budget_unit")?,
+            usage_version: row.try_get("usage_version")?,
+            permit_source: row.try_get("permit_source")?,
+            permit_digest: row.try_get("permit_digest")?,
+            attachments: serde_json::from_str(row.try_get("attachments")?)?,
             manifest_sha256: row.try_get("manifest_sha256")?,
             id: row.try_get("id")?,
             wallet_scid: row.try_get("wallet_scid")?,
@@ -703,9 +732,13 @@ impl SqlitePolicyStore {
         Ok(TaskRecord {
             decided_grant: None,
             caller_kid: row.try_get("caller_kid")?,
-            effective_ttl_secs: row
-                .try_get::<Option<i64>, _>("effective_ttl_secs")?
-                .map(u64::try_from)
+            decision: row
+                .try_get::<Option<&str>, _>("decision_json")?
+                .map(serde_json::from_str)
+                .transpose()?,
+            normalized_args: row
+                .try_get::<Option<&str>, _>("normalized_args")?
+                .map(serde_json::from_str)
                 .transpose()?,
             id: row.try_get("id")?,
             context_id: row.try_get("context_id")?,
@@ -781,10 +814,12 @@ impl PolicyStore for SqlitePolicyStore {
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         let pin: Option<String> = sqlx::query_scalar(
-            "SELECT manifest_sha256 FROM grants WHERE id=? AND op=? AND revoked=0 AND expires_at>unixepoch()"
+            "SELECT manifest_sha256 FROM grants WHERE id=? AND op=? AND revoked=0 AND version=? AND expires_at>?"
         )
         .bind(&grant.id)
         .bind(&grant.op)
+        .bind(grant.version)
+        .bind(identity::now())
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| PolicyDenied("inactive execution grant".into()))?;
@@ -900,7 +935,23 @@ impl PolicyStore for SqlitePolicyStore {
     }
 
     async fn set_policy(&self, id: &str, source: &str, enabled: bool) -> Result<StoredPolicy> {
-        self.write_policy(id, source, enabled).await
+        self.write_policy(id, None, source, enabled).await
+    }
+    async fn publish_policy(
+        &self,
+        id: &str,
+        revision: Option<&str>,
+        source: &str,
+        enabled: bool,
+    ) -> Result<StoredPolicy> {
+        self.write_policy(id, revision, source, enabled).await
+    }
+    async fn rebind_grants(
+        &self,
+        changes: &[GrantRebind],
+        registry: &CapabilityRegistry,
+    ) -> Result<Vec<GrantSummary>> {
+        self.rebind(changes, registry).await
     }
 
     async fn delete_policy(&self, id: &str) -> Result<bool> {
@@ -1184,8 +1235,12 @@ impl PolicyStore for SqlitePolicyStore {
         Self::validate_new_grant(grant, registry)?;
         let now = identity::now();
         let id = format!("grt_{}", identity::nonce());
-        let target_json = serde_json::to_string(&grant.target)?;
-
+        let grant = GrantSummary::synthesize(
+            &self.wallet_scid,
+            id,
+            grant,
+            registry.get(&grant.op)?.as_ref(),
+        )?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let pin = registry.get(&grant.op)?.manifest_digest();
         self.verify_pin(&mut tx, &grant.op, pin, pin).await?;
@@ -1196,37 +1251,18 @@ impl PolicyStore for SqlitePolicyStore {
                 .await?;
         ensure!(agent_ok == Some(1), "agent is not connected or active");
 
-        sqlx::query(
-            "INSERT INTO grants (id, wallet_scid, agent_did, pinned_kid, credential_handle, op, target_json,
-             limit_calls, used_calls, budget_max, budget_spent, step_up, approval_ttl, expires_at,
-             revoked, version, created_at, updated_at, manifest_sha256)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?9,0,?10,?11,?12,0,1,?13,?13,?14)",
-        )
-        .bind(&id)
-        .bind(&self.wallet_scid)
-        .bind(&grant.agent_did)
-        .bind(&grant.pinned_kid)
-        .bind(&grant.credential_handle)
-        .bind(&grant.op)
-        .bind(&target_json)
-        .bind(grant.limit_calls)
-        .bind(grant.budget_max)
-        .bind(i64::from(grant.step_up))
-        .bind(grant.approval_ttl)
-        .bind(grant.expires_at)
-        .bind(now)
-        .bind(pin)
-        .execute(&mut *tx)
-        .await?;
-
-        let row = sqlx::query("SELECT * FROM grants WHERE id=?1")
-            .bind(&id)
-            .fetch_one(&mut *tx)
-            .await?;
+        pdp_store::validate_bindings(&grant.attachments, &self.read_policies(&mut tx).await?)?;
+        grant.insert(&mut tx, now).await?;
         tx.commit().await?;
-        Self::row_to_grant(&row)
+        Ok(grant)
     }
 
+    async fn grant_revisions(&self, id: &str) -> Result<Vec<GrantSummary>> {
+        let rows=sqlx::query("SELECT * FROM grants WHERE wallet_scid=?1 AND id=?2
+            UNION ALL SELECT * FROM grant_revisions WHERE wallet_scid=?1 AND id=?2 ORDER BY version")
+            .bind(&self.wallet_scid).bind(id).fetch_all(&self.pool).await?;
+        rows.iter().map(Self::row_to_grant).collect()
+    }
     async fn list_grants(&self) -> Result<Vec<GrantSummary>> {
         let rows =
             sqlx::query("SELECT * FROM grants WHERE wallet_scid=?1 ORDER BY created_at DESC")
@@ -1309,356 +1345,125 @@ impl PolicyStore for SqlitePolicyStore {
             agent.projection.auth_keys.contains_key(&input.caller_kid),
             "caller key is no longer active"
         );
-        let op = input
-            .op
-            .as_deref()
-            .ok_or_else(|| anyhow!("task requires operation"))?;
-        let args = input
-            .payload
-            .get("args")
-            .ok_or_else(|| anyhow!("task requires args"))?;
-        let adapter = registry.get(op)?;
-        let candidates = match input.action.as_str() {
-            "invoke" => {
-                adapter.validate_args(args)?;
-                Some(
-                    self.candidate_grants(&mut read, input, adapter.as_ref(), args, now)
-                        .await?,
-                )
-            }
-            "request_grant" => {
-                registry.validate_grant_target(op, args)?;
-                None
-            }
-            _ => bail!("unsupported task action"),
+        let start = std::time::Instant::now();
+        let op = input.op.as_deref().context("task requires operation")?;
+        let args = input.payload.get("args").context("task requires args")?;
+        let adapter = registry.get(op)?.as_ref();
+        let operation = operation_facts(adapter, &input.action, args)?;
+        let state = policy_state(&mut read, &self.wallet_scid).await?;
+        let grants = self
+            .candidates(&mut read, &input.iss, op, input.grant_id.as_deref())
+            .await?;
+        let epoch = self.grant_epoch(&mut read, &input.iss, op).await?;
+        read.commit().await?;
+
+        let snapshot = state.snapshot(&self.wallet_scid, &grants, epoch);
+        let mut facts = RequestFacts {
+            agent_did: &input.iss,
+            caller_kid: &input.caller_kid,
+            app_origin: agent.summary.app_origin.as_deref(),
+            request_id: &input.request_id,
+            digest: &input.canonical_request_digest,
+            adapter,
+            operation: &operation,
+            phase: &input.action,
+            grant_id: input.grant_id.as_deref(),
+            now,
+            owner_approved: false,
+            approved_step_ups: &Default::default(),
         };
-        if let Some(candidates) = &candidates
-            && candidates.eligible.is_empty()
-            && (input.grant_id.is_some() || input.jit_grant.is_none())
+        let mut decision = evaluator.check(&facts, &snapshot).await;
+        if decision.selected_grant_id.is_none()
+            && decision.reason_code == "no_matching_grant"
+            && input.jit_grant.is_some()
+            && input.grant_id.is_none()
         {
-            // The read snapshot already established that this request cannot execute
-            // or enter the approval queue.
-            let denied = PolicyDenied(candidates.denial.clone());
-            if let Some(grant) = &candidates.explicit {
+            facts.phase = "request_grant";
+            decision = evaluator.check(&facts, &snapshot).await;
+        }
+        let selected = grants
+            .iter()
+            .find(|g| Some(&g.id) == decision.selected_grant_id.as_ref());
+        if decision.verdict == PdpVerdict::Deny {
+            if let Some(task) = Self::existing_task(&mut *self.pool.acquire().await?, input).await?
+            {
+                return Ok(IdempotentTaskResult::Existing(task));
+            }
+            let reason = decision.reason_code;
+            let denied = PolicyDenied(reason.clone());
+            if let Some(g) = selected {
                 return Err(anyhow::Error::new(denied).context(DeniedGrant {
-                    grant: grant.clone(),
-                    reason: candidates.denial.clone(),
+                    grant: g.clone(),
+                    reason,
                 }));
             }
             return Err(denied.into());
         }
-        let state = policy_state(&mut read, &self.wallet_scid).await?;
-        read.commit().await?;
-
-        let facts = PolicyFacts {
-            agent: &agent,
-            caller_kid: Some(&input.caller_kid),
-            request_id: &input.request_id,
-            digest: &input.canonical_request_digest,
-            phase: &input.action,
-            args,
-            adapter: adapter.as_ref(),
-            owner_approved: false,
-            now,
-        };
-        let mut matched = None;
-        let mut overlay_denial = None;
-        if let Some(candidates) = &candidates {
-            for (grant, grant_decision) in &candidates.eligible {
-                match facts
-                    .existing(evaluator, &state, &self.wallet_scid, grant, grant_decision)
-                    .await
-                {
-                    Ok(pdp) => {
-                        matched = Some((grant, grant_decision, pdp));
-                        break;
-                    }
-                    Err(error) => overlay_denial = Some(error),
-                }
-            }
-        }
-        if matched.is_none()
-            && let Some(error) = overlay_denial
-        {
-            if let Some(existing) =
-                Self::existing_task(&mut *self.pool.acquire().await?, input).await?
-            {
-                return Ok(IdempotentTaskResult::Existing(existing));
-            }
-            return Err(error);
-        }
-        let jit_policy = if matched.is_none()
-            && (input.action == "request_grant" || input.grant_id.is_none())
-            && input.jit_grant.is_some()
-        {
-            let pdp = facts
-                .evaluate(
-                    evaluator,
-                    &state,
-                    &self.wallet_scid,
-                    Value::Null,
-                    None,
-                    None,
-                )
-                .await;
-            // Grant limits and call budgets are enforced when the owner chooses a grant.
-            if pdp.verdict == PdpVerdict::Deny {
-                if let Some(existing) =
-                    Self::existing_task(&mut *self.pool.acquire().await?, input).await?
-                {
-                    return Ok(IdempotentTaskResult::Existing(existing));
-                }
-                return Err(PolicyDenied(pdp.reason_code).into());
-            }
-            Some(pdp.obligations)
-        } else {
-            None
-        };
-
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some(task) = Self::existing_task(&mut tx, input).await? {
+            return Ok(IdempotentTaskResult::Existing(task));
+        }
+        let _lease = self.writer_lease()?;
+        self.verify_decision(&mut tx, &agent, adapter, &decision, selected)
+            .await?;
         let now = identity::now();
-        if let Some(existing) = Self::existing_task(&mut tx, input).await? {
-            return Ok(IdempotentTaskResult::Existing(existing));
-        }
-        let agent = Self::verify_write_snapshot(&mut tx, state.revision, &agent).await?;
-        if let Some(previous) = &candidates {
-            let current = self
-                .candidate_grants(&mut tx, input, adapter.as_ref(), args, now)
-                .await?;
-            if current.versions() != previous.versions() || current.denial != previous.denial {
-                return Err(AuthorizationChanged.into());
-            }
-        }
-
-        let payload_json = serde_json::to_string(&input.payload)?;
-        let jit_json = input
-            .jit_grant
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
-
-        let task_id = format!("tsk_{}", identity::nonce());
-        let context_id = format!("ctx_{}", identity::nonce());
-
-        if input.action == "request_grant" {
-            let jit = input
-                .jit_grant
-                .as_ref()
-                .ok_or_else(|| anyhow!("request_grant requires jit_grant"))?;
+        ensure!(
+            start.elapsed().as_secs() < 3 && now >= facts.now && now < decision.valid_until,
+            AuthorizationChanged
+        );
+        if selected.is_none() {
+            let jit = input.jit_grant.as_ref().context("missing grant request")?;
             ensure!(
                 jit.requested_limit > 0 && (1..=31_536_000).contains(&jit.requested_ttl_secs),
-                "invalid requested grant bounds"
+                "invalid requested JIT bounds"
             );
             if agent.cooldown_until > now {
                 return Err(RateLimited("agent in denial cooldown").into());
             }
-            let pending_count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM tasks WHERE iss=?1 AND state=?2 AND expires_at>?3",
+        }
+        let pending = decision.verdict == PdpVerdict::StepUp;
+        let (task_state, deadline, amount) = if pending {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM tasks WHERE iss=? AND state=? AND expires_at>?",
             )
             .bind(&input.iss)
             .bind(STATE_AUTH_REQUIRED)
             .bind(now)
             .fetch_one(&mut *tx)
             .await?;
-            if pending_count >= DEFAULT_MAX_PENDING_TASKS_PER_AGENT {
+            if count >= DEFAULT_MAX_PENDING_TASKS_PER_AGENT {
                 return Err(RateLimited("too many pending approval tasks").into());
             }
-            let expires_at = jit_policy
-                .as_ref()
-                .map_or(now + DEFAULT_JIT_TTL_SECS, |pdp| {
-                    pdp.pending_expiry(now, now + DEFAULT_JIT_TTL_SECS)
-                });
-            sqlx::query(
-                "INSERT INTO tasks (id, context_id, iss, request_id, canonical_request_digest, wallet_scid,
-                 state, action, op, payload_json, jit_grant_json, grant_id, credential_handle,
-                 budget_reserved, expires_at, created_at, updated_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,'request_grant',?8,?9,?10,NULL,NULL,0,?11,?12,?12)",
+            (
+                STATE_AUTH_REQUIRED,
+                selected.map_or(now + DEFAULT_JIT_TTL_SECS, |g| {
+                    (now + g.approval_ttl).min(g.expires_at)
+                }),
+                0,
             )
-            .bind(&task_id)
-            .bind(&context_id)
-            .bind(&input.iss)
-            .bind(&input.request_id)
-            .bind(&input.canonical_request_digest)
-            .bind(&self.wallet_scid)
-            .bind(STATE_AUTH_REQUIRED)
-            .bind(op)
-            .bind(&payload_json)
-            .bind(&jit_json)
-            .bind(expires_at)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-            Self::store_task_policy_facts(&mut tx, &task_id, &input.caller_kid, None).await?;
-            let row = sqlx::query("SELECT * FROM tasks WHERE id=?1")
-                .bind(&task_id)
-                .fetch_one(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            return Ok(IdempotentTaskResult::PendingAuth(Self::row_to_task(&row)?));
-        }
-
-        if let Some((grant, decision, pdp)) = matched {
-            if grant.step_up || decision.dynamic_step_up || pdp.verdict == PdpVerdict::StepUp {
-                let pending_count: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM tasks WHERE iss=?1 AND state=?2 AND expires_at>?3",
-                )
-                .bind(&input.iss)
-                .bind(STATE_AUTH_REQUIRED)
-                .bind(now)
-                .fetch_one(&mut *tx)
-                .await?;
-                if pending_count >= DEFAULT_MAX_PENDING_TASKS_PER_AGENT {
-                    return Err(RateLimited("too many pending approval tasks").into());
-                }
-                let expires_at = pdp
-                    .obligations
-                    .pending_expiry(now, (now + grant.approval_ttl).min(grant.expires_at));
-                sqlx::query(
-                    "INSERT INTO tasks (id, context_id, iss, request_id, canonical_request_digest, wallet_scid,
-                     state, action, op, payload_json, jit_grant_json, grant_id, credential_handle,
-                     budget_reserved, expires_at, created_at, updated_at)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,'invoke',?8,?9,?10,?11,?12,0,?13,?14,?14)",
-                )
-                .bind(&task_id)
-                .bind(&context_id)
-                .bind(&input.iss)
-                .bind(&input.request_id)
-                .bind(&input.canonical_request_digest)
-                .bind(&self.wallet_scid)
-                .bind(STATE_AUTH_REQUIRED)
-                .bind(op)
-                .bind(&payload_json)
-                .bind(&jit_json)
-                .bind(&grant.id)
-                .bind(&grant.credential_handle)
-                .bind(expires_at)
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
-                Self::store_task_policy_facts(&mut tx, &task_id, &input.caller_kid, None).await?;
-                let row = sqlx::query("SELECT * FROM tasks WHERE id=?1")
-                    .bind(&task_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                tx.commit().await?;
-                return Ok(IdempotentTaskResult::PendingAuth(Self::row_to_task(&row)?));
-            }
-
-            // Reserve quota + cumulative budget atomically BEFORE dispatch.
-            let reserve = sqlx::query(
-                "UPDATE grants
-                 SET used_calls = used_calls + 1, budget_spent = budget_spent + ?1, version = version + 1, updated_at = ?2
-                 WHERE id = ?3 AND revoked = 0 AND expires_at > ?2 AND used_calls < limit_calls
-                   AND ?1 <= COALESCE(budget_max, 9223372036854775807) - budget_spent",
-            )
-            .bind(decision.budget_amount)
-            .bind(now)
-            .bind(&grant.id)
-            .execute(&mut *tx)
-            .await?;
-            ensure!(
-                reserve.rows_affected() == 1,
-                "failed atomic grant reservation"
-            );
-
-            sqlx::query(
-                "INSERT INTO tasks (id, context_id, iss, request_id, canonical_request_digest, wallet_scid,
-                 state, action, op, payload_json, jit_grant_json, grant_id, credential_handle,
-                 budget_reserved, expires_at, created_at, updated_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,'invoke',?8,?9,NULL,?10,?11,?12,?13,?14,?14)",
-            )
-            .bind(&task_id)
-            .bind(&context_id)
-            .bind(&input.iss)
-            .bind(&input.request_id)
-            .bind(&input.canonical_request_digest)
-            .bind(&self.wallet_scid)
-            .bind(STATE_WORKING)
-            .bind(op)
-            .bind(&payload_json)
-            .bind(&grant.id)
-            .bind(&grant.credential_handle)
-            .bind(decision.budget_amount)
-            .bind(grant.expires_at)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-
-            Self::store_task_policy_facts(
-                &mut tx,
-                &task_id,
-                &input.caller_kid,
-                pdp.obligations.max_ttl_secs,
-            )
-            .await?;
-            let row = sqlx::query("SELECT * FROM tasks WHERE id=?1")
-                .bind(&task_id)
-                .fetch_one(&mut *tx)
-                .await?;
-            let mut task = Self::row_to_task(&row)?;
-            task.decided_grant = Self::decision_snapshot(&mut tx, &task).await?;
-            tx.commit().await?;
-            return Ok(IdempotentTaskResult::ExecuteNow(task));
-        }
-
-        // 4. No standing grant matched — allow single-round-trip JIT if explicit `grant_id` was NOT
-        //    pinned to an incompatible/revoked grant and `jit_grant` was supplied.
-        let jit = input
-            .jit_grant
-            .as_ref()
-            .filter(|_| input.grant_id.is_none())
-            .context("invoke requires a matching grant or JIT bounds")?;
-        ensure!(
-            jit.requested_limit > 0 && (1..=31_536_000).contains(&jit.requested_ttl_secs),
-            "invalid requested JIT bounds"
-        );
-        if agent.cooldown_until > now {
-            return Err(RateLimited("agent in denial cooldown").into());
-        }
-        let pending_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM tasks WHERE iss=?1 AND state=?2 AND expires_at>?3",
-        )
-        .bind(&input.iss)
-        .bind(STATE_AUTH_REQUIRED)
-        .bind(now)
-        .fetch_one(&mut *tx)
-        .await?;
-        if pending_count >= DEFAULT_MAX_PENDING_TASKS_PER_AGENT {
-            return Err(RateLimited("too many pending approval tasks").into());
-        }
-        let expires_at = jit_policy
-            .as_ref()
-            .map_or(now + DEFAULT_JIT_TTL_SECS, |pdp| {
-                pdp.pending_expiry(now, now + DEFAULT_JIT_TTL_SECS)
-            });
-        sqlx::query(
-            "INSERT INTO tasks (id, context_id, iss, request_id, canonical_request_digest, wallet_scid,
-             state, action, op, payload_json, jit_grant_json, grant_id, credential_handle,
-             budget_reserved, expires_at, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,'invoke',?8,?9,?10,NULL,NULL,0,?11,?12,?12)",
-        )
-        .bind(&task_id)
-        .bind(&context_id)
-        .bind(&input.iss)
-        .bind(&input.request_id)
-        .bind(&input.canonical_request_digest)
-        .bind(&self.wallet_scid)
-        .bind(STATE_AUTH_REQUIRED)
-        .bind(op)
-        .bind(&payload_json)
-        .bind(&jit_json)
-        .bind(expires_at)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-
-        Self::store_task_policy_facts(&mut tx, &task_id, &input.caller_kid, None).await?;
-        let row = sqlx::query("SELECT * FROM tasks WHERE id=?1")
-            .bind(&task_id)
-            .fetch_one(&mut *tx)
-            .await?;
+        } else {
+            let grant = selected.context("allow without a grant")?;
+            pdp_store::reserve(&mut tx, grant, operation.budget_amount, now).await?;
+            (STATE_WORKING, grant.expires_at, operation.budget_amount)
+        };
+        let id = format!("tsk_{}", identity::nonce());
+        let row=sqlx::query("INSERT INTO tasks (id,context_id,iss,request_id,canonical_request_digest,wallet_scid,state,action,op,payload_json,jit_grant_json,grant_id,credential_handle,budget_reserved,expires_at,created_at,updated_at,caller_kid,decision_json,normalized_args)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16,?17,?18,?19) RETURNING *")
+            .bind(&id).bind(format!("ctx_{}",identity::nonce()))
+            .bind(&input.iss).bind(&input.request_id).bind(&input.canonical_request_digest).bind(&self.wallet_scid)
+            .bind(task_state).bind(&input.action).bind(op).bind(serde_json::to_string(&input.payload)?)
+            .bind(input.jit_grant.as_ref().map(serde_json::to_string).transpose()?)
+            .bind(selected.map(|g|&g.id)).bind(selected.map(|g|&g.credential_handle)).bind(amount).bind(deadline)
+            .bind(now).bind(&input.caller_kid).bind(serde_json::to_string(&decision)?)
+            .bind(serde_json::to_string(&operation.normalized_arguments)?).fetch_one(&mut *tx).await?;
+        let mut task = Self::row_to_task(&row)?;
+        task.decided_grant = Self::decision_snapshot(&mut tx, &task).await?;
         tx.commit().await?;
-        Ok(IdempotentTaskResult::PendingAuth(Self::row_to_task(&row)?))
+        Ok(if pending {
+            IdempotentTaskResult::PendingAuth(task)
+        } else {
+            IdempotentTaskResult::ExecuteNow(task)
+        })
     }
 
     async fn get_task(&self, task_id: &str) -> Result<Option<TaskRecord>> {
@@ -1719,307 +1524,150 @@ impl PolicyStore for SqlitePolicyStore {
                 .is_none_or(|kid| agent.projection.auth_keys.contains_key(kid)),
             "caller key is no longer active"
         );
+        let start = std::time::Instant::now();
+        let previous = before
+            .decision
+            .as_ref()
+            .context("missing pending decision")?;
+        ensure!(
+            previous.request_digest == before.canonical_request_digest
+                && previous.verdict == PdpVerdict::StepUp
+                && previous.selected_grant_id == before.grant_id,
+            "pending decision mismatch"
+        );
         let state = policy_state(&mut read, &self.wallet_scid).await?;
-        let existing_grant = if before.expires_at > now
-            && let Some(gid) = &before.grant_id
-        {
-            let row = sqlx::query("SELECT * FROM grants WHERE id=?1 AND wallet_scid=?2")
-                .bind(gid)
-                .bind(&self.wallet_scid)
-                .fetch_one(&mut *read)
-                .await?;
-            let grant = Self::row_to_grant(&row)?;
-            ensure!(
-                grant.op == op && !grant.revoked && grant.expires_at > now,
-                "grant inactive"
-            );
-            self.verify_pin(
-                &mut read,
-                op,
-                adapter.manifest_digest(),
-                grant.manifest_sha256.as_deref(),
-            )
-            .await?;
-            Some(grant)
+        let epoch = self.grant_epoch(&mut read, &before.iss, op).await?;
+        let creating = before.grant_id.is_none();
+        let grants = if creating {
+            let new = Self::approval_grant(&before, approval, registry, adapter.as_ref(), now)?;
+            vec![GrantSummary::synthesize(
+                &self.wallet_scid,
+                format!("grt_{}", identity::nonce()),
+                &new,
+                adapter.as_ref(),
+            )?]
         } else {
-            None
+            self.candidates(&mut read, &before.iss, op, before.grant_id.as_deref())
+                .await?
         };
         read.commit().await?;
-
-        let prepared = if before.expires_at <= now {
-            None
-        } else {
-            let facts = PolicyFacts {
-                agent: &agent,
-                caller_kid: before.caller_kid.as_deref(),
-                request_id: &before.request_id,
-                digest: &before.canonical_request_digest,
-                phase: &before.action,
-                args,
-                adapter: adapter.as_ref(),
-                owner_approved: true,
-                now,
-            };
-            if let Some(grant) = &existing_grant {
-                let grant_decision = adapter.evaluate_grant(&grant.target, args)?;
-                let pdp = facts
-                    .existing(evaluator, &state, &self.wallet_scid, grant, &grant_decision)
-                    .await?;
-                Some((Some(grant.version), None, pdp))
-            } else {
-                let grant =
-                    Self::approval_grant(&before, approval, registry, adapter.as_ref(), now)?;
-                let grant_decision = (before.action == "invoke")
-                    .then(|| adapter.evaluate_grant(&grant.target, args).ok())
-                    .flatten();
-                let grant_input = json!({"grant_id":null, "grant_version":null, "used_calls":0,
-                    "remaining_calls":grant.limit_calls,"limit_calls":grant.limit_calls,
-                    "budget_spent":0,"budget_remaining":grant.budget_max,"budget_max":grant.budget_max,
-                    "expires_at":grant.expires_at,"step_up":grant.step_up});
-                let pdp = facts
-                    .evaluate(
-                        evaluator,
-                        &state,
-                        &self.wallet_scid,
-                        grant_input,
-                        Some(&grant.target),
-                        grant_decision.as_ref(),
-                    )
-                    .await;
-                pdp_store::enforce(
-                    &pdp,
-                    0,
-                    grant_decision.map_or(0, |decision| decision.budget_amount),
-                )?;
-                Some((None, Some(grant), pdp))
-            }
+        let grant = grants.first().context("missing grant")?;
+        let operation = operation_facts(adapter.as_ref(), &before.action, args)?;
+        ensure!(
+            before.normalized_args.as_ref() == Some(&operation.normalized_arguments),
+            "pending arguments changed"
+        );
+        let snapshot = state.snapshot(&self.wallet_scid, &grants, epoch);
+        let facts = RequestFacts {
+            agent_did: &before.iss,
+            caller_kid: before.caller_kid.as_deref().context("missing caller key")?,
+            app_origin: agent.summary.app_origin.as_deref(),
+            request_id: &before.request_id,
+            digest: &before.canonical_request_digest,
+            adapter: adapter.as_ref(),
+            operation: &operation,
+            phase: &before.action,
+            grant_id: Some(&grant.id),
+            now,
+            owner_approved: true,
+            approved_step_ups: &previous.step_up_policy_ids,
         };
-
+        let consent_current = previous.wallet_policy_epoch == state.revision
+            && (creating || previous.grant_revision == Some(grant.version));
+        let decision = if consent_current && now < before.expires_at {
+            Some(evaluator.check(&facts, &snapshot).await)
+        } else {
+            None
+        };
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
+        let _lease = self.writer_lease()?;
+        let row = sqlx::query("SELECT * FROM tasks WHERE id=? AND wallet_scid=?")
             .bind(task_id)
             .bind(&self.wallet_scid)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| anyhow!("unknown task"))?;
+            .fetch_one(&mut *tx)
+            .await?;
         let task = Self::row_to_task(&row)?;
         ensure!(
-            task.state == STATE_AUTH_REQUIRED,
-            "task is not awaiting approval"
+            task.state == STATE_AUTH_REQUIRED
+                && task.canonical_request_digest == before.canonical_request_digest
+                && task.grant_id == before.grant_id
+                && task
+                    .decision
+                    .as_ref()
+                    .is_some_and(|d| d.decision_id == previous.decision_id),
+            "task changed during approval"
         );
-        let mut current_grant = None;
-        let mut approval_deadline = task.expires_at;
-        if task.expires_at > identity::now()
-            && let Some((expected_grant_version, _, pdp)) = &prepared
-        {
-            Self::verify_write_snapshot(&mut tx, state.revision, &agent).await?;
-            if let Some(gid) = &task.grant_id {
-                let row = sqlx::query("SELECT * FROM grants WHERE id=?1 AND wallet_scid=?2")
-                    .bind(gid)
-                    .bind(&self.wallet_scid)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                let grant = Self::row_to_grant(&row)?;
-                if *expected_grant_version != Some(grant.version) {
-                    return Err(AuthorizationChanged.into());
-                }
-                current_grant = Some(grant);
-            }
-            approval_deadline = pdp
-                .obligations
-                .pending_expiry(task.created_at, task.expires_at);
-        }
         let now = identity::now();
-        if approval_deadline <= now {
-            sqlx::query(
-                "UPDATE tasks SET state=?1, error='approval_expired', expires_at=?2, updated_at=?3 WHERE id=?4",
-            )
-            .bind(STATE_CANCELED)
-            .bind(approval_deadline)
-            .bind(now)
-            .bind(task_id)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            bail!("task approval expired");
-        }
-
-        let (_, new_grant, pdp) = prepared.context("task approval expired")?;
-        sqlx::query("UPDATE tasks SET effective_ttl_secs=?1 WHERE id=?2")
-            .bind(
-                pdp.obligations
-                    .max_ttl_secs
-                    .map(|n| n.min(i64::MAX as u64) as i64),
-            )
-            .bind(task_id)
-            .execute(&mut *tx)
-            .await?;
-
-        let op = task
-            .op
-            .as_deref()
-            .ok_or_else(|| anyhow!("task missing operation"))?;
-        let adapter = registry.get(op)?;
-
-        if let Some(grant) = current_grant {
-            ensure!(!grant.revoked && grant.expires_at > now, "grant inactive");
-            let args = task
-                .payload
-                .get("args")
-                .ok_or_else(|| anyhow!("task missing args"))?;
-            self.verify_pin(
-                &mut tx,
-                op,
-                adapter.manifest_digest(),
-                grant.manifest_sha256.as_deref(),
-            )
-            .await?;
-            let decision = adapter.evaluate_grant(&grant.target, args)?;
-            let reserve = sqlx::query(
-                "UPDATE grants
-                 SET used_calls = used_calls + 1, budget_spent = budget_spent + ?1, version = version + 1, updated_at = ?2
-                 WHERE id = ?3 AND revoked = 0 AND expires_at > ?2 AND used_calls < limit_calls
-                   AND ?1 <= COALESCE(budget_max, 9223372036854775807) - budget_spent",
-            )
-            .bind(decision.budget_amount)
-            .bind(now)
-            .bind(&grant.id)
-            .execute(&mut *tx)
-            .await?;
-            ensure!(
-                reserve.rows_affected() == 1,
-                "grant quota or budget exhausted"
-            );
-
-            sqlx::query("UPDATE tasks SET state=?1, budget_reserved=?2, updated_at=?3 WHERE id=?4")
-                .bind(STATE_WORKING)
-                .bind(decision.budget_amount)
+        let expired = now >= task.expires_at;
+        let invalid = decision.as_ref().is_none_or(|d| {
+            d.verdict == PdpVerdict::Deny
+                || (task.action == "invoke" && d.verdict != PdpVerdict::Allow)
+                || d.evaluated_policy_revisions != previous.evaluated_policy_revisions
+        });
+        if expired || invalid {
+            let reason = if expired {
+                "approval_expired"
+            } else {
+                "approval_invalidated"
+            };
+            sqlx::query("UPDATE tasks SET state=?,error=?,updated_at=? WHERE id=? AND state=?")
+                .bind(STATE_CANCELED)
+                .bind(reason)
                 .bind(now)
                 .bind(task_id)
+                .bind(STATE_AUTH_REQUIRED)
                 .execute(&mut *tx)
                 .await?;
-        } else {
-            let new_grant = new_grant.context("missing approved grant")?;
-            let requested_args = task.payload.get("args").context("task missing args")?;
-            let NewGrant {
-                credential_handle: cred_handle,
-                limit_calls,
-                budget_max,
-                step_up,
-                approval_ttl,
-                expires_at,
-                target,
-                ..
-            } = &new_grant;
-            let (limit_calls, budget_max, step_up, approval_ttl, expires_at) = (
-                *limit_calls,
-                *budget_max,
-                *step_up,
-                *approval_ttl,
-                *expires_at,
-            );
-            let pin = adapter.manifest_digest();
-            self.verify_pin(&mut tx, op, pin, pin).await?;
-
-            let gid = format!("grt_{}", identity::nonce());
-            let target_json = serde_json::to_string(target)?;
-            sqlx::query(
-                "INSERT INTO grants (id, wallet_scid, agent_did, pinned_kid, credential_handle, op, target_json,
-                 limit_calls, used_calls, budget_max, budget_spent, step_up, approval_ttl, expires_at,
-                 revoked, version, created_at, updated_at, manifest_sha256)
-                 VALUES (?1,?2,?3,NULL,?4,?5,?6,?7,0,?8,0,?9,?10,?11,0,1,?12,?12,?13)",
-            )
-            .bind(&gid)
-            .bind(&self.wallet_scid)
-            .bind(&task.iss)
-            .bind(cred_handle)
-            .bind(op)
-            .bind(&target_json)
-            .bind(limit_calls)
-            .bind(budget_max)
-            .bind(i64::from(step_up))
-            .bind(approval_ttl)
-            .bind(expires_at)
-            .bind(now)
-            .bind(pin)
-            .execute(&mut *tx)
-            .await?;
-
+            tx.commit().await?;
+            return Err(PolicyDenied(reason.into()).into());
+        }
+        let decision = decision.context("missing approval decision")?;
+        self.verify_decision(
+            &mut tx,
+            &agent,
+            adapter.as_ref(),
+            &decision,
+            (!creating).then_some(grant),
+        )
+        .await?;
+        let now = identity::now();
+        ensure!(
+            now >= facts.now
+                && start.elapsed().as_secs() < 3
+                && now < decision.valid_until
+                && now < task.expires_at,
+            AuthorizationChanged
+        );
+        if creating {
+            grant.insert(&mut tx, now).await?;
+        }
+        let issuing = task.action == "request_grant";
+        let artifact = if issuing {
             let effective = EffectiveGrant {
-                grant_id: gid.clone(),
+                grant_id: grant.id.clone(),
                 wallet_scid: self.wallet_scid.clone(),
                 agent_did: task.iss.clone(),
-                op: op.to_owned(),
-                target: target.clone(),
-                limit_calls,
-                budget_max,
-                expires_at,
-                expires_utc: format_utc(expires_at),
-                step_up,
-                approval_ttl,
+                op: op.into(),
+                target: grant.target.clone(),
+                limit_calls: grant.limit_calls,
+                budget_max: grant.budget_max,
+                expires_at: grant.expires_at,
+                expires_utc: grant.expires_utc.clone(),
+                step_up: grant.step_up,
+                approval_ttl: grant.approval_ttl,
             };
-
-            if task.action == "request_grant" {
-                let art = json!({ "grant": effective });
-                sqlx::query(
-                    "UPDATE tasks SET state=?1, grant_id=?2, credential_handle=?3, artifact_json=?4, updated_at=?5
-                     WHERE id=?6",
-                )
-                .bind(STATE_COMPLETED)
-                .bind(&gid)
-                .bind(cred_handle)
-                .bind(serde_json::to_string(&art)?)
-                .bind(now)
-                .bind(task_id)
-                .execute(&mut *tx)
-                .await?;
-            } else {
-                // Single-round-trip JIT invoke: verify narrowed grant still covers `args`!
-                let decision = match adapter.evaluate_grant(target, requested_args) {
-                    Ok(d) if budget_max.is_none_or(|b| d.budget_amount <= b) => d,
-                    _ => {
-                        sqlx::query(
-                            "UPDATE tasks SET state=?1, grant_id=?2, credential_handle=?3, error='narrowed_out_of_grant', updated_at=?4
-                             WHERE id=?5",
-                        )
-                        .bind(STATE_REJECTED)
-                        .bind(&gid)
-                        .bind(cred_handle)
-                        .bind(now)
-                        .bind(task_id)
-                        .execute(&mut *tx)
-                        .await?;
-                        let r = sqlx::query("SELECT * FROM tasks WHERE id=?1")
-                            .bind(task_id)
-                            .fetch_one(&mut *tx)
-                            .await?;
-                        let mut result = Self::row_to_task(&r)?;
-                        result.decided_grant = Self::decision_snapshot(&mut tx, &result).await?;
-                        tx.commit().await?;
-                        return Ok(result);
-                    }
-                };
-                sqlx::query(
-                    "UPDATE grants SET used_calls=1, budget_spent=?1, version=version+1, updated_at=?2 WHERE id=?3",
-                )
-                .bind(decision.budget_amount)
-                .bind(now)
-                .bind(&gid)
-                .execute(&mut *tx)
-                .await?;
-                sqlx::query(
-                    "UPDATE tasks SET state=?1, grant_id=?2, credential_handle=?3, budget_reserved=?4, updated_at=?5
-                     WHERE id=?6",
-                )
-                .bind(STATE_WORKING)
-                .bind(&gid)
-                .bind(cred_handle)
-                .bind(decision.budget_amount)
-                .bind(now)
-                .bind(task_id)
-                .execute(&mut *tx)
-                .await?;
-            }
+            Some(serde_json::to_string(&json!({"grant":effective}))?)
+        } else {
+            None
+        };
+        let transition=sqlx::query("UPDATE tasks SET state=?,grant_id=?,credential_handle=?,budget_reserved=?,artifact_json=?,decision_json=?,updated_at=?
+            WHERE id=? AND wallet_scid=? AND state=? AND expires_at>?")
+            .bind(if issuing{STATE_COMPLETED}else{STATE_WORKING}).bind(&grant.id).bind(&grant.credential_handle)
+            .bind(if issuing{0}else{operation.budget_amount}).bind(artifact).bind(serde_json::to_string(&decision)?).bind(now)
+            .bind(task_id).bind(&self.wallet_scid).bind(STATE_AUTH_REQUIRED).bind(now).execute(&mut *tx).await?;
+        ensure!(transition.rows_affected() == 1, "approval already consumed");
+        if !issuing {
+            pdp_store::reserve(&mut tx, grant, operation.budget_amount, now).await?;
         }
         let updated = sqlx::query("SELECT * FROM tasks WHERE id=?1")
             .bind(task_id)
@@ -2150,7 +1798,7 @@ impl PolicyStore for SqlitePolicyStore {
                         "UPDATE grants
                          SET used_calls = MAX(0, used_calls - 1),
                              budget_spent = MAX(0, budget_spent - ?1),
-                             version = version + 1,
+                             usage_version = usage_version + 1,
                              updated_at = ?2
                          WHERE id = ?3",
                     )

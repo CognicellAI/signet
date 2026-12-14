@@ -38,7 +38,7 @@ The draft carries everything the provider accepts; the pack keeps the minimal de
 | Class | Rule |
 |---|---|
 | Credential-shaped (`token`, `api_key`, `authorization`, …) | Strip — the wallet injects from sealed custody; the agent never passes secrets |
-| Resource identity (channel, repo, charge, issue) | Keep and **grant-pin**: `grant_target_schema` + exact `target_matcher` |
+| Resource identity (channel, repo, charge, issue) | Keep and **grant-pin**: `required_scope_fields` |
 | Content (message text, body) | Keep caller-chosen, cap the length |
 | Impersonation surface (`username`, `icon_*`, `from_*`) | Drop — the agent must not rebrand its messages |
 | Rendering knobs (`unfurl_*`, `parse`, `mrkdwn`, `link_names`) | Drop |
@@ -46,7 +46,7 @@ The draft carries everything the provider accepts; the pack keeps the minimal de
 | Pagination refinement (`cursor`, `latest`, `oldest`) | Drop |
 | Rendering/typing quirks making an op undraftable | Skip the parameter; record why in `SOURCE.md` |
 
-For each kept operation: fill `operation` (`<provider>.<verb>.v1`), `description` (≤256 chars, no control characters, no literal enums in the input schema — otherwise the operation stays undiscoverable), `grant_target_schema` + `target_matchers`, `output_projection` (smallest useful subset), and prune `required` to the kept set.
+For each kept operation: fill `operation` (`<provider>.<verb>.v1`), `description` (≤256 chars, no control characters, no literal enums in the input schema — otherwise the operation stays undiscoverable), `required_scope_fields`, `output_projection` (smallest useful subset), and prune `required` to the kept set.
 
 **Review your own curation as an owner** before proceeding:
 

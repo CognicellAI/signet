@@ -19,8 +19,7 @@
         "target": {
           "charge": "ch_123",
           "currency": "usd",
-          "max_amount_cents": 5000,
-          "step_up_above_cents": 100000
+          "max_amount_cents": 5000
         },
         "limit_calls": 5,
         "budget_max": null

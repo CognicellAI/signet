@@ -5,13 +5,13 @@
   "operations": [
     {
       "op": "github.issue.read.v1",
-      "manifest_sha256": "68527331c4e9851f213765845fc2e8c37a4edff71888dc0cfcb513d93007abcd",
+      "manifest_sha256": "ff8c7e802853c368e4b689aca2259d40d4d14ec9259c46b47016a7e9abb712e0",
       "file": "github.issue.read.v1.json",
       "discovery_safe": true
     },
     {
       "op": "github.issue.comment.v1",
-      "manifest_sha256": "2563580d59446a71afe44f691e4486974a2df40e5e5533068c55dc9549d77ee2",
+      "manifest_sha256": "f22a213c807580d9adda5dea3e5ad08f7c566ea04875a488a44618478de48b82",
       "file": "github.issue.comment.v1.json",
       "discovery_safe": true
     }

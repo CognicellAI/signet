@@ -61,60 +61,8 @@
       "currency"
     ]
   },
-  "grant_target_schema": {
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {
-      "charge": {
-        "type": "string",
-        "asciiClass": "slug",
-        "maxLength": 255
-      },
-      "currency": {
-        "type": "string",
-        "asciiClass": "slug",
-        "minLength": 3,
-        "maxLength": 3
-      },
-      "max_amount_cents": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 100000000
-      },
-      "step_up_above_cents": {
-        "type": "integer",
-        "minimum": 0
-      }
-    },
-    "required": [
-      "currency",
-      "max_amount_cents"
-    ]
-  },
-  "target_matchers": [
-    {
-      "arg": "charge",
-      "target": "charge",
-      "op": "exact"
-    },
-    {
-      "arg": "amount_cents",
-      "target": "max_amount_cents",
-      "op": "lte"
-    },
-    {
-      "arg": "currency",
-      "target": "currency",
-      "op": "exact"
-    }
-  ],
-  "step_up_rules": [
-    {
-      "arg": "amount_cents",
-      "target": "step_up_above_cents",
-      "op": "step_up_above"
-    }
-  ],
+  "required_scope_fields": ["currency"],
+  "budget_unit": "USD_CENTS",
   "target_ref_template": "stripe:charge:{charge}",
   "output_schema": {
     "type": "object",

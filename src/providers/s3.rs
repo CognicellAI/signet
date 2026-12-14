@@ -1,6 +1,6 @@
 use super::{
-    AdapterMeta, CapabilityAdapter, DispatchResult, EgressClient, EnforcementBoundary,
-    PolicyDecision,
+    AdapterMeta, CapabilityAdapter, DispatchBounds, DispatchResult, EgressClient,
+    EnforcementBoundary,
 };
 use crate::custody::CustodyBackend;
 use anyhow::{Context, Result, ensure};
@@ -55,6 +55,9 @@ impl CapabilityAdapter for S3PresignGetAdapter {
         PRESIGN_GET
     }
 
+    fn sample_arguments(&self) -> Option<Value> {
+        Some(json!({"bucket":"example-bucket","key":"report.json"}))
+    }
     fn provider_kind(&self) -> &'static str {
         "s3"
     }
@@ -111,13 +114,6 @@ impl CapabilityAdapter for S3PresignGetAdapter {
         S3Object::parse(target.clone()).map(|_| ())
     }
 
-    fn evaluate_grant(&self, grant_target: &Value, args: &Value) -> Result<PolicyDecision> {
-        let granted = S3Object::parse(grant_target.clone())?;
-        let requested = S3Object::parse(args.clone())?;
-        ensure!(granted == requested, "target outside grant");
-        Ok(PolicyDecision::default())
-    }
-
     fn audit_target(&self, target: &Value) -> Option<String> {
         let object = S3Object::parse(target.clone()).ok()?;
         // Keys may themselves contain URLs or private path segments.
@@ -153,10 +149,10 @@ impl CapabilityAdapter for S3PresignGetAdapter {
         _idempotency_key: Option<&str>,
         _grant_target: &Value,
         args: &Value,
-        remaining_seconds: u64,
+        bounds: DispatchBounds,
     ) -> Result<DispatchResult> {
         let o = S3Object::parse(args.clone()).context(super::BeforeDispatch("invalid_target"))?;
-        let ttl = remaining_seconds.min(MAX_PRESIGN_TTL_SECS);
+        let ttl = bounds.remaining_seconds.min(MAX_PRESIGN_TTL_SECS);
         if ttl == 0 {
             return Err(
                 anyhow::anyhow!("expired grant").context(super::BeforeDispatch("grant_expired"))

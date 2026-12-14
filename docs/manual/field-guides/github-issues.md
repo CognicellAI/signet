@@ -62,28 +62,18 @@ On the caller, run `field task "$task_id"` using the read task ID. Expect `TASK_
 
 ## 3. Require fresh approval for comments
 
-On the owner machine, install a Rego rule for comments outside 09:00–17:00 UTC. The standing comment grant below also requests fresh approval during office hours. After hours, the policy additionally shortens the approval window to two minutes.
+On the owner machine, install a Cedar rule for comments outside 09:00–17:00 UTC. The standing comment grant below also requests fresh approval during office hours.
 
 ~~~sh
-cat > "$work/github-hours.rego" <<'REGO'
-package signet.policy
-
-default decision := {"verdict": "allow"}
-
-outside_hours if input.context.hour_utc < 9
-outside_hours if input.context.hour_utc >= 17
-
-decision := {
-    "verdict": "step_up",
-    "reason_code": "github_after_hours",
-    "obligations": {"max_approval_ttl_secs": 120},
-} if {
-    input.action.op == "github.issue.comment.v1"
-    outside_hours
-}
-REGO
-jq -n --rawfile source "$work/github-hours.rego" \
-  '{policy_id:"github-hours",source:$source,enabled:true}' |
+cat > "$work/github-hours.cedar" <<'CEDAR'
+@effect("step_up")
+@reason("github_after_hours")
+forbid(principal,action == Action::"github.issue.comment.v1",resource)
+when { (context.hour_utc < 9 || context.hour_utc >= 17) &&
+       !context.approved_step_ups.contains("github-hours@1") };
+CEDAR
+jq -n --rawfile source "$work/github-hours.cedar" \
+  '{policy_id:"github-hours",policy_revision:"1",source:$source,enabled:true}' |
   owner -X POST --data-binary @- "$owner_api/policies"
 
 # Set the same repo_owner, repo and numeric issue you reviewed.
@@ -135,7 +125,7 @@ field invoke --op github.issue.read.v1 --args "$target" \
 | --- | --- | --- | --- |
 | Wrong repo with explicit grant | 403 | -32001 | Error message `target outside grant`. Owner event reason `policy_denied`. |
 | Fresh request with revoked grant | 403 | -32001 | Error message and owner event reason `grant_revoked`. |
-| After-hours comment before approval | 200 | Result | `TASK_STATE_AUTH_REQUIRED`. Rego reason `github_after_hours` sets a 120-second approval deadline. An expired approval cannot dispatch. |
+| After-hours comment before approval | 200 | Result | `TASK_STATE_AUTH_REQUIRED`. Cedar reason `github_after_hours` identifies the rule. An expired approval cannot dispatch. |
 | Reuse a request ID with a changed issue or body | 409 | -32010 | Owner event reason `request_conflict`. |
 | Response lost after comment dispatch | 200 when the original task is retrieved | Result | `TASK_STATE_FAILED` with `outcome_unknown` if the effect is ambiguous. Recover the original task by retrying the same ID and arguments. Check the issue before authorizing any new write. |
 

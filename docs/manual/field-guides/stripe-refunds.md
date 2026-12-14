@@ -36,32 +36,18 @@ Start `serve` and [pair the caller](expose-wallet.md#3-pair-from-a-second-machin
 On the owner machine, install a $35 maximum per call and require a fresh approval for amounts above $25. Then approve a standing grant bound to this one USD charge, with a $60 manifest preflight ceiling and a $50 cumulative wallet budget. Two unused calls let you distinguish a budget denial from a call-limit denial.
 
 ~~~sh
-cat > "$work/stripe-refund.rego" <<'REGO'
-package signet.policy
+cat > "$work/stripe-refund.cedar" <<'CEDAR'
+@effect("step_up")
+@reason("stripe_refund_review")
+forbid(principal,action == Action::"stripe.refund.create.v1",resource)
+when { context.cost.amount > 2500 && !context.approved_step_ups.contains("stripe-refund@1") };
+CEDAR
+jq -n --rawfile source "$work/stripe-refund.cedar" \
+  '{policy_id:"stripe-refund",policy_revision:"1",source:$source,enabled:true}' |
+  owner -X POST --data-binary @- "$owner_api/policies"
 
-default decision := {"verdict": "allow"}
-
-refund if input.action.op == "stripe.refund.create.v1"
-
-decision := {
-    "verdict": "allow",
-    "obligations": {"max_budget_amount": 3500},
-} if {
-    refund
-    input.resource.budget_amount <= 2500
-}
-
-decision := {
-    "verdict": "step_up",
-    "reason_code": "stripe_refund_review",
-    "obligations": {"max_budget_amount": 3500},
-} if {
-    refund
-    input.resource.budget_amount > 2500
-}
-REGO
-jq -n --rawfile source "$work/stripe-refund.rego" \
-  '{policy_id:"stripe-refund",source:$source,enabled:true}' |
+jq -n --arg source 'forbid(principal,action == Action::"stripe.refund.create.v1",resource) when { context.cost.amount > 3500 };' \
+  '{policy_id:"stripe-ceiling",source:$source,enabled:true}' |
   owner -X POST --data-binary @- "$owner_api/policies"
 
 refund_grant=$(jq -cn --arg did "$agent_did" --arg charge "$charge" \
@@ -127,7 +113,7 @@ field invoke --op stripe.refund.create.v1 --args "$(refund_args 1000)" \
 | Case | HTTP | JSON-RPC | Signal |
 | --- | --- | --- | --- |
 | $35.01 under the manifest's $60 bound and $50 wallet budget | 403 | -32001 | Error message `pdp_obligation_exceeded`. Owner event reason `policy_denied`. |
-| $30 request before owner approval | 200 | Result | `TASK_STATE_AUTH_REQUIRED`. Rego reason `stripe_refund_review`. |
+| $30 request before owner approval | 200 | Result | `TASK_STATE_AUTH_REQUIRED`. Cedar reason `stripe_refund_review`. |
 | $25 after a $30 refund under a $50 budget | 403 | -32001 | Error message and owner event reason `grant_budget_exceeded`. |
 | Fresh request with revoked grant | 403 | -32001 | Error message and owner event reason `grant_revoked`. |
 | Provider response is ambiguous after dispatch | 200 when the original task is retrieved | Result | `TASK_STATE_FAILED` with `outcome_unknown`. Both reservations are retained. |

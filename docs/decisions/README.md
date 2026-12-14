@@ -10,8 +10,8 @@
 | [0006](0006-access-requests-and-task-continuation.md) | Request wallet access during an agent task and continue it after approval | Superseded by [0007](0007-a2a-wallet-agent-architecture.md) |
 | [0007](0007-a2a-wallet-agent-architecture.md) | A2A 1.0 Deterministic Wallet Agent Architecture | Accepted |
 | [0008](0008-wallet-security-observability.md) | Export wallet security decisions through OpenTelemetry | Accepted |
-| [0009](0009-declarative-capability-manifests.md) | Declarative Capability Manifests and Generic HTTP Custody | Accepted |
-| [0010](0010-pluggable-pep-pdp-boundary.md) | Pluggable PEP/PDP Authorization Boundary (`PolicyDecisionPoint`) | Accepted |
+| [0009](0009-declarative-capability-manifests.md) | Declarative Capability Manifests and Generic HTTP Custody | Superseded in part by [0019](0019-authoritative-pdp.md) |
+| [0010](0010-pluggable-pep-pdp-boundary.md) | Pluggable PEP/PDP Authorization Boundary (`PolicyDecisionPoint`) | Superseded by [0019](0019-authoritative-pdp.md) |
 | [0011](0011-a2a-wallet-ingress-and-provider-transports.md) | Use A2A for agent calls to Signet and defer the experimental local MCP bridge | Accepted |
 | [0012](0012-authenticated-operation-discovery.md) | Discover caller-specific operations through a signed A2A extended card | Accepted |
 | [0013](0013-python-sdk-and-a2a-interoperability.md) | Python Client SDK, Wire Normalization, and Runtime Adapter Seam | Accepted |
@@ -19,5 +19,6 @@
 | [0015](0015-rfc9421-http-message-signatures.md) | Adopt RFC 9421 + RFC 9530 as the primary `/a2a` proof profile | Accepted |
 | [0016](0016-mcp-revisions-and-inspection-summaries.md) | Support live MCP revisions (`2025-03-26`, `2025-06-18`) and plain-language inspection summaries | Accepted · [PR #49](https://github.com/CognicellAI/signet/pull/49) |
 | [0018](0018-size-optimized-release-profile.md) | Size-optimize the release profile | Proposed |
+| [0019](0019-authoritative-pdp.md) | One local Cedar policy decision point | Accepted |
 
 The [v3 proposal](../v3-a2a-wallet-agent-proposal.md) and [A2A wire contract](../contracts/a2a-v1.md) define the architecture and delivery gates. The [delegated-use contract](../../delegated-use.md) defines behavior shared by implementations.

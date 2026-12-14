@@ -1,5 +1,7 @@
 # ADR-0010 · Pluggable PEP/PDP Authorization Boundary (`PolicyDecisionPoint`)
 
+**Superseded** by [ADR-0019](0019-authoritative-pdp.md) for authorization.
+
 **Accepted · 6 December 2026**
 
 Refines [ADR-0007](0007-a2a-wallet-agent-architecture.md) and pairs with [ADR-0008](0008-wallet-security-observability.md).

@@ -7,6 +7,10 @@ const SESSION: &str = "mcp-session-id";
 const VERSION: &str = "mcp-protocol-version";
 
 pub async fn rpc_result(response: Response, id: &str) -> Result<Value> {
+    limited_result(response, id, RESPONSE_LIMIT).await
+}
+
+async fn limited_result(response: Response, id: &str, limit: usize) -> Result<Value> {
     let status = response.status();
     if !status.is_success() {
         return Err(ProviderStatus(status.as_u16()).into());
@@ -21,13 +25,13 @@ pub async fn rpc_result(response: Response, id: &str) -> Result<Value> {
         .unwrap_or("")
         .trim();
     let message = if media.eq_ignore_ascii_case("application/json") {
-        bounded_json(response).await?
+        bounded_json_with_limit(response, limit).await?
     } else {
         ensure!(
             media.eq_ignore_ascii_case("text/event-stream"),
             "unsupported MCP response type"
         );
-        stream_reply(response, id).await?
+        stream_reply(response, id, limit).await?
     };
     ensure!(
         message["jsonrpc"] == "2.0"
@@ -40,14 +44,17 @@ pub async fn rpc_result(response: Response, id: &str) -> Result<Value> {
     Ok(message)
 }
 
-async fn stream_reply(mut response: Response, id: &str) -> Result<Value> {
+async fn stream_reply(mut response: Response, id: &str, limit: usize) -> Result<Value> {
     let mut total = 0;
     let mut line = Vec::new();
     let mut data = String::new();
     let mut after_cr = false;
     while let Some(chunk) = response.chunk().await? {
         total += chunk.len();
-        ensure!(total <= 256 * 1024, "upstream response exceeds limit");
+        ensure!(
+            total <= limit.min(RESPONSE_LIMIT),
+            "upstream response exceeds limit"
+        );
         for &byte in &chunk {
             if after_cr && byte == b'\n' {
                 after_cr = false;
@@ -86,6 +93,7 @@ impl DeclarativeAdapter {
         h: &str,
         mut call: Request,
         call_id: &str,
+        limit: usize,
     ) -> Result<(u16, Value)> {
         let endpoint = call.url().clone();
         let version = self
@@ -103,7 +111,10 @@ impl DeclarativeAdapter {
         }
         let result = async {
             let reply = e.send(call).await?;
-            Ok((reply.status().as_u16(), rpc_result(reply, call_id).await?))
+            Ok((
+                reply.status().as_u16(),
+                limited_result(reply, call_id, limit).await?,
+            ))
         }
         .await;
         if let Some(value) = session {

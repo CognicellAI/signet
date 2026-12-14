@@ -24,7 +24,7 @@ Use the directory you supplied when starting your wallet. The browser opens on `
 5. In **Approvals**, review the requester, operation details, target, and limits. For a new grant, choose a provider account and approve the requested bounds, narrow them, or deny. When an existing grant requires another approval, review its effective bounds and approve or deny that invocation.
 6. In **Grants**, revoke access by typing the grant ID as confirmation. Open **Wallet**, then have the requesting app send a fresh request with that grant. Recent wallet activity shows `a2a.policy_denied` with reason `grant_revoked`. Previously issued presigned URLs remain usable until their expiry.
 
-Use **Policies** for Rego modules, simulation, wallet and agent labels, and AuthZEN configuration. Use **Backup and migration** for commands you can run with the wallet stopped.
+Use **Policies** for Cedar rules, simulation, wallet and agent labels, and AuthZEN configuration. Use **Backup and migration** for commands you can run with the wallet stopped.
 
 ## Use the terminal
 

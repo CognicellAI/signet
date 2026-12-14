@@ -1,0 +1,10 @@
+p50_ns=75000 p99_ns=264792
+            11436032  maximum resident set size
+p50_ns=74083 p99_ns=492666
+            11681792  maximum resident set size
+p50_ns=74833 p99_ns=317625
+            11845632  maximum resident set size
+p50_ns=73792 p99_ns=414625
+            11501568  maximum resident set size
+p50_ns=72458 p99_ns=450250
+            11354112  maximum resident set size

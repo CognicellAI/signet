@@ -1081,6 +1081,7 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     // 3. Flow B + Flow C: Standing recurring grant + CancelTask.
     let standing = svc
         .create_grant(&NewGrant {
+            attachments: vec![],
             agent_did: bob_agent.did.clone(),
             pinned_kid: None,
             credential_handle: "alice-s3".into(),
@@ -1416,6 +1417,7 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
     // Grant allows 5 calls, max 2500 cents per charge, AND cumulative budget_max = 3000 cents across charges!
     let grant = svc
         .create_grant(&NewGrant {
+            attachments: vec![],
             agent_did: bob_agent.did.clone(),
             pinned_kid: None,
             credential_handle: "alice-stripe".into(),
@@ -1594,6 +1596,109 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
     .await?;
     assert_eq!(st3, StatusCode::FORBIDDEN);
     assert_eq!(stripe_state.refund_posts.load(Ordering::SeqCst), 2);
+    for (amount, review) in [(8000, false), (3000, true)] {
+        if review {
+            svc.store
+                .publish_policy(
+                    "cumulative",
+                    Some("1"),
+                    r#"@effect("step_up")
+                forbid(principal,action,resource) when {
+                    resource.budget_spent + context.cost.amount > 5000 &&
+                    !context.approved_step_ups.contains("cumulative@1")
+                };"#,
+                    true,
+                )
+                .await?;
+        }
+        let race = svc
+            .create_grant(&NewGrant {
+                agent_did: bob_agent.did.clone(),
+                credential_handle: "alice-stripe".into(),
+                op: STRIPE_REFUND.into(),
+                target: json!({"max_amount_cents":10000,"currency":"usd"}),
+                pinned_kid: None,
+                limit_calls: 10,
+                budget_max: Some(10000),
+                expires_at: identity::now() + 3600,
+                step_up: false,
+                approval_ttl: 300,
+                attachments: vec![],
+            })
+            .await?;
+        let frame = |suffix: &str| {
+            let mut rpc = rpc1.clone();
+            let data = &mut rpc["params"]["message"]["parts"][0]["data"];
+            data["grant_id"] = json!(race.id);
+            data["request_id"] = json!(format!("race-{amount}-{suffix}"));
+            data["args"]["amount_cents"] = json!(amount);
+            data["args"]["charge"] = json!("ch_Race");
+            rpc
+        };
+        let a = frame("a");
+        let b = frame("b");
+        let before = stripe_state.refund_posts.load(Ordering::SeqCst);
+        let (a, b) = tokio::join!(
+            send_a2a_rpc(
+                &client,
+                &base,
+                &bob_agent,
+                &wallet_id.did,
+                &a,
+                REQUEST_PROOF_TYP
+            ),
+            send_a2a_rpc(
+                &client,
+                &base,
+                &bob_agent,
+                &wallet_id.did,
+                &b,
+                REQUEST_PROOF_TYP
+            )
+        );
+        let results = [a?, b?];
+        assert_eq!(
+            results
+                .iter()
+                .filter(|(_, r)| r["result"]["task"]["status"]["state"] == STATE_COMPLETED)
+                .count(),
+            1,
+            "{results:?}"
+        );
+        assert_eq!(stripe_state.refund_posts.load(Ordering::SeqCst), before + 1);
+        let current = svc
+            .list_grants()
+            .await?
+            .into_iter()
+            .find(|g| g.id == race.id)
+            .unwrap();
+        assert_eq!(
+            (
+                current.used_calls,
+                current.budget_spent,
+                current.usage_version
+            ),
+            (1, amount, 1)
+        );
+        if review {
+            let pending = results
+                .iter()
+                .find(|(_, r)| r["result"]["task"]["status"]["state"] == STATE_AUTH_REQUIRED)
+                .unwrap();
+            let id = pending.1["result"]["task"]["id"].as_str().unwrap();
+            let confirm = || svc.approve_task(id, Default::default());
+            let (a, b) = tokio::join!(confirm(), confirm());
+            assert_ne!(a.is_ok(), b.is_ok());
+            assert_eq!(a.or(b)?.state, STATE_COMPLETED);
+            assert_eq!(stripe_state.refund_posts.load(Ordering::SeqCst), before + 2);
+        } else {
+            assert!(
+                results
+                    .iter()
+                    .any(|(status, _)| *status == StatusCode::FORBIDDEN)
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1629,6 +1734,7 @@ async fn target_enforced_expired_artifact_redaction() -> Result<()> {
     // Grant expires in 2 seconds -> minted S3 URL expires in 2 seconds!
     let grant = svc
         .create_grant(&NewGrant {
+            attachments: vec![],
             agent_did: bob_agent.did.clone(),
             pinned_kid: None,
             credential_handle: "alice-s3".into(),
@@ -1760,18 +1866,21 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
     .await?;
 
     let source = format!(
-        r#"package signet.policy
-default decision := {{"verdict":"deny"}}
-decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
-"#,
+        r#"forbid(principal,action,resource) when {{ context.wallet_scid != "{old_scid}" }};"#,
     );
     let policy = svc
         .store
         .set_policy("portable-policy", &source, true)
         .await?;
 
+    let attached=svc.store.publish_policy("ttl",Some("v1"),r#"@max_artifact_ttl("37") permit(principal,action == Action::"s3.presign.get.v1",resource);"#,false).await?;
+    let pin = signet_core::pdp::Binding {
+        policy_id: attached.policy_id,
+        policy_revision: attached.policy_revision,
+    };
     let active_grant = svc
         .create_grant(&NewGrant {
+            attachments: vec![pin.clone()],
             agent_did: bob_agent.did.clone(),
             pinned_kid: None,
             credential_handle: "alice-s3".into(),
@@ -1786,6 +1895,7 @@ decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
         .await?;
     let revoked_grant = svc
         .create_grant(&NewGrant {
+            attachments: vec![pin.clone()],
             agent_did: bob_agent.did.clone(),
             pinned_kid: None,
             credential_handle: "alice-s3".into(),
@@ -1799,6 +1909,53 @@ decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
         })
         .await?;
     svc.revoke_grant(&revoked_grant.id).await?;
+    let client = reqwest::Client::new();
+    let frame = |id: &str, gid: &str, key: &str| {
+        json!({
+            "jsonrpc":"2.0","id":id,"method":"SendMessage",
+            "params":{"message":{"messageId":id,"role":"ROLE_USER","parts":[{"data":{
+                "wallet_did":old_wallet.did,"request_id":id,"action":"invoke","op":PRESIGN_GET,
+                "grant_id":gid,"args":{"bucket":"alice-vault","key":key}
+            }}]}}
+        })
+    };
+    let base = format!("http://{}", spawn_public_a2a(svc.clone()).await?);
+    let (_, initial) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &old_wallet.did,
+        &frame("before-move", &active_grant.id, "active.txt"),
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert!(
+        initial.to_string().contains("X-Amz-Expires=37"),
+        "{initial}"
+    );
+    svc.store
+        .publish_policy(
+            "move-review",
+            Some("1"),
+            r#"@effect("step_up") forbid(principal,action,resource)
+        when { !context.approved_step_ups.contains("move-review@1") };"#,
+            true,
+        )
+        .await?;
+    let (_, pending) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &old_wallet.did,
+        &frame("pending-move", &active_grant.id, "active.txt"),
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert_eq!(
+        pending["result"]["task"]["status"]["state"],
+        STATE_AUTH_REQUIRED
+    );
+    let pending_id = pending["result"]["task"]["id"].as_str().unwrap();
     svc.telemetry.flush().await;
     let old_receipt = svc
         .telemetry
@@ -1828,9 +1985,13 @@ decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
     transfer::restore(&backup_restore_dir, &backup_path, &pass(), false).await?;
     let backup_svc = runtime::open(&backup_restore_dir, pass(), None).await?;
     assert!(backup_svc.list_grants().await?.iter().all(|g| g.revoked));
-    assert_eq!(
-        backup_svc.store.list_policies().await?[0].policy_revision,
-        policy.policy_revision
+    assert!(
+        backup_svc
+            .store
+            .list_policies()
+            .await?
+            .iter()
+            .any(|p| p.policy_revision == policy.policy_revision)
     );
     backup_svc.release_instance_lock();
     drop(backup_svc);
@@ -1848,11 +2009,54 @@ decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
     v.save(&dst_dir.join("wallet.age"), &pass(), false)?;
     transfer::private_write(&dst_dir.join("did.jsonl"), key.history.as_bytes(), true)?;
 
-    let moved = runtime::open(&dst_dir, pass(), None).await?;
-    assert_eq!(
-        moved.store.list_policies().await?[0].policy_revision,
-        policy.policy_revision
+    let moved = runtime::open(&dst_dir, pass(), Some(mirror.clone())).await?;
+    assert!(
+        moved
+            .store
+            .list_policies()
+            .await?
+            .iter()
+            .any(|p| p.policy_revision == policy.policy_revision)
     );
+    assert_eq!(
+        moved.store.get_task(pending_id).await?.unwrap().state,
+        STATE_CANCELED
+    );
+    assert!(
+        moved
+            .approve_task(pending_id, Default::default())
+            .await
+            .is_err()
+    );
+    for grant in moved.list_grants().await? {
+        assert_eq!(grant.attachments, vec![pin.clone()]);
+        assert_eq!(grant.revoked, grant.id == revoked_grant.id);
+        if !grant.revoked {
+            assert_eq!((grant.used_calls, grant.usage_version), (1, 1));
+        }
+    }
+    moved.store.delete_policy("move-review").await?;
+    let moved_base = format!("http://{}", spawn_public_a2a(moved.clone()).await?);
+    let (_, used) = send_a2a_rpc(
+        &client,
+        &moved_base,
+        &bob_agent,
+        &old_wallet.did,
+        &frame("after-move", &active_grant.id, "active.txt"),
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert!(used.to_string().contains("X-Amz-Expires=37"), "{used}");
+    let (blocked, _) = send_a2a_rpc(
+        &client,
+        &moved_base,
+        &bob_agent,
+        &old_wallet.did,
+        &frame("revoked-move", &revoked_grant.id, "revoked.txt"),
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert_eq!(blocked, StatusCode::FORBIDDEN);
     moved.release_instance_lock();
     drop(moved);
 
@@ -1986,6 +2190,15 @@ decision := {{"verdict":"allow"}} if input.context.wallet_scid == "{old_scid}"
     assert_eq!(st_ok, StatusCode::OK);
     assert_eq!(res_ok["result"]["task"]["status"]["state"], STATE_COMPLETED);
 
+    assert!(res_ok.to_string().contains("X-Amz-Expires=37"));
+    let consumed = dst_svc
+        .list_grants()
+        .await?
+        .into_iter()
+        .find(|g| g.id == active_grant.id)
+        .unwrap();
+    assert_eq!((consumed.used_calls, consumed.usage_version), (3, 3));
+    assert_eq!(consumed.attachments, vec![pin]);
     // Revoked grant stays rejected after rename!
     let new_revoked_rpc = json!({
         "jsonrpc": "2.0",
@@ -2079,6 +2292,7 @@ async fn multi_owner_alice_and_carol_concurrency_isolation() -> Result<()> {
 
     let alice_grant = alice_svc
         .create_grant(&NewGrant {
+            attachments: vec![],
             agent_did: bob_agent.did.clone(),
             pinned_kid: None,
             credential_handle: "alice-s3".into(),
@@ -2093,6 +2307,7 @@ async fn multi_owner_alice_and_carol_concurrency_isolation() -> Result<()> {
         .await?;
     let carol_grant = carol_svc
         .create_grant(&NewGrant {
+            attachments: vec![],
             agent_did: bob_agent.did.clone(),
             pinned_kid: None,
             credential_handle: "carol-s3".into(),
@@ -2583,6 +2798,7 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
     // 7. SendStreamingMessage on a standing grant streams initial completed Task and closes cleanly.
     let standing = svc
         .create_grant(&NewGrant {
+            attachments: vec![],
             agent_did: bob_agent.did.clone(),
             pinned_kid: None,
             credential_handle: "alice-s3".into(),
@@ -2699,6 +2915,7 @@ async fn bearer_auth_peer_onboarding_separation_and_message_id_fallback() -> Res
 
     let grant = svc
         .create_grant(&NewGrant {
+            attachments: vec![],
             agent_did: bob_agent.did.clone(),
             pinned_kid: None,
             credential_handle: "alice-s3".into(),

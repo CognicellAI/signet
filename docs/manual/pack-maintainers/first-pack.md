@@ -10,7 +10,7 @@ A pack maintainer translates a provider's published API or MCP catalog into revi
 1. **Inventory the provider (`signet-import inventory`).**
    Import an OpenAPI 3.0–3.2 document (local file or HTTPS URL) or an authenticated, paginated MCP Streamable HTTP catalog (`tools/list`). Unsupported operations stay in the inventory as drafts with an explicit `unsupported_reason`, and interrupted pagination marks the inventory `complete: false` so partial scans cannot trigger false removals.
 2. **Curate and test each manifest (`signet-import review`).**
-   Complete each selected manifest with `grant_target_schema`, `target_matchers`, `budget_field`, `target_ref_template`, and PII-safe `output_projection`. Test an allowed call, a denied target, extra private upstream fields, and missing required fields. See [Review a provider's operations](review.md).
+   Complete each selected manifest with `required_scope_fields`, `budget_field`, `budget_unit`, `target_ref_template`, and PII-safe `output_projection`. Test an allowed call, a denied target, extra private upstream fields, and missing required fields. See [Review a provider's operations](review.md).
 3. **Publish a versioned, signed pack (`signet-import publish`).**
    Generate `pack.json` and member `<op>.json` files, signed with your publisher `did:webvh` wallet (or unsigned for local testing). Publish the expected publisher DID alongside the pack.
 4. **Verify installation as an owner (`signet pack add`).**

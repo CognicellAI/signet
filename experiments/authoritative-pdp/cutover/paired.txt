@@ -1,0 +1,67 @@
+Darwin arm64
+ProductName:		macOS
+ProductVersion:		26.5.2
+BuildVersion:		25F84
+rustc 1.98.0 (88d9e12ae 2026-08-18) (Homebrew)
+ 2249600 experiments/authoritative-pdp/target/release/cedar
+ 3467024 target/release/examples/pdp-purchase
+ 7730992 target/release/signet
+ 13447616 total
+e17ee2d24a38547efd2cf4480100aef0e897d499ed3240d0b26d28a69680094d  experiments/authoritative-pdp/target/release/cedar
+e9c2dc63c22d62ef63d59c93ebbc99faa826ab7decea7c01bae6dc117599aab4  target/release/examples/pdp-purchase
+91ebd699e942f56ef84c29ee7080f6010f2cd8945d2ca72cb808df5a4abc8b88  target/release/signet
+1 isolated
+n=10000 p50=65208 ns p99=105375 ns
+             4964352  maximum resident set size
+1 startup
+             6406144  maximum resident set size
+1 prototype
+n=10000 p50=67708 ns p99=109709 ns
+            10289152  maximum resident set size
+1 production
+n=10000 p50=67334 ns p99=110250 ns
+            10747904  maximum resident set size
+2 isolated
+n=10000 p50=65417 ns p99=111292 ns
+             5537792  maximum resident set size
+2 startup
+             6389760  maximum resident set size
+2 production
+n=10000 p50=66333 ns p99=119834 ns
+            10764288  maximum resident set size
+2 prototype
+n=10000 p50=67959 ns p99=117958 ns
+            10436608  maximum resident set size
+3 isolated
+n=10000 p50=64833 ns p99=108167 ns
+             5357568  maximum resident set size
+3 startup
+             6389760  maximum resident set size
+3 prototype
+n=10000 p50=68250 ns p99=151875 ns
+            10092544  maximum resident set size
+3 production
+n=10000 p50=66041 ns p99=115667 ns
+            10584064  maximum resident set size
+4 isolated
+n=10000 p50=64709 ns p99=123083 ns
+             5177344  maximum resident set size
+4 startup
+             6389760  maximum resident set size
+4 production
+n=10000 p50=66500 ns p99=110667 ns
+            10977280  maximum resident set size
+4 prototype
+n=10000 p50=68583 ns p99=137875 ns
+            10436608  maximum resident set size
+5 isolated
+n=10000 p50=64833 ns p99=114875 ns
+             5095424  maximum resident set size
+5 startup
+             6389760  maximum resident set size
+5 prototype
+n=10000 p50=68458 ns p99=126584 ns
+            10272768  maximum resident set size
+5 production
+n=10000 p50=67292 ns p99=211875 ns
+            10584064  maximum resident set size

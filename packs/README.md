@@ -69,7 +69,7 @@ Mock fixtures prove that the wallet constructs the expected request, enforces bo
 target/release/signet manifest inspect packs/linear/linear.issue.read.v3.json
 ```
 
-The summary has four sections: the **upstream call** (method, origin, path template or MCP tool and protocol version, credential scheme, idempotency header), the **grant bounds** (matchers, budget field, step-up rules, preflight), the **caller-chosen inputs** (every input the caller may pick freely, with its schema bounds and destination such as `json_body:/body`), and the **disclosed upstream fields** (`output_label ← /upstream/pointer`, including list projections with `max_items`).
+The summary has four sections: the **upstream call** (method, origin, path template or MCP tool and protocol version, credential scheme, idempotency header), the **grant bounds** (required scope fields, budget field and unit, preflight), the **caller-chosen inputs** (every input the caller may pick freely, with its schema bounds and destination such as `json_body:/body`), and the **disclosed upstream fields** (`output_label ← /upstream/pointer`, including list projections with `max_items`).
 
 Installed operations serve the same summary at the authenticated `GET /api/v1/operations/{op}/inspection` owner endpoint. Review both sections before installing: an unconstrained caller input and a sensitive upstream pointer are exactly what the digest pins.
 
@@ -78,7 +78,7 @@ Installed operations serve the same summary at the authenticated `GET /api/v1/op
 Before a pack enters `packs/`, answer all three questions for every operation and record the evidence:
 
 1. **Inputs** — closed `input_schema` from the provider's published contract; caller-chosen inputs bounded by length/range wherever the API allows.
-2. **Delegation bounds** — `grant_target_schema` + `target_matchers` covering every boundable dimension; `budget_field` and `step_up_rules` for anything priced; a 1-hop read-only `preflight` wherever provider state must be verified first.
+2. **Delegation bounds** — `required_scope_fields` covering every boundable dimension; `budget_field` and `budget_unit` for anything priced; a 1-hop read-only `preflight` wherever provider state must be verified first.
 3. **Output** — minimal `output_projection`; no credentials, PII, or unreviewed fields; `upstream_output_schema` pinned for MCP tools.
 4. **Evidence** — `verify-pack` pass on the pack directory, first-time live install on a stock running wallet (no native-operation ID collisions), and dated live sandbox evidence per operation that claims `live-verified`.
 
@@ -142,7 +142,7 @@ target/debug/signet-import openapi tests/fixtures/import/github-issue.json --op-
 target/debug/signet-import mcp https://tools.example/mcp --tool lookup --out /tmp/lookup.draft.json
 ```
 
-The OpenAPI importer reads one operation's input contract from a local JSON or YAML spec. It supports local component references, simple object composition and a closed schema subset. Review the operation name, provider, credential scheme, input limits, grant target, matchers, budget unit, step-up threshold, audit reference and projected output fields. The checked-in GitHub manifests use `issue` as the public argument. The OpenAPI fixture names it `issue_number`. Keep the bindings and matchers consistent with the chosen name.
+The OpenAPI importer reads one operation's input contract from a local JSON or YAML spec. It supports local component references, simple object composition and a closed schema subset. Review the operation name, provider, credential scheme, input limits, required scope fields, budget unit, audit reference and projected output fields. The checked-in GitHub manifests use `issue` as the public argument. The OpenAPI fixture names it `issue_number`. Keep the bindings and scope fields consistent with the chosen name.
 
 The MCP importer takes one stateless HTTPS catalog snapshot. A tool annotation is only a review suggestion. Remove `review_suggestions` and resolve every TODO before installation. The executor defaults to a single JSON-RPC POST with a JSON reply. A reviewed manifest can select Streamable HTTP session initialization for a provider that requires negotiation. It validates the pinned structured output before projection. The optional legacy mode accepts one text block containing a JSON object that validates against the same schema.
 

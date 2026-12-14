@@ -59,3 +59,18 @@ cargo build --locked --bin signet
 python -m pip install -e './sdk/owner[web]' pytest playwright pexpect
 SIGNET_BIN=target/debug/signet python -m pytest -q sdk/owner/tests
 ```
+
+## Review authorization changes
+
+The wallet always evaluates locally with Cedar. Choose AuthZEN in the companion to add a post-allow veto. The Policies page shows wallet-wide and attached revisions. The Grants page shows the generated permit, digest, usage and exact bindings. The approval inbox includes the decision and revision IDs that the wallet checks on confirmation.
+
+```sh
+signet-approve policies ls
+signet-approve grants ls
+signet-approve policies put office-hours policies/library/office-hours.cedar --revision 1 --disabled
+signet-approve grants create grant.json
+signet-approve grants rebind changes.json
+signet-approve grants revisions GRANT_ID
+```
+
+Run these commands on the owner host. Supply `--dir` when using a non-default wallet directory. A disabled revision applies only through explicit attachments. For each step-up rule, the policy ID and revision must match the approval guard. The CLI displays the proposed change and asks for confirmation in a terminal. Noninteractive use assumes the caller reviewed the input. See the [wallet policy guide](../../docs/operations/wallet-policy.md) for request bodies and simulation.

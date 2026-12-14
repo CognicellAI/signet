@@ -7,10 +7,10 @@ header small { color: #4f5d75; text-transform: uppercase; } h1 { font: 400 clamp
 @media print { main { padding: 0; } svg { min-width: 0; } .diagram-container { overflow: visible; } }
 
 svg .name {font-size:17px} svg .body {font-size:14px} main {max-width:1250px} footer {line-height:1.55;border-top:1px solid #bfc0c0;padding-top:12px} a {color:#2e5aa8}</style></head>
-<body><main><header><small>Signet · C4 container view</small><h1>The wallet process and its stores</h1><p>Signet loads installed Rego policies from SQLite and can consult an external AuthZEN service over HTTPS.</p></header><div class="diagram-container" tabindex="0" role="region" aria-label="Scrollable diagram">
+<body><main><header><small>Signet · C4 container view</small><h1>The wallet process and its stores</h1><p>Signet loads installed Cedar policies from SQLite and can consult an external AuthZEN service over HTTPS.</p></header><div class="diagram-container" tabindex="0" role="region" aria-label="Scrollable diagram">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 432" role="img" aria-labelledby="c4-containers-title c4-containers-desc">
 <title id="c4-containers-title">The wallet process and its stores</title>
-<desc id="c4-containers-desc">The Signet wallet records installed packs and grant pins, loads installed Rego policies from SQLite, can consult a remote AuthZEN policy service, and enforces the owner’s grant before dispatch.</desc>
+<desc id="c4-containers-desc">The Signet wallet records installed packs and grant pins, loads installed Cedar policies from SQLite, can consult a remote AuthZEN policy service, and enforces the owner’s grant before dispatch.</desc>
 <defs>
 <marker id="muted" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#4f5d75"/></marker>
 </defs>
@@ -50,11 +50,11 @@ svg .name {font-size:17px} svg .body {font-size:14px} main {max-width:1250px} fo
 <text x="126" y="338" class="body" text-anchor="middle" fill="#4f5d75">Installs packs, sets grants</text>
 <rect x="392" y="108" width="340" height="108" rx="6" fill="#f8ece6" stroke="#bf4520"/>
 <text x="562" y="158" class="name" text-anchor="middle" fill="#2d3142">Signet core</text>
-<text x="562" y="180" class="body" text-anchor="middle" fill="#4f5d75">Rust process with embedded Rego</text>
+<text x="562" y="180" class="body" text-anchor="middle" fill="#4f5d75">Rust process with embedded Cedar</text>
 
 <rect x="364" y="292" width="192" height="88" rx="6" fill="#fff" stroke="#bfc0c0"/>
 <text x="460" y="313" class="name" text-anchor="middle" fill="#2d3142">SQLite</text>
-<text x="460" y="333" class="body" text-anchor="middle" fill="#4f5d75">Installed Rego policies</text>
+<text x="460" y="333" class="body" text-anchor="middle" fill="#4f5d75">Installed Cedar policies</text>
 <text x="460" y="352" class="body" text-anchor="middle" fill="#4f5d75">Pack receipts, manifest pins</text>
 <text x="460" y="370" class="body" text-anchor="middle" fill="#4f5d75">Grants, listings, tasks</text>
 <rect x="576" y="292" width="176" height="88" rx="6" fill="#fff" stroke="#bfc0c0"/>

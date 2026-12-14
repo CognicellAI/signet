@@ -162,7 +162,7 @@ def test_live_sdk_routes_and_restart(wallet):
             receipt = await owner.install_pack({"bundle": {"index": index, "manifests": manifest_set}, "allow_unsigned": True})
             assert (await owner.packs())[0]["pack_sha256"] == receipt["pack_sha256"]
             assert await owner.policies() == []
-            code = 'package signet.policy\ndecision := {"verdict": "allow", "reason_code": "fixture"}\n'
+            code = 'forbid(principal,action,resource) when { context.phase == "fixture" };'
             await owner.put_policy({"policy_id": "fixture", "source": code, "enabled": False})
             assert (await owner.policies())[0]["policy_id"] == "fixture"
             await owner.delete_policy("fixture")
@@ -184,7 +184,18 @@ def test_live_sdk_routes_and_restart(wallet):
                 "target": TARGET, "limit_calls": 2, "expires_at": int(time.time()) + 300,
             })
             assert (await owner.grants())[0]["id"] == grant["id"]
+            binding = {"policy_id": "cap", "policy_revision": "1"}
+            await owner.put_policy({**binding, "enabled": False, "source":
+                '@max_artifact_ttl("19") permit(principal,action == Action::"s3.presign.get.v1",resource);'})
+            rebound = await owner.rebind_grants([{
+                "grant_id": grant["id"], "grant_revision": grant["version"], "attachments": [binding],
+            }])
+            assert rebound[0]["attachments"] == [binding]
+            assert rebound[0]["permit_digest"] != grant["permit_digest"]
             await owner.revoke(grant["id"])
+            history = await owner.grant_revisions(grant["id"])
+            assert [g["version"] for g in history] == [1, 2, 3]
+            assert history[-1]["revoked"] and history[1]["attachments"] == [binding]
             stream = owner.events()
             assert (await anext(stream))["kind"] == "reconcile"
             await asyncio.to_thread(wallet.stop)
@@ -195,6 +206,8 @@ def test_live_sdk_routes_and_restart(wallet):
             assert event["task_id"] == task["id"]
             records = await owner.tasks(state="TASK_STATE_AUTH_REQUIRED")
             assert records[0]["id"] == task["id"]
+            assert "decision" not in task
+            assert records[0]["decision"]["verdict"] == "step_up"
             await owner.deny(task["id"])
             await stream.aclose()
             assert await owner.recent_events()
@@ -300,6 +313,15 @@ def test_terminal_approve_narrow_deny_and_revoke(wallet):
         terminal.sendline("fixture")
         terminal.expect("Approved")
 
+        # A unique active grant is selected before scope, even for a JIT
+        # invocation. A target mismatch must never open another grant.
+        assert wallet.invoke(key="second.csv").status_code == 403
+
+        async def retire_first():
+            async with wallet.owner() as owner:
+                await owner.revoke((await owner.grants())[0]["id"])
+
+        asyncio.run(retire_first())
         second = wallet.invoke(key="second.csv").json()["result"]["task"]["id"]
         terminal.expect_exact(second)
         terminal.expect("skip >")
@@ -314,7 +336,7 @@ def test_terminal_approve_narrow_deny_and_revoke(wallet):
         terminal.sendline("")
         terminal.expect("Approved")
 
-        third = wallet.invoke(key="third.csv").json()["result"]["task"]["id"]
+        third = wallet.invoke(key="second.csv").json()["result"]["task"]["id"]
         terminal.expect_exact(third)
         terminal.expect("skip >")
         terminal.sendline("d")

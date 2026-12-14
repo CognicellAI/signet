@@ -1,0 +1,17 @@
+[package]
+name = "signet-pdp-prototype"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cedar-policy = { version = "=4.15.0", features = ["partial-eval"] }
+regorus = { version = "=0.15.0", default-features = false, features = ["arc", "std", "rvm"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

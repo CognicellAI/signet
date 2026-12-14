@@ -60,50 +60,8 @@
       }
     }
   },
-  "grant_target_schema": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": [
-      "owner",
-      "repo",
-      "issue"
-    ],
-    "properties": {
-      "owner": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 100
-      },
-      "repo": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 100
-      },
-      "issue": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 100000000
-      }
-    }
-  },
-  "target_matchers": [
-    {
-      "arg": "owner",
-      "target": "owner",
-      "op": "exact"
-    },
-    {
-      "arg": "repo",
-      "target": "repo",
-      "op": "exact"
-    },
-    {
-      "arg": "issue",
-      "target": "issue",
-      "op": "exact"
-    }
-  ],
-  "step_up_rules": [],
+  "required_scope_fields": ["owner", "repo", "issue"],
+  "budget_unit": null,
   "target_ref_template": "github:issue:{owner}/{repo}#{issue}",
   "output_schema": {
     "type": "object",

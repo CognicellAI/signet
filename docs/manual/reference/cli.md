@@ -29,7 +29,7 @@ Global flags required on wallet-directory commands:
 | Command | Flags & Purpose |
 | --- | --- |
 | `export <OUTPUT>` | Create an `age`-encrypted offline backup (`--handoff` fences the source directory with a `handed-off` marker so only the destination may retain active grants). |
-| `restore <INPUT>` | Restore into a **new** directory (`--resume-handoff` preserves active grants, `operation_listings`, and re-validates AuthZEN discovery from a planned `--handoff` bundle). |
+| `restore <INPUT>` | Restore into a **new** directory after [checking configured AuthZEN connectivity](../wallet-owners/policies.md#storage-and-transfer). Use `--resume-handoff` with a planned `--handoff` bundle to preserve active grants and `operation_listings`. |
 | `migrate-service` | `--service-url URL` (`--rotate-key` optional) — Case 5A service host move keeping the same `wallet_did` and `wallet_scid`. |
 | `migrate-domain` | `--new-address URL --service-url URL` (`--rotate-key` optional) — Case 5B portable domain rename preserving `wallet_scid` and grants. |
 

@@ -1,5 +1,7 @@
 # ADR-0009 · Declarative Capability Manifests and Generic HTTP Custody
 
+**Superseded in part** by [ADR-0019](0019-authoritative-pdp.md) for authorization.
+
 **Accepted · 5 December 2026** · Refines [ADR-0007](0007-a2a-wallet-agent-architecture.md).
 
 ## Context

@@ -247,6 +247,7 @@ impl SqlitePolicyStore {
             );
             registry.register_manifest(a);
         }
+        crate::pdp::schema::registry_schema(&registry)?;
         Ok(registry)
     }
 

@@ -90,7 +90,7 @@ class OwnerClient:
         raise error(response.status_code, reason)
 
     async def _request(
-        self, method: str, path: str, *, body: m.Document | None = None,
+        self, method: str, path: str, *, body: m.Document | list[m.GrantRebind] | None = None,
         params: dict[str, str] | None = None,
     ) -> httpx.Response:
         response = await self._http.request(
@@ -166,6 +166,12 @@ class OwnerClient:
 
     async def create_grant(self, grant: m.NewGrant) -> m.Grant:
         return await self._json("POST", "grants", body=grant)
+
+    async def grant_revisions(self, grant_id: str) -> list[m.Grant]:
+        return (await self._json("GET", f"grants/{segment(grant_id)}/revisions"))["revisions"]
+
+    async def rebind_grants(self, changes: list[m.GrantRebind]) -> list[m.Grant]:
+        return (await self._json("POST", "grants/rebind", body=changes))["grants"]
 
     async def revoke(self, grant_id: str) -> None:
         await self._request("POST", f"grants/{segment(grant_id)}/revoke")

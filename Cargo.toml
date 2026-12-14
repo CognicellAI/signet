@@ -19,6 +19,7 @@ async-trait = "0.1"
 axum = { version = "0.8", features = ["json"] }
 base64 = "0.22"
 bs58 = "0.5"
+cedar-policy = { version = "=4.15.0", features = ["partial-eval"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 didwebvh-rs = { version = "=0.7.0", default-features = false, features = ["network"] }
@@ -29,7 +30,6 @@ hmac = "0.12"
 p256 = { version = "0.14", features = ["ecdsa"] }
 percent-encoding = "2"
 rand = "0.8"
-regorus = { version = "=0.15.0", default-features = false, features = ["arc", "std", "rvm"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
@@ -57,6 +57,7 @@ codegen-units = 1
 panic = "abort"
 
 [features]
+pdp-bench = []
 import = ["dep:serde_yaml_ng"]
 
 [dependencies.serde_yaml_ng]
@@ -71,3 +72,8 @@ path = "src/main.rs"
 name = "signet-import"
 path = "src/bin/signet-import.rs"
 required-features = ["import"]
+
+[[example]]
+name = "pdp-purchase"
+path = "experiments/authoritative-pdp/production.rs"
+required-features = ["pdp-bench"]

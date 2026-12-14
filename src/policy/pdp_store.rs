@@ -1,9 +1,6 @@
 use super::*;
-use crate::{
-    pdp::{PdpDecision, PdpVerdict, PolicyEvaluation, PolicySettings, StoredPolicy, label_token},
-    providers::{CapabilityAdapter, PolicyDecision as GrantDecision},
-};
-use chrono::{Datelike, Timelike};
+use crate::pdp::{Binding, LocalDecision, rules, schema};
+use crate::providers::CapabilityAdapter;
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteRow};
 
 pub(super) struct PolicyState {
@@ -22,28 +19,12 @@ impl std::fmt::Display for AuthorizationChanged {
 }
 impl std::error::Error for AuthorizationChanged {}
 
-pub(super) type Candidate = (GrantSummary, GrantDecision);
-
-pub(super) struct Candidates {
-    pub eligible: Vec<Candidate>,
-    pub explicit: Option<GrantSummary>,
-    pub denial: String,
-}
-
-impl Candidates {
-    pub fn versions(&self) -> Vec<(&str, i64)> {
-        self.eligible
-            .iter()
-            .map(|(g, _)| (g.id.as_str(), g.version))
-            .collect()
-    }
-}
-
 fn stored_policy(row: &SqliteRow) -> Result<StoredPolicy> {
     Ok(StoredPolicy {
         policy_id: row.try_get("policy_id")?,
         policy_revision: row.try_get("policy_revision")?,
         source: row.try_get("source")?,
+        source_digest: row.try_get("source_digest")?,
         enabled: row.try_get("enabled")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
@@ -62,7 +43,7 @@ pub(super) async fn policy_revision(conn: &mut SqliteConnection) -> Result<i64> 
         .context("invalid policy revision")
 }
 
-pub(super) async fn bump_policy_revision(conn: &mut SqliteConnection) -> Result<()> {
+pub(crate) async fn bump_policy_revision(conn: &mut SqliteConnection) -> Result<()> {
     let revision = policy_revision(conn)
         .await?
         .checked_add(1)
@@ -87,14 +68,15 @@ pub(super) async fn policy_state(
         .map(serde_json::from_str)
         .transpose()?
         .unwrap_or_default();
-    let policies =
-        sqlx::query("SELECT * FROM policies WHERE wallet_scid=?1 AND enabled=1 ORDER BY policy_id")
-            .bind(wallet_scid)
-            .fetch_all(&mut *conn)
-            .await?
-            .iter()
-            .map(stored_policy)
-            .collect::<Result<Vec<_>>>()?;
+    let policies = sqlx::query(
+        "SELECT * FROM policies WHERE wallet_scid=?1 ORDER BY policy_id,policy_revision",
+    )
+    .bind(wallet_scid)
+    .fetch_all(&mut *conn)
+    .await?
+    .iter()
+    .map(stored_policy)
+    .collect::<Result<Vec<_>>>()?;
     Ok(PolicyState {
         revision: policy_revision(conn).await?,
         settings,
@@ -131,6 +113,25 @@ impl SqlitePolicyStore {
         Ok((wallet_scid, state.settings, state.policies))
     }
 
+    pub async fn read_registry(path: &Path) -> Result<CapabilityRegistry> {
+        let mut conn = open_policy_reader(path).await?;
+        let mut registry = CapabilityRegistry::default_registry();
+        for row in sqlx::query("SELECT * FROM manifests")
+            .fetch_all(&mut conn)
+            .await?
+        {
+            let adapter =
+                crate::providers::declarative::DeclarativeAdapter::parse(row.try_get("document")?)?;
+            ensure!(
+                adapter.operation() == row.try_get::<&str, _>("operation")?
+                    && adapter.manifest_digest() == Some(row.try_get("manifest_sha256")?),
+                "manifest_drift"
+            );
+            registry.register_manifest(adapter);
+        }
+        Ok(registry)
+    }
+
     /// Build sample facts from the same wallet snapshot as the installed operation.
     pub async fn read_policy_sample(path: &Path, op: &str, args: Option<Value>) -> Result<Value> {
         use crate::providers::declarative::DeclarativeAdapter;
@@ -165,16 +166,6 @@ impl SqlitePolicyStore {
         )
     }
 
-    pub async fn validate_policy_restore(&self) -> Result<()> {
-        let mut conn = self.pool.begin().await?;
-        let state = policy_state(&mut conn, &self.wallet_scid).await?;
-        validate_settings(&state.settings)?;
-        for p in self.read_policies(&mut conn).await? {
-            p.validate()?;
-        }
-        Ok(())
-    }
-
     pub(super) async fn read_policies(
         &self,
         conn: &mut SqliteConnection,
@@ -184,74 +175,6 @@ impl SqlitePolicyStore {
             .fetch_all(conn)
             .await?;
         rows.iter().map(stored_policy).collect()
-    }
-
-    pub(super) async fn write_policy(
-        &self,
-        id: &str,
-        source: &str,
-        enabled: bool,
-    ) -> Result<StoredPolicy> {
-        ensure!(
-            label_token(id) && id != "builtin" && id != "remote",
-            "invalid policy identifier"
-        );
-        crate::pdp::validate_rego(source)?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let existing: Option<i64> = sqlx::query_scalar(
-            "SELECT created_at FROM policies WHERE wallet_scid=?1 AND policy_id=?2",
-        )
-        .bind(&self.wallet_scid)
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if existing.is_none() {
-            let count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM policies WHERE wallet_scid=?1")
-                    .bind(&self.wallet_scid)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            ensure!(
-                count < crate::pdp::MAX_POLICIES,
-                "wallet policy limit reached"
-            );
-        }
-        let now = identity::now();
-        let created_at = existing.unwrap_or(now);
-        let revision = identity::sha256_hex(source.as_bytes());
-        sqlx::query(
-            "INSERT INTO policies(wallet_scid,policy_id,policy_revision,source,enabled,created_at,updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7)
-             ON CONFLICT(wallet_scid,policy_id) DO UPDATE SET
-             policy_revision=excluded.policy_revision,source=excluded.source,
-             enabled=excluded.enabled,updated_at=excluded.updated_at",
-        )
-        .bind(&self.wallet_scid).bind(id).bind(&revision).bind(source)
-        .bind(enabled).bind(created_at).bind(now).execute(&mut *tx).await?;
-        bump_policy_revision(&mut tx).await?;
-        tx.commit().await?;
-        Ok(StoredPolicy {
-            policy_id: id.into(),
-            policy_revision: revision,
-            source: source.into(),
-            enabled,
-            created_at,
-            updated_at: now,
-        })
-    }
-
-    pub(super) async fn remove_policy(&self, id: &str) -> Result<bool> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let result = sqlx::query("DELETE FROM policies WHERE wallet_scid=?1 AND policy_id=?2")
-            .bind(&self.wallet_scid)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        if result.rows_affected() > 0 {
-            bump_policy_revision(&mut tx).await?;
-        }
-        tx.commit().await?;
-        Ok(result.rows_affected() > 0)
     }
 
     pub(super) async fn connected_agent(
@@ -286,96 +209,7 @@ impl SqlitePolicyStore {
         }
         Ok(current)
     }
-
-    pub(super) async fn candidate_grants(
-        &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        input: &CreateTaskInput,
-        adapter: &dyn CapabilityAdapter,
-        args: &Value,
-        now: i64,
-    ) -> Result<Candidates> {
-        let op = adapter.operation();
-        let rows = if let Some(gid) = &input.grant_id {
-            sqlx::query("SELECT * FROM grants WHERE id=?1 AND wallet_scid=?2 AND agent_did=?3")
-                .bind(gid)
-                .bind(&self.wallet_scid)
-                .bind(&input.iss)
-                .fetch_all(&mut **tx)
-                .await?
-        } else {
-            sqlx::query(
-                "SELECT * FROM grants WHERE wallet_scid=?1 AND agent_did=?2 AND op=?3
-                 AND revoked=0 AND expires_at>?4 AND used_calls < limit_calls ORDER BY created_at, id",
-            ).bind(&self.wallet_scid).bind(&input.iss).bind(op).bind(now).fetch_all(&mut **tx).await?
-        };
-        let mut result = Candidates {
-            eligible: vec![],
-            explicit: None,
-            denial: "no matching active grant".into(),
-        };
-        for row in &rows {
-            let grant = Self::row_to_grant(row)?;
-            if input.grant_id.is_some() {
-                result.explicit = Some(grant.clone());
-            }
-            let denied = if grant.revoked {
-                Some("grant_revoked")
-            } else if grant.expires_at <= now {
-                Some("grant_expired")
-            } else if grant.used_calls >= grant.limit_calls {
-                Some("grant_quota_exhausted")
-            } else if grant.op != op {
-                Some("operation_mismatch")
-            } else if grant
-                .pinned_kid
-                .as_ref()
-                .is_some_and(|kid| kid != &input.caller_kid)
-            {
-                Some("pinned_kid_mismatch")
-            } else {
-                None
-            };
-            if let Some(reason) = denied {
-                result.denial = reason.into();
-                continue;
-            }
-            if let Err(error) = self
-                .verify_pin(
-                    tx,
-                    op,
-                    adapter.manifest_digest(),
-                    grant.manifest_sha256.as_deref(),
-                )
-                .await
-            {
-                // A grant with a changed manifest cannot be used. Earlier eligible
-                // grants still apply in the same order as the standing-grant path.
-                if result.eligible.is_empty() {
-                    return Err(error.context(DeniedGrant {
-                        grant,
-                        reason: "manifest_drift".into(),
-                    }));
-                }
-                break;
-            }
-            match adapter.evaluate_grant(&grant.target, args) {
-                Ok(decision)
-                    if grant
-                        .budget_spent
-                        .checked_add(decision.budget_amount)
-                        .is_some_and(|spent| spent <= grant.budget_max.unwrap_or(i64::MAX)) =>
-                {
-                    result.eligible.push((grant, decision));
-                }
-                Ok(_) => result.denial = "grant_budget_exceeded".into(),
-                Err(err) => result.denial = err.to_string(),
-            }
-        }
-        Ok(result)
-    }
 }
-
 pub(super) fn validate_settings(settings: &PolicySettings) -> Result<()> {
     crate::pdp::validate_labels(&settings.wallet_labels)?;
     ensure!(
@@ -391,97 +225,6 @@ pub(super) fn validate_settings(settings: &PolicySettings) -> Result<()> {
     }
     if let Some(authzen) = &settings.authzen {
         authzen.validate()?;
-    }
-    Ok(())
-}
-
-pub(super) struct PolicyFacts<'a> {
-    pub agent: &'a AgentRecord,
-    pub caller_kid: Option<&'a str>,
-    pub request_id: &'a str,
-    pub digest: &'a str,
-    pub phase: &'a str,
-    pub args: &'a Value,
-    pub adapter: &'a dyn CapabilityAdapter,
-    pub owner_approved: bool,
-    pub now: i64,
-}
-
-fn grant_facts(grant: &GrantSummary) -> Value {
-    json!({
-        "grant_id": grant.id, "grant_version": grant.version, "used_calls": grant.used_calls,
-        "remaining_calls": (grant.limit_calls - grant.used_calls).max(0), "limit_calls": grant.limit_calls,
-        "budget_spent": grant.budget_spent, "budget_remaining": grant.budget_max.map(|v| (v - grant.budget_spent).max(0)),
-        "budget_max": grant.budget_max, "expires_at": grant.expires_at, "step_up": grant.step_up,
-    })
-}
-
-impl PolicyFacts<'_> {
-    pub async fn evaluate(
-        &self,
-        evaluator: &PolicyEvaluation<'_>,
-        state: &PolicyState,
-        wallet_scid: &str,
-        grant: Value,
-        target: Option<&Value>,
-        grant_decision: Option<&GrantDecision>,
-    ) -> PdpDecision {
-        let date = chrono::DateTime::from_timestamp(self.now, 0).unwrap_or_default();
-        let target_ref = if self.phase == "request_grant" {
-            self.adapter.audit_target(self.args)
-        } else {
-            self.adapter.audit_execution_target(self.args)
-        };
-        let input = json!({
-            "subject": {"agent_did":self.agent.summary.did, "caller_kid":self.caller_kid,
-                "agent_scid":self.agent.summary.scid, "app_origin":self.agent.summary.app_origin,
-                "denial_count":self.agent.denial_count},
-            "action": {"op":self.adapter.operation(), "provider":self.adapter.provider_kind(),
-                "manifest_sha256":self.adapter.manifest_digest(), "enforcement_boundary":self.adapter.meta().boundary,
-                "phase":self.phase, "dynamic_step_up":grant_decision.is_some_and(|d| d.dynamic_step_up)},
-            "resource": {"target_ref":target_ref, "args":self.args, "grant_target":target,
-                "budget_amount":grant_decision.map(|d| d.budget_amount)},
-            "grant":grant,
-            "context": {"wallet_scid":wallet_scid, "request_id":self.request_id, "canonical_request_digest":self.digest,
-                "occurred_at":self.now, "weekday_utc":date.weekday().num_days_from_monday(), "hour_utc":date.hour(),
-                "wallet_labels":state.settings.wallet_labels,
-                "agent_labels":state.settings.agent_labels.get(&self.agent.summary.did),
-                "owner_approved":self.owner_approved},
-        });
-        evaluator
-            .check(&state.settings, &state.policies, &input)
-            .await
-    }
-
-    pub async fn existing(
-        &self,
-        evaluator: &PolicyEvaluation<'_>,
-        state: &PolicyState,
-        wallet_scid: &str,
-        grant: &GrantSummary,
-        grant_decision: &GrantDecision,
-    ) -> Result<PdpDecision> {
-        let decision = self
-            .evaluate(
-                evaluator,
-                state,
-                wallet_scid,
-                grant_facts(grant),
-                Some(&grant.target),
-                Some(grant_decision),
-            )
-            .await;
-        enforce(&decision, grant.used_calls, grant_decision.budget_amount)?;
-        Ok(decision)
-    }
-}
-
-pub(super) fn enforce(decision: &PdpDecision, used_calls: i64, budget_amount: i64) -> Result<()> {
-    if decision.verdict == PdpVerdict::Deny {
-        return Err(PolicyDenied(decision.reason_code.clone()).into());
-    }
-    if !decision.obligations.permits(used_calls, budget_amount) {
-        return Err(PolicyDenied("pdp_obligation_exceeded".into()).into());
     }
     Ok(())
 }
@@ -503,23 +246,7 @@ impl SqlitePolicyStore {
         }
         Ok(Some(task))
     }
-
-    pub(super) async fn store_task_policy_facts(
-        conn: &mut SqliteConnection,
-        id: &str,
-        kid: &str,
-        ttl: Option<u64>,
-    ) -> Result<()> {
-        sqlx::query("UPDATE tasks SET caller_kid=?1,effective_ttl_secs=?2 WHERE id=?3")
-            .bind(kid)
-            .bind(ttl.map(|v| v.min(i64::MAX as u64) as i64))
-            .bind(id)
-            .execute(conn)
-            .await?;
-        Ok(())
-    }
 }
-
 impl SqlitePolicyStore {
     pub(super) fn approval_grant(
         task: &TaskRecord,
@@ -581,6 +308,7 @@ impl SqlitePolicyStore {
         let approval_ttl = approval.approval_ttl.unwrap_or(DEFAULT_APPROVAL_TTL_SECS);
         let expires_at = now + expires_in;
         let new_grant = NewGrant {
+            attachments: vec![],
             agent_did: task.iss.clone(),
             pinned_kid: None,
             credential_handle: cred_handle.to_owned(),
@@ -594,5 +322,362 @@ impl SqlitePolicyStore {
         };
         Self::validate_new_grant(&new_grant, registry)?;
         Ok(new_grant)
+    }
+}
+
+impl GrantSummary {
+    pub(crate) fn synthesize(
+        scid: &str,
+        id: String,
+        g: &NewGrant,
+        adapter: &dyn CapabilityAdapter,
+    ) -> Result<Self> {
+        let mut grant = Self {
+            id,
+            wallet_scid: scid.into(),
+            agent_did: g.agent_did.clone(),
+            pinned_kid: g.pinned_kid.clone(),
+            credential_handle: g.credential_handle.clone(),
+            op: g.op.clone(),
+            target: g.target.clone(),
+            manifest_sha256: adapter.manifest_digest().map(str::to_owned),
+            limit_calls: g.limit_calls,
+            used_calls: 0,
+            budget_max: g.budget_max,
+            budget_spent: 0,
+            budget_unit: adapter.budget_unit(&g.target)?,
+            expires_at: g.expires_at,
+            expires_utc: format_utc(g.expires_at),
+            approval_ttl: g.approval_ttl,
+            step_up: g.step_up,
+            revoked: false,
+            version: 1,
+            usage_version: 0,
+            attachments: g.attachments.clone(),
+            permit_source: String::new(),
+            permit_digest: String::new(),
+        };
+        grant.compile_permit(adapter)?;
+        Ok(grant)
+    }
+
+    pub(crate) fn compile_permit(&mut self, adapter: &dyn CapabilityAdapter) -> Result<()> {
+        self.permit_source = rules::permit_source(self, adapter)?;
+        self.permit_digest = identity::sha256_hex(self.permit_source.as_bytes());
+        schema::validate(
+            &schema::action_schema(&self.op, &adapter.input_schema())?,
+            &rules::main_rules(self, adapter)?,
+        )
+    }
+
+    pub(super) async fn insert(&self, conn: &mut SqliteConnection, now: i64) -> Result<()> {
+        sqlx::query("INSERT INTO grants (id,wallet_scid,agent_did,pinned_kid,credential_handle,op,target_json,limit_calls,budget_max,step_up,approval_ttl,expires_at,created_at,updated_at,manifest_sha256,budget_unit,permit_source,permit_digest,attachments)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13,?14,?15,?16,?17,?18)")
+            .bind(&self.id).bind(&self.wallet_scid).bind(&self.agent_did).bind(&self.pinned_kid)
+            .bind(&self.credential_handle).bind(&self.op).bind(serde_json::to_string(&self.target)?)
+            .bind(self.limit_calls).bind(self.budget_max).bind(self.step_up).bind(self.approval_ttl)
+            .bind(self.expires_at).bind(now).bind(&self.manifest_sha256).bind(&self.budget_unit)
+            .bind(&self.permit_source).bind(&self.permit_digest).bind(serde_json::to_string(&self.attachments)?)
+            .execute(conn).await?;
+        Ok(())
+    }
+}
+
+impl SqlitePolicyStore {
+    pub async fn validate_policy_restore(&self) -> Result<()> {
+        let registry = self.capability_registry().await?;
+        let schema = schema::registry_schema(&registry)?;
+        let mut conn = self.pool.begin().await?;
+        let state = policy_state(&mut conn, &self.wallet_scid).await?;
+        validate_settings(&state.settings)?;
+        for p in &state.policies {
+            rules::validate_restriction(&schema, p)?;
+        }
+        let gap:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM grants g WHERE
+            g.version <> 1 + (SELECT count(*) FROM grant_revisions r WHERE r.id=g.id AND r.wallet_scid=g.wallet_scid))
+            OR EXISTS(SELECT 1 FROM grant_revisions r LEFT JOIN grants g ON g.id=r.id
+                WHERE g.id IS NULL OR r.version<1 OR r.version>=g.version OR r.wallet_scid<>g.wallet_scid)")
+            .fetch_one(&mut *conn).await?;
+        ensure!(!gap, "incomplete grant revision history");
+        // An offline manifest may replace a native operation once all of its
+        // grants are inactive. History still belongs to the original adapter.
+        let native = CapabilityRegistry::default_registry();
+        let now = identity::now();
+        for row in sqlx::query("SELECT *,0 AS archived FROM grants UNION ALL SELECT *,1 AS archived FROM grant_revisions")
+            .fetch_all(&mut *conn)
+            .await?
+        {
+            let mut g = Self::row_to_grant(&row)?;
+            ensure!(g.wallet_scid == self.wallet_scid, "foreign grant");
+            let inactive = row.try_get::<bool,_>("archived")? || g.revoked || g.expires_at <= now;
+            let adapter = if inactive && g.manifest_sha256.is_none() {
+                native.get(&g.op)?
+            } else {
+                registry.get(&g.op)?
+            };
+            ensure!(
+                g.manifest_sha256.as_deref() == adapter.manifest_digest(),
+                "manifest_drift"
+            );
+            // Revocation increments the lifecycle revision and preserves the last issued permit.
+            if g.revoked {
+                g.version = g.version.checked_sub(1).context("invalid revision")?;
+            }
+            schema::validate(&schema::action_schema(&g.op,&adapter.input_schema())?, &rules::main_rules(&g, adapter.as_ref())?)?;
+            validate_bindings(&g.attachments, &state.policies)?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn write_policy(
+        &self,
+        id: &str,
+        revision: Option<&str>,
+        source: &str,
+        enabled: bool,
+    ) -> Result<StoredPolicy> {
+        let now = identity::now();
+        let digest = identity::sha256_hex(source.as_bytes());
+        let record = StoredPolicy {
+            policy_id: id.into(),
+            policy_revision: revision.unwrap_or(&digest).into(),
+            source: source.into(),
+            source_digest: digest,
+            enabled,
+            created_at: now,
+            updated_at: now,
+        };
+        rules::validate_restriction(
+            &schema::registry_schema(&self.capability_registry().await?)?,
+            &record,
+        )?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let prior = self.read_policies(&mut tx).await?;
+        let existing = prior.iter().find(|p| p.key() == record.key());
+        if let Some(p) = existing {
+            ensure!(p.source == source, "policy revision is immutable");
+        } else {
+            ensure!(
+                prior.len() < crate::pdp::MAX_POLICIES as usize,
+                "wallet policy limit reached"
+            );
+        }
+        if enabled {
+            sqlx::query("UPDATE policies SET enabled=0 WHERE wallet_scid=? AND policy_id=?")
+                .bind(&self.wallet_scid)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("INSERT INTO policies(wallet_scid,policy_id,policy_revision,source,source_digest,enabled,created_at,updated_at)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?7) ON CONFLICT(wallet_scid,policy_id,policy_revision) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at")
+            .bind(&self.wallet_scid).bind(id).bind(&record.policy_revision).bind(source).bind(&record.source_digest).bind(enabled).bind(now)
+            .execute(&mut *tx).await?;
+        if enabled || existing.is_some_and(|p| p.enabled) {
+            bump_policy_revision(&mut tx).await?;
+        }
+        tx.commit().await?;
+        Ok(record)
+    }
+
+    pub(super) async fn remove_policy(&self, id: &str) -> Result<bool> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let referenced:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM
+            (SELECT wallet_scid,attachments FROM grants UNION ALL SELECT wallet_scid,attachments FROM grant_revisions) g,
+            json_each(g.attachments) b WHERE g.wallet_scid=? AND json_extract(b.value,'$.policy_id')=?)")
+            .bind(&self.wallet_scid).bind(id).fetch_one(&mut *tx).await?;
+        ensure!(!referenced, "cannot delete a referenced policy");
+        let result = sqlx::query("DELETE FROM policies WHERE wallet_scid=? AND policy_id=?")
+            .bind(&self.wallet_scid)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        if result.rows_affected() > 0 {
+            bump_policy_revision(&mut tx).await?;
+        }
+        tx.commit().await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub(super) async fn rebind(
+        &self,
+        changes: &[GrantRebind],
+        registry: &CapabilityRegistry,
+    ) -> Result<Vec<GrantSummary>> {
+        ensure!(!changes.is_empty(), "empty rebind");
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let policies = self.read_policies(&mut tx).await?;
+        let mut results = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for change in changes {
+            ensure!(seen.insert(&change.grant_id), "duplicate grant");
+            validate_bindings(&change.attachments, &policies)?;
+            let row = sqlx::query("SELECT * FROM grants WHERE wallet_scid=? AND id=?")
+                .bind(&self.wallet_scid)
+                .bind(&change.grant_id)
+                .fetch_one(&mut *tx)
+                .await?;
+            let mut grant = Self::row_to_grant(&row)?;
+            ensure!(
+                grant.version == change.grant_revision && !grant.revoked,
+                "stale grant"
+            );
+            let adapter = registry.get(&grant.op)?;
+            self.verify_pin(
+                &mut tx,
+                &grant.op,
+                adapter.manifest_digest(),
+                grant.manifest_sha256.as_deref(),
+            )
+            .await?;
+            grant.attachments = change.attachments.clone();
+            grant.version = grant.version.checked_add(1).context("revision overflow")?;
+            grant.compile_permit(adapter.as_ref())?;
+            sqlx::query("UPDATE grants SET version=?,attachments=?,permit_source=?,permit_digest=?,updated_at=? WHERE wallet_scid=? AND id=?")
+                .bind(grant.version).bind(serde_json::to_string(&grant.attachments)?).bind(&grant.permit_source)
+                .bind(&grant.permit_digest).bind(identity::now()).bind(&self.wallet_scid).bind(&grant.id).execute(&mut *tx).await?;
+            results.push(grant);
+        }
+        tx.commit().await?;
+        Ok(results)
+    }
+
+    pub(super) async fn grant_epoch(
+        &self,
+        conn: &mut SqliteConnection,
+        did: &str,
+        op: &str,
+    ) -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT epoch FROM subject_op_grant_epochs WHERE wallet_scid=? AND agent_did=? AND op=?")
+            .bind(&self.wallet_scid).bind(did).bind(op).fetch_optional(conn).await?.unwrap_or(0))
+    }
+    pub(super) async fn candidates(
+        &self,
+        conn: &mut SqliteConnection,
+        did: &str,
+        op: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<GrantSummary>> {
+        sqlx::query("SELECT * FROM grants WHERE wallet_scid=?1 AND agent_did=?2 AND ((?3 IS NULL AND op=?4) OR id=?3) ORDER BY id")
+            .bind(&self.wallet_scid).bind(did).bind(id).bind(op).fetch_all(conn).await?.iter().map(Self::row_to_grant).collect()
+    }
+
+    pub(super) async fn verify_decision(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        agent: &AgentRecord,
+        adapter: &dyn CapabilityAdapter,
+        decision: &LocalDecision,
+        grant: Option<&GrantSummary>,
+    ) -> Result<()> {
+        Self::verify_write_snapshot(tx, decision.wallet_policy_epoch, agent).await?;
+        // Reject clock rollback across process restarts and wallet transfers.
+        let now = identity::now();
+        let last: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key='utc_high_water'")
+                .fetch_optional(&mut **tx)
+                .await?;
+        ensure!(
+            now >= last.as_deref().unwrap_or("0").parse::<i64>()?,
+            "wallet clock behind last authorization"
+        );
+        let epoch = self
+            .grant_epoch(tx, &agent.summary.did, adapter.operation())
+            .await?;
+        if epoch != decision.subject_op_grant_epoch || identity::now() >= decision.valid_until {
+            return Err(AuthorizationChanged.into());
+        }
+        if let Some(g) = grant {
+            let current: Option<(i64, i64)> = sqlx::query_as(
+                "SELECT version,usage_version FROM grants WHERE id=? AND wallet_scid=?",
+            )
+            .bind(&g.id)
+            .bind(&self.wallet_scid)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if current != Some((g.version, g.usage_version)) || identity::now() >= g.expires_at {
+                return Err(AuthorizationChanged.into());
+            }
+        }
+        let pin = adapter.manifest_digest();
+        self.verify_pin(
+            tx,
+            adapter.operation(),
+            pin,
+            grant.map_or(pin, |g| g.manifest_sha256.as_deref()),
+        )
+        .await?;
+        sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES('utc_high_water',?)")
+            .bind(now.to_string())
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
+}
+
+pub(super) fn validate_bindings(bindings: &[Binding], policies: &[StoredPolicy]) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    for b in bindings {
+        ensure!(seen.insert(&b.policy_id), "duplicate policy attachment");
+        let p = policies
+            .iter()
+            .find(|p| p.key() == b.key())
+            .context("missing policy revision")?;
+        rules::restriction(p)?;
+    }
+    Ok(())
+}
+
+pub(super) async fn reserve(
+    conn: &mut SqliteConnection,
+    g: &GrantSummary,
+    amount: i64,
+    now: i64,
+) -> Result<()> {
+    ensure!(amount >= 0, "negative reservation");
+    let updated=sqlx::query("UPDATE grants SET used_calls=used_calls+1,budget_spent=budget_spent+?1,usage_version=usage_version+1,updated_at=?2
+        WHERE id=?3 AND wallet_scid=?4 AND version=?5 AND usage_version=?6 AND revoked=0 AND expires_at>?2 AND used_calls<limit_calls
+        AND ?1<=COALESCE(budget_max,9223372036854775807)-budget_spent")
+        .bind(amount).bind(now).bind(&g.id).bind(&g.wallet_scid).bind(g.version).bind(g.usage_version).execute(conn).await?;
+    ensure!(updated.rows_affected() == 1, AuthorizationChanged);
+    Ok(())
+}
+
+impl PolicyState {
+    pub(super) fn snapshot<'a>(
+        &'a self,
+        scid: &'a str,
+        grants: &'a [GrantSummary],
+        epoch: i64,
+    ) -> crate::pdp::WalletSnapshot<'a> {
+        crate::pdp::WalletSnapshot {
+            wallet_scid: scid,
+            grants,
+            settings: &self.settings,
+            policies: &self.policies,
+            wallet_policy_epoch: self.revision,
+            subject_op_grant_epoch: epoch,
+        }
+    }
+}
+
+pub(super) fn operation_facts(
+    adapter: &dyn CapabilityAdapter,
+    action: &str,
+    args: &Value,
+) -> Result<crate::providers::OperationFacts> {
+    match action {
+        "invoke" => adapter.extract_facts(args),
+        "request_grant" => {
+            adapter.validate_grant_target(args)?;
+            Ok(crate::providers::OperationFacts {
+                normalized_arguments: args.clone(),
+                policy_arguments: None,
+                target_ref: adapter.audit_target(args),
+                budget_amount: 0,
+                budget_unit: adapter.budget_unit(args)?,
+            })
+        }
+        _ => bail!("unsupported operation phase"),
     }
 }

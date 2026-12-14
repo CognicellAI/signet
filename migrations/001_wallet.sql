@@ -32,6 +32,12 @@ CREATE TABLE IF NOT EXISTS grants (
     credential_handle TEXT NOT NULL,
     op TEXT NOT NULL,
     target_json TEXT NOT NULL,
+    manifest_sha256 TEXT,
+    usage_version INTEGER NOT NULL DEFAULT 0,
+    budget_unit TEXT NOT NULL,
+    permit_source TEXT NOT NULL,
+    permit_digest TEXT NOT NULL,
+    attachments TEXT NOT NULL DEFAULT '[]',
     limit_calls INTEGER NOT NULL,
     used_calls INTEGER NOT NULL DEFAULT 0,
     budget_max INTEGER,
@@ -48,6 +54,17 @@ CREATE TABLE IF NOT EXISTS grants (
 CREATE INDEX IF NOT EXISTS idx_grants_scid_agent_op
     ON grants (wallet_scid, agent_did, op, revoked);
 
+-- Archive only owner/lifecycle revisions, never individual invocations.
+-- The current row alone is authoritative for counters and selection.
+CREATE TABLE grant_revisions AS SELECT * FROM grants WHERE 0;
+CREATE UNIQUE INDEX grant_revision_identity ON grant_revisions (wallet_scid,id,version);
+CREATE TRIGGER archive_grant BEFORE UPDATE OF version ON grants
+WHEN NEW.version <> OLD.version
+BEGIN
+    SELECT RAISE(ABORT, 'invalid grant revision') WHERE NEW.version <> OLD.version + 1;
+    INSERT INTO grant_revisions SELECT * FROM grants WHERE id=OLD.id;
+END;
+
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     context_id TEXT NOT NULL,
@@ -62,6 +79,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     jit_grant_json TEXT,
     grant_id TEXT,
     credential_handle TEXT,
+    caller_kid TEXT,
+    decision_json TEXT,
+    normalized_args TEXT,
     budget_reserved INTEGER NOT NULL DEFAULT 0,
     artifact_json TEXT,
     artifact_expires_at INTEGER,
@@ -110,7 +130,8 @@ CREATE TABLE IF NOT EXISTS policies (
     enabled INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    PRIMARY KEY (wallet_scid, policy_id)
+    source_digest TEXT NOT NULL,
+    PRIMARY KEY (wallet_scid, policy_id, policy_revision)
 );
 
 CREATE TABLE IF NOT EXISTS manifest_packs (
@@ -120,3 +141,33 @@ CREATE TABLE IF NOT EXISTS manifest_packs (
     pack_sha256 TEXT NOT NULL,
     operations TEXT NOT NULL
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS wallet_active_policy ON policies(wallet_scid,policy_id) WHERE enabled=1;
+
+CREATE TABLE IF NOT EXISTS subject_op_grant_epochs (
+    wallet_scid TEXT NOT NULL,
+    agent_did TEXT NOT NULL,
+    op TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    PRIMARY KEY(wallet_scid,agent_did,op)
+);
+
+CREATE TRIGGER IF NOT EXISTS grant_epoch_insert AFTER INSERT ON grants
+BEGIN
+    INSERT INTO subject_op_grant_epochs VALUES(NEW.wallet_scid,NEW.agent_did,NEW.op,1)
+    ON CONFLICT(wallet_scid,agent_did,op) DO UPDATE SET epoch=epoch+1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS grant_epoch_update AFTER UPDATE OF revoked, version ON grants
+BEGIN
+    INSERT INTO subject_op_grant_epochs VALUES(NEW.wallet_scid,NEW.agent_did,NEW.op,1)
+    ON CONFLICT(wallet_scid,agent_did,op) DO UPDATE SET epoch=epoch+1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS grant_epoch_delete AFTER DELETE ON grants
+BEGIN
+    INSERT INTO subject_op_grant_epochs VALUES(OLD.wallet_scid,OLD.agent_did,OLD.op,1)
+    ON CONFLICT(wallet_scid,agent_did,op) DO UPDATE SET epoch=epoch+1;
+END;
+
+PRAGMA user_version = 19;

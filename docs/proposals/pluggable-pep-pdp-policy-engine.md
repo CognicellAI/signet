@@ -7,6 +7,8 @@
 
 ---
 
+For the proposed replacement of this overlay, see [One authoritative policy decision point for Signet](authoritative-pdp.md).
+
 ## 1. Executive Summary & Architectural Invariants
 
 Signet’s v3 engine enforces per-grant call limits, cumulative `budget_max`, and exact target bounds inside `CapabilityAdapter::evaluate_grant` and `SqlitePolicyStore` (`src/policy.rs`, `src/runtime.rs`). Long term, owners and enterprise deployments also need **expressive policy overlays**—such as business-hour windows, per-amount dynamic step-up thresholds, org-wide `forbid` guardrails, or external enterprise authorization services—without sacrificing single-binary portability or owner sovereignty.

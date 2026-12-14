@@ -42,10 +42,13 @@ pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
 }
 
 pub fn now() -> i64 {
-    SystemTime::now()
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static HIGH_WATER: AtomicI64 = AtomicI64::new(0);
+    let utc = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .expect("system clock before Unix epoch")
-        .as_secs() as i64
+        .unwrap_or_default()
+        .as_secs() as i64;
+    HIGH_WATER.fetch_max(utc, Ordering::Relaxed).max(utc)
 }
 
 pub fn nonce() -> String {

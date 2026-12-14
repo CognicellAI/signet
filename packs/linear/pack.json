@@ -5,13 +5,13 @@
   "operations": [
     {
       "op": "linear.issue.create.v2",
-      "manifest_sha256": "30c3f7a8f9e19a78514326dee6b1b2a9374f6976725f49a02d3506817b12e0a4",
+      "manifest_sha256": "ca34ab983d865ed9afd0da866da123bd909abf5d7c845185debe8a2f94008e8c",
       "file": "linear.issue.create.v2.json",
       "discovery_safe": true
     },
     {
       "op": "linear.issue.read.v3",
-      "manifest_sha256": "b32b52f53e13486d57d232843169b4568f5161b0b2d5fc6dccc2c4404561873c",
+      "manifest_sha256": "b47bdd63589d66bb98f67afa3d0e26785416b0ff9743476084f734322f1bdc3f",
       "file": "linear.issue.read.v3.json",
       "discovery_safe": true
     }

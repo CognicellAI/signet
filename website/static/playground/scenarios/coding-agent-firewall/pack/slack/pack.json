@@ -5,19 +5,19 @@
   "operations": [
     {
       "op": "slack.chat.post.v1",
-      "manifest_sha256": "662bd3651c184040d56b203eba47ab66df683ac5a8b205f82a6893fde68b08ba",
+      "manifest_sha256": "2b8a8768a314070d995afd54b665657a689c3430abc6b6b301b60a996f78ad89",
       "file": "slack.chat.post.v1.json",
       "discovery_safe": true
     },
     {
       "op": "slack.chat.update.v1",
-      "manifest_sha256": "59a526de59cab39c6da3a2623f2fda61eaec79983e6905ade607d321ec8db5d1",
+      "manifest_sha256": "18b4e243f76923c8a209cee41b25c9f8172208cf6a1f242d086fe2f62a96705e",
       "file": "slack.chat.update.v1.json",
       "discovery_safe": true
     },
     {
       "op": "slack.conversations.history.v1",
-      "manifest_sha256": "a467221d354dc7b0804349395c0282be79b80ea29572db4a27808c099b2201e0",
+      "manifest_sha256": "534b94a8d155056b6ebc246e5b8277ba3fdbcb1f17a4ec1a4cb716943e2ded05",
       "file": "slack.conversations.history.v1.json",
       "discovery_safe": true
     }

@@ -33,7 +33,7 @@ DESTINATIONS = {
     "delete-account": "accounts", "install-pack": "packs", "disconnect": "agents",
     "listings": "agents", "revoke": "grants", "approve": "approvals", "narrow": "approvals",
     "deny": "approvals", "save-policy": "policies", "delete-policy": "policies",
-    "settings": "policies", "simulate": "policies",
+    "create-grant": "grants", "rebind": "grants", "settings": "policies", "simulate": "policies",
 }
 
 
@@ -186,6 +186,12 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
         def get(key: str, default: str = "") -> str:
             return data.get(key, [default])[0]
 
+        def policy_fields() -> dict[str, Any]:
+            fields = {"policy_id": get("policy_id"), "source": get("source"), "enabled": "enabled" in data}
+            if get("policy_revision"):
+                fields["policy_revision"] = get("policy_revision")
+            return fields
+
         try:
             data = await read_form(request)
             if not same_secret(get("csrf"), current.csrf):
@@ -249,6 +255,13 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                 case "listings":
                     await client.put_listings(identifier, data.get("operation", []))
                     return RedirectResponse(f"/agents?did={quote(identifier, safe='')}", status_code=303)
+                case "create-grant":
+                    await client.create_grant(json_object(get("grant")))
+                case "rebind":
+                    changes = json.loads(get("changes"))
+                    if not isinstance(changes, list):
+                        raise ValueError("Expected an array of grant changes")
+                    await client.rebind_grants(changes)
                 case "revoke":
                     await client.revoke(identifier)
                 case "approve" | "narrow":
@@ -264,7 +277,7 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                 case "deny":
                     await client.deny(identifier)
                 case "save-policy":
-                    await client.put_policy({"policy_id": get("policy_id"), "source": get("source"), "enabled": "enabled" in data})
+                    await client.put_policy(policy_fields())
                 case "delete-policy":
                     await client.delete_policy(identifier)
                 case "settings":
@@ -273,14 +286,15 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                     if settings["pdp_mode"] == "authzen":
                         settings.update({
                             "pdp_url": get("pdp_url"), "pdp_discover": "pdp_discover" in data,
-                            "pdp_wallet_extensions": "pdp_wallet_extensions" in data,
                         })
                         settings["pdp_credential_handle"] = get("pdp_credential_handle")
                     await client.update_settings(settings)
                 case "simulate":
                     sample = get("input")
-                    draft = {"policy_id": get("policy_id"), "source": get("source"), "enabled": "enabled" in data}
-                    result = await client.simulate_policy(json_object(sample), draft["source"] or None)
+                    draft = policy_fields()
+                    document = json_object(sample)
+                    document["draft"] = {k: draft[k] for k in ("policy_id", "policy_revision") if draft.get(k)}
+                    result = await client.simulate_policy(document, draft["source"] or None)
                     body = f'<pre>{pages.e(json.dumps(result, indent=2))}</pre>' + pages.policy_editor(current.csrf, draft, sample)
                     return HTMLResponse(pages.page("Policy simulation", body, "policies"))
             return RedirectResponse(f"/{destination}", status_code=303)
@@ -288,9 +302,7 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
             message = "The owner API is unavailable." if isinstance(error, httpx.HTTPError) else str(error)
             body = f'<p role="alert">{pages.e(message)}</p><p><a href="/{destination}">Return to {pages.PAGES[destination]}</a></p>'
             if name in {"save-policy", "simulate"} and data:
-                body += pages.policy_editor(current.csrf, {
-                    "policy_id": get("policy_id"), "source": get("source"), "enabled": "enabled" in data,
-                }, get("input"))
+                body += pages.policy_editor(current.csrf, policy_fields(), get("input"))
             status = 503 if isinstance(error, httpx.HTTPError) else 400
             return HTMLResponse(pages.page("Action failed", body, destination), status_code=status)
 

@@ -26,7 +26,7 @@ def command_parser() -> argparse.ArgumentParser:
     add_connection_options(commands.add_parser("watch"))
     definitions = {
         "tasks": {"ls": (), "approve": ("task_id",), "deny": ("task_id",)},
-        "grants": {"ls": (), "revoke": ("grant_id",)},
+        "grants": {"ls": (), "revisions": ("grant_id",), "create": ("file",), "rebind": ("file",), "revoke": ("grant_id",)},
         "packs": {"ls": (), "add": ("file",)},
         "policies": {"ls": (), "put": ("policy_id", "file"), "rm": ("policy_id",)},
         "listings": {"get": ("did",), "set": ("did", "operations")},
@@ -50,7 +50,8 @@ def command_parser() -> argparse.ArgumentParser:
                 sub.add_argument("--expected-publisher")
                 sub.add_argument("--allow-unsigned", action="store_true")
             if resource == "policies" and action == "put":
-                sub.add_argument("--disabled", action="store_true")
+                sub.add_argument("--disabled", action="store_true", help="Only apply where attached")
+                sub.add_argument("--revision", help="Immutable revision used by step-up guards")
     return parser
 
 
@@ -130,6 +131,8 @@ async def watch(client: OwnerClient) -> None:
                     print(f"\nAUTH REQUIRED  {task_id!r}")
                     for label, value in review_task(task, agent, grant, audit, summary):
                         print(f"  {label}  {value!r}")
+                    if task.get("decision"):
+                        print_json(task["decision"])
                     handles = [acc["handle"] for acc in accounts if task.get("op") in acc["operations"]]
                     outcome = await prompt_decision(client, task, handles, grant_available=grant is not None)
                     if outcome == "skip":
@@ -142,6 +145,15 @@ async def watch(client: OwnerClient) -> None:
                 # Another owner may already have acted. Reload before offering any further decisions.
                 tasks, timeline = await asyncio.gather(client.tasks(state=PENDING), client.recent_events("task"))
                 live = None
+
+
+def review_change(change: object) -> bool:
+    """Show the exact change on stderr so stdout remains machine-readable."""
+    print(json.dumps(change, indent=2, ensure_ascii=True), file=sys.stderr)
+    if not sys.stdin.isatty():
+        return True
+    print("Confirm this change? [y/N] ", file=sys.stderr, end="", flush=True)
+    return input().strip().lower() == "y"
 
 
 async def run(args: argparse.Namespace) -> None:
@@ -160,6 +172,16 @@ async def run(args: argparse.Namespace) -> None:
                 print_json(await client.deny(args.task_id))
             case ("grants", "ls"):
                 print_json(await client.grants())
+            case ("grants", "revisions"):
+                print_json(await client.grant_revisions(args.grant_id))
+            case ("grants", "create"):
+                print_json(await client.create_grant(read_document(args.file)))
+            case ("grants", "rebind"):
+                changes = json.loads(Path(args.file).read_text())
+                if not isinstance(changes, list):
+                    raise ValueError("Expected an array of grant revisions and attachments")
+                if review_change({"replace_bindings": changes}):
+                    print_json(await client.rebind_grants(changes))
             case ("grants", "revoke"):
                 await client.revoke(args.grant_id)
             case ("packs", "ls"):
@@ -171,13 +193,26 @@ async def run(args: argparse.Namespace) -> None:
                 print_json(await client.install_pack(pack))
             case ("policies", "ls"):
                 print_json(await client.policies())
-            case ("policies", "put"):
-                print_json(await client.put_policy({
-                    "policy_id": args.policy_id, "source": Path(args.file).read_text(),
-                    "enabled": not args.disabled,
-                }))
-            case ("policies", "rm"):
-                await client.delete_policy(args.policy_id)
+            case ("policies", "put" | "rm"):
+                grants, rules = await asyncio.gather(client.grants(), client.policies())
+                revisions = [p for p in rules if p["policy_id"] == args.policy_id]
+                publish = args.action == "put"
+                policy = None
+                if publish:
+                    policy = {
+                        "policy_id": args.policy_id, "source": Path(args.file).read_text(),
+                        "enabled": not args.disabled,
+                        **({"policy_revision": args.revision} if args.revision else {}),
+                    }
+                wide = any(p["enabled"] for p in revisions) or (publish and not args.disabled)
+                affected = [g["id"] for g in grants if wide or any(
+                    b["policy_id"] == args.policy_id for b in g.get("attachments", []))]
+                if review_change({"existing": revisions, "affected_grants": affected,
+                                  "change": policy or {"delete": args.policy_id}}):
+                    if policy is None:
+                        await client.delete_policy(args.policy_id)
+                    else:
+                        print_json(await client.put_policy(policy))
             case ("listings", "get"):
                 print_json(await client.listings(args.did))
             case ("listings", "set"):

@@ -293,8 +293,9 @@ function Walkthrough({scenario, trace, narration, policies, step, setStep}: {sce
           {Object.entries(walletState.walletLabels).filter(([k, v]) => !((k === 'incident' || k === 'change_freeze') && v === 'active')).length > 0 && <div className={styles.labelPills}>{Object.entries(walletState.walletLabels).filter(([k, v]) => !((k === 'incident' || k === 'change_freeze') && v === 'active')).map(([k, v]) => <span key={k} className={styles.labelPill}>{k}={v}</span>)}</div>}
         </div>
         <div className={styles.policySection}>
-          <p className={styles.eyebrow}>EMBEDDED OPA REGO POLICIES</p>
-          {policies.length === 0 ? <p className={styles.grantHint}>Default built-in Rego policy (<code>allow</code> unless grant requires step-up).</p> : policies.map(pol => {
+          <p className={styles.eyebrow}>RECORDED REGO POLICIES</p>
+          <p className={styles.grantHint}>This recording predates ADR-0019. Current wallets evaluate Cedar policies.</p>
+          {policies.length === 0 ? <p className={styles.grantHint}>Recorded default Rego policy (<code>allow</code> unless grant requires step-up).</p> : policies.map(pol => {
             const active = policyTriggered(pol, walletState, frame);
             return <details key={`${pol.id}-${step}-${active}`} open={active} className={`${styles.policyCard} ${active ? styles.policyTriggered : ''}`}>
               <summary><span><code>{pol.id}</code></span>{active && <span className={styles.triggeredTag}>TRIGGERED</span>}</summary>

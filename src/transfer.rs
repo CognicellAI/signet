@@ -100,7 +100,7 @@ pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: boo
     )
     .await?;
     check(&store.pool).await?;
-    store.capability_registry().await?;
+    store.validate_policy_restore().await?;
     let temp = tempfile::tempdir_in(dir)?;
     let db = temp.path().join("snapshot.sqlite");
     sqlx::query("VACUUM INTO ?")
@@ -212,20 +212,34 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     check(&store.pool).await?;
     store.restore_manifests().await?;
     store.validate_policy_restore().await?;
-    if resume
-        && let Some(remote) = store.settings().await?.authorization.authzen
-        && remote.discover
+    let remote = store.settings().await?.authorization.authzen;
+    if let Some(remote) = &remote
+        && let Some(handle) = &remote.credential_handle
     {
-        let endpoint = crate::pdp::authzen_endpoint(
+        let credential = audit_vault
+            .credentials
+            .get(handle)
+            .context("missing AuthZEN credential")?;
+        credential.validate()?;
+        ensure!(
+            matches!(credential,crate::vault::Credential::HttpAuth{provider,origin,auth}
+                if provider=="authzen" && auth.kind()=="bearer" &&
+                crate::http_auth::https_url(origin)?.origin()==remote.pdp_url.origin()),
+            "invalid AuthZEN credential binding"
+        );
+    }
+    let custody = std::sync::Arc::new(crate::custody::LocalCustody::new(
+        dir.join("wallet.age"),
+        pass.clone(),
+        audit_vault,
+    ));
+    if let Some(remote) = &remote {
+        crate::pdp::reconnect_authzen(
+            remote,
             &crate::providers::EgressClient::hardened()?,
-            &remote.pdp_url,
-            true,
+            custody.as_ref(),
         )
         .await?;
-        ensure!(
-            endpoint == remote.access_evaluation_endpoint,
-            "AuthZEN evaluation endpoint changed"
-        );
     }
     let now = identity::now();
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -246,6 +260,10 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     .bind(now)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("UPDATE tasks SET decision_json=NULL,normalized_args=NULL,caller_kid=NULL")
+        .execute(&mut *tx)
+        .await?;
+    crate::policy::pdp_store::bump_policy_revision(&mut tx).await?;
     if !resume {
         sqlx::query("DELETE FROM operation_listings")
             .execute(&mut *tx)
@@ -287,11 +305,7 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     fs::File::open(dir)?.sync_all()?;
     fs::File::open(parent)?.sync_all()?;
     crate::telemetry::emit_portability_event(
-        std::sync::Arc::new(crate::custody::LocalCustody::new(
-            dir.join("wallet.age"),
-            pass.clone(),
-            audit_vault,
-        )),
+        custody,
         wallet_did,
         wallet_scid,
         "signet.portability.restore",

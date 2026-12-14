@@ -11,7 +11,7 @@ Signet is one of several architectures for keeping long-lived credentials out of
 | Builder-owned tool hubs | Composio, Arcade, Nango, Scalekit, Paragon | The agent vendor or tool-hub cloud | Vendor accounts and centralized OAuth apps | Tool catalog mounted by the agent (typically MCP or SDKs); OAuth scopes and runtime hooks |
 | Enterprise IAM & IdP federation | Okta Cross App Access (XAA / ID-JAG), Auth0 for AI Agents, Keycard, Descope, WorkOS, Stytch, Entra Agent ID | Enterprise IdP or token vault | Shared corporate IdP governing workforce or first-party app users | OAuth/OIDC token exchange, FGA, and async approval (for example CIBA) inside one org |
 | Local sandbox credential proxies | Infisical Agent Vault, OneCLI, Gatehouse, Prismor | Local host or sidecar beside the agent | Local process or container sandbox (`HTTPS_PROXY` + local CA) | Header injection on outbound HTTP requests from the owner's own local or sandboxed agent |
-| Owner-controlled Wallet Agent | **Signet** | The account owner (self-hosted binary, or a portable wallet host) | Cross-org `did:webvh` (`SCID`, `portable: true`) with no shared IdP | Deterministic A2A `v1.0.0` proxy (`CapabilityAdapter`): typed request construction, spend/call/TTL bounds, Rego/AuthZEN, atomic idempotency, `TASK_STATE_AUTH_REQUIRED`, and short-lived capabilities |
+| Owner-controlled Wallet Agent | **Signet** | The account owner (self-hosted binary, or a portable wallet host) | Cross-org `did:webvh` (`SCID`, `portable: true`) with no shared IdP | Deterministic A2A `v1.0.0` proxy (`CapabilityAdapter`): typed request construction, spend/call/TTL bounds, Cedar and optional AuthZEN veto, atomic idempotency, `TASK_STATE_AUTH_REQUIRED`, and short-lived capabilities |
 
 ## How each model compares
 
@@ -39,7 +39,7 @@ Several projects in the agent and decentralized-identity ecosystems are compleme
 
 - **Outbound agent gateways** (Agentgateway, Affinidi Agent Gateway): govern egress traffic on the caller side. A conforming gateway can enforce organizational outbound policy and attach RFC 9421 + RFC 9530 signatures on egress so the calling agent runtime holds zero private keys ([External gateway interop proposal](proposals/external-gateway-interop.md)).
 - **DID key custody & hardware enclaves** (OpenVTC VTA, HSMs, KMS): plug behind Signet's `CustodyBackend` trait without changing Layer 2 policy or A2A transport code.
-- **External policy engines** (OPA, Cerbos, Topaz, OpenFGA): interoperate with Signet's built-in OpenID AuthZEN 1.0 PDP client alongside embedded Rego ([ADR-0010](decisions/0010-pluggable-pep-pdp-boundary.md)).
+- **External policy engines** (OPA, Cerbos, Topaz, OpenFGA): interoperate with Signet's built-in OpenID AuthZEN 1.0 PDP client alongside embedded Cedar ([ADR-0019](decisions/0019-authoritative-pdp.md)).
 
 ## Choosing an approach
 

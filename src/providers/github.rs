@@ -1,6 +1,6 @@
 use super::{
-    AdapterMeta, CapabilityAdapter, DispatchResult, EgressClient, EnforcementBoundary,
-    PolicyDecision, ProviderStatus,
+    AdapterMeta, CapabilityAdapter, DispatchBounds, DispatchResult, EgressClient,
+    EnforcementBoundary, ProviderStatus,
 };
 use crate::custody::CustodyBackend;
 use anyhow::{Context, Result, anyhow, ensure};
@@ -91,6 +91,9 @@ impl CapabilityAdapter for GithubCommentAdapter {
         COMMENT
     }
 
+    fn sample_arguments(&self) -> Option<Value> {
+        Some(json!({"owner":"example","repo":"demo","issue":7,"body":"Reviewed"}))
+    }
     fn provider_kind(&self) -> &'static str {
         "github"
     }
@@ -157,14 +160,9 @@ impl CapabilityAdapter for GithubCommentAdapter {
         Ok(())
     }
 
-    fn evaluate_grant(&self, grant_target: &Value, args: &Value) -> Result<PolicyDecision> {
-        let t: CommentGrantTarget = serde_json::from_value(grant_target.clone())?;
+    fn invocation_target(&self, args: &Value) -> Result<Value> {
         let c = Comment::parse(args.clone())?;
-        ensure!(
-            c.owner == t.owner && c.repo == t.repo && c.issue == t.issue,
-            "target outside grant"
-        );
-        Ok(PolicyDecision::default())
+        Ok(json!({"owner":c.owner,"repo":c.repo,"issue":c.issue}))
     }
 
     fn audit_target(&self, target: &Value) -> Option<String> {
@@ -195,7 +193,7 @@ impl CapabilityAdapter for GithubCommentAdapter {
         _idempotency_key: Option<&str>,
         _grant_target: &Value,
         args: &Value,
-        _remaining_seconds: u64,
+        bounds: DispatchBounds,
     ) -> Result<DispatchResult> {
         let req = async {
             let c = Comment::parse(args.clone())?;
@@ -217,7 +215,7 @@ impl CapabilityAdapter for GithubCommentAdapter {
         if reply.status() != reqwest::StatusCode::CREATED {
             return Err(ProviderStatus(status).into());
         }
-        let body: Value = reply.json().await?;
+        let body: Value = super::bounded_json_with_limit(reply, bounds.max_response_bytes).await?;
         let comment_id = body["id"]
             .as_u64()
             .ok_or_else(|| anyhow!("missing provider receipt"))?;

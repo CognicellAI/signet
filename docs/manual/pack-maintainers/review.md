@@ -51,22 +51,8 @@ Inspect each generated draft in `inventory.json` and replace every `"TODO"` fiel
       "issue": { "type": "integer", "minimum": 1, "maximum": 100000000 }
     }
   },
-  "grant_target_schema": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": ["owner", "repo", "issue"],
-    "properties": {
-      "owner": { "type": "string", "minLength": 1, "maxLength": 100 },
-      "repo": { "type": "string", "minLength": 1, "maxLength": 100 },
-      "issue": { "type": "integer", "minimum": 1, "maximum": 100000000 }
-    }
-  },
-  "target_matchers": [
-    { "arg": "owner", "target": "owner", "op": "exact" },
-    { "arg": "repo", "target": "repo", "op": "exact" },
-    { "arg": "issue", "target": "issue", "op": "exact" }
-  ],
-  "step_up_rules": [],
+  "required_scope_fields": ["owner", "repo", "issue"],
+  "budget_unit": null,
   "target_ref_template": "github:issue:{owner}/{repo}#{issue}",
   "output_schema": {
     "type": "object",
@@ -88,7 +74,7 @@ Inspect each generated draft in `inventory.json` and replace every `"TODO"` fiel
 | Review question | Manifest rule |
 | --- | --- |
 | **Inputs & types** | Keep `"additionalProperties": false` on all objects and use `"type": "integer"` for integer IDs/amounts (supporting A2A v1.x ProtoJSON normalization). Keep path arguments constrained with `"asciiClass": "slug"`. |
-| **Target constraints** | Put every security-relevant resource scope in `grant_target_schema` + `target_matchers` (`exact`, `prefix`, `lte`, `in_grant_array`), and leave contextual rules (time windows, incident freezes) to wallet Rego/AuthZEN policies rather than packs. |
+| **Target constraints** | Name required scalar pins in `required_scope_fields`. Authorization rules belong to the wallet. |
 | **Output projection & PII** | Project only needed fields (`"/field"` JSON pointers). For list/search endpoints, use bounded array projection (`{"pointer": "/results", "max_items": 20, "items": {"id": "/id", "title": "/title"}}`) paired with `maxItems: 20` and a closed `items` object in `output_schema`. |
 | **Discovery eligibility (`discovery_safe`)** | `GetExtendedAgentCard` rejects `input_schema`s containing literal `enum`s (to avoid leaking private enum constants) and requires descriptions `<= 256` chars with no control characters. Operations with `input_schema` enums remain usable by explicit invocation (`discovery_safe: false`). |
 | **MCP tools** | Set `"transport": "mcp_http"`, `"initialize_session": true` when session negotiation is required, `"parse_text_json": true` only if the tool returns JSON inside a single text block, and `"discard_unlisted_upstream_fields": true` only when you intentionally allow extra upstream fields before strict `upstream_output_schema` validation. |

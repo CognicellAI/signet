@@ -35,7 +35,6 @@ class Settings(TypedDict, total=False):
     pdp_url: str
     pdp_discover: bool
     pdp_credential_handle: str
-    pdp_wallet_extensions: bool
     wallet_labels: dict[str, str]
     agent_labels: dict[str, dict[str, str]]
 
@@ -113,7 +112,19 @@ class ConnectResult(TypedDict):
     agent: Agent
 
 
+class Binding(TypedDict):
+    policy_id: str
+    policy_revision: str
+
+
+class GrantRebind(TypedDict):
+    grant_id: str
+    grant_revision: int
+    attachments: list[Binding]
+
+
 class NewGrant(TypedDict):
+    attachments: NotRequired[list[Binding]]
     agent_did: str
     credential_handle: str
     op: str
@@ -127,6 +138,10 @@ class NewGrant(TypedDict):
 
 
 class Grant(NewGrant):
+    permit_source: str
+    permit_digest: str
+    usage_version: int
+    budget_unit: str
     id: str
     used_calls: int
     budget_spent: int
@@ -143,6 +158,7 @@ class JitRequest(TypedDict):
 
 
 class Task(TypedDict):
+    decision: NotRequired[Document | None]
     id: str
     iss: str
     state: str

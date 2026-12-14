@@ -73,22 +73,16 @@ printf '%s\n' "$created" | jq '.artifact | {id,title,url}'
 
 ## 3. Restrict the caller to reads and approve one read
 
-On the owner, install a Rego rule and set the caller's `role` label in the disposable wallet.
+On the owner, install a Cedar rule and set the caller's `role` label in the disposable wallet.
 
 ~~~sh
-cat > "$work/linear-reader.rego" <<'REGO'
-package signet.policy
-
-default decision := {"verdict": "allow"}
-
-decision := {"verdict": "deny", "reason_code": "linear_reader_only"} if {
-    input.action.provider == "linear"
-    input.action.op != "linear.issue.read.v3"
-    input.context.agent_labels.role == "reader"
-}
-REGO
-jq -n --rawfile source "$work/linear-reader.rego" \
-  '{policy_id:"linear-reader",source:$source,enabled:true}' |
+cat > "$work/linear-reader.cedar" <<'CEDAR'
+@reason("linear_reader_only")
+forbid(principal,action == Action::"linear.issue.create.v2",resource)
+when { context.agent_labels.contains("role=reader") };
+CEDAR
+jq -n --rawfile source "$work/linear-reader.cedar" \
+  '{policy_id:"linear-reader",policy_revision:"1",source:$source,enabled:true}' |
   owner -X POST --data-binary @- "$owner_api/policies"
 jq -cn --arg did "$agent_did" '{agent_labels:{($did):{role:"reader"}}}' |
   owner -X PUT --data-binary @- "$owner_api/settings"

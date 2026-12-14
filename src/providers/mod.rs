@@ -78,12 +78,26 @@ pub struct OperationSpec {
     pub output_schema: Value,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct PolicyDecision {
-    pub dynamic_step_up: bool,
-    /// Optional cumulative budget amount consumed by this call (in the adapter's `budget_field` units).
+/// Only validated operation facts cross the decision boundary.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationFacts {
+    pub normalized_arguments: Value,
+    /// Closed policy projection for inputs containing collections. Never dispatched.
+    pub policy_arguments: Option<Value>,
+    pub target_ref: Option<String>,
     pub budget_amount: i64,
+    pub budget_unit: String,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchBounds {
+    pub remaining_seconds: u64,
+    pub max_response_bytes: usize,
+}
+
+pub const RESPONSE_LIMIT: usize = 256 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct DispatchResult {
@@ -177,16 +191,36 @@ impl EgressClient {
     }
 }
 
-pub async fn bounded_json(mut response: reqwest::Response) -> Result<Value> {
+pub async fn bounded_json(response: reqwest::Response) -> Result<Value> {
+    bounded_json_with_limit(response, RESPONSE_LIMIT).await
+}
+
+pub async fn bounded_json_with_limit(response: reqwest::Response, limit: usize) -> Result<Value> {
+    decode_bounded_json(response, limit).await
+}
+
+pub(crate) async fn decode_bounded_json<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<T> {
+    let limit = limit.min(RESPONSE_LIMIT);
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         ensure!(
-            bytes.len() + chunk.len() <= 256 * 1024,
+            chunk.len() <= limit - bytes.len(),
             "upstream response exceeds limit"
         );
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).map_err(|_| anyhow!("invalid upstream JSON"))
+}
+
+/// Owner-specified threshold in the operation's budget unit. The field
+/// encodes an approval condition and is excluded from argument equality.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApprovalThreshold {
+    pub field: &'static str,
+    pub amount: i64,
 }
 
 #[async_trait]
@@ -215,10 +249,45 @@ pub trait CapabilityAdapter: Send + Sync {
     }
     fn validate_args(&self, args: &Value) -> Result<()>;
     fn validate_grant_target(&self, target: &Value) -> Result<()>;
+    fn approval_threshold(&self, _target: &Value) -> Result<Option<ApprovalThreshold>> {
+        Ok(None)
+    }
+    fn sample_arguments(&self) -> Option<Value> {
+        None
+    }
 
-    /// Check whether validated call `args` satisfy `grant_target`, returning dynamic step-up
-    /// and any cumulative budget amount to reserve atomically before dispatch.
-    fn evaluate_grant(&self, grant_target: &Value, args: &Value) -> Result<PolicyDecision>;
+    fn budget_unit(&self, _args: &Value) -> Result<String> {
+        Ok("calls".into())
+    }
+
+    fn policy_arguments(&self, _args: &Value) -> Result<Option<Value>> {
+        Ok(None)
+    }
+
+    fn extract_facts(&self, args: &Value) -> Result<OperationFacts> {
+        self.validate_args(args)?;
+        let amount = match self.meta().budget_field {
+            Some(field) => args[&field]
+                .as_i64()
+                .filter(|n| *n >= 0)
+                .ok_or_else(|| anyhow!("invalid operation cost"))?,
+            None => 0,
+        };
+        Ok(OperationFacts {
+            normalized_arguments: args.clone(),
+            policy_arguments: self.policy_arguments(args)?,
+            target_ref: self.audit_execution_target(args),
+            budget_amount: amount,
+            budget_unit: self.budget_unit(args)?,
+        })
+    }
+
+    fn supported_obligations(&self) -> &'static [&'static str] {
+        match self.meta().boundary {
+            EnforcementBoundary::TargetEnforced { .. } => &["max_artifact_ttl"],
+            EnforcementBoundary::WalletExecuted => &["max_response_bytes"],
+        }
+    }
 
     /// Allowlisted resource reference for security events, independent of free-form call arguments.
     fn audit_target(&self, _target: &Value) -> Option<String> {
@@ -242,7 +311,7 @@ pub trait CapabilityAdapter: Send + Sync {
         idempotency_key: Option<&str>,
         grant_target: &Value,
         args: &Value,
-        remaining_seconds: u64,
+        bounds: DispatchBounds,
     ) -> Result<DispatchResult>;
 }
 
@@ -316,15 +385,6 @@ impl CapabilityRegistry {
 
     pub fn validate_grant_target(&self, op: &str, target: &Value) -> Result<()> {
         self.get(op)?.validate_grant_target(target)
-    }
-
-    pub fn evaluate_grant(
-        &self,
-        op: &str,
-        grant_target: &Value,
-        args: &Value,
-    ) -> Result<PolicyDecision> {
-        self.get(op)?.evaluate_grant(grant_target, args)
     }
 }
 

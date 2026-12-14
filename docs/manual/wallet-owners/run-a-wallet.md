@@ -14,7 +14,7 @@ Every Signet wallet directory (`--dir DIRECTORY`) requires owner-only permission
 | File / Directory | Purpose | Protection |
 | --- | --- | --- |
 | `wallet.age` | Wallet `did:webvh` private keys and connected provider credentials (API keys, OAuth2 client secrets & refresh tokens, S3 keys). | Encrypted with `age` (`scrypt` passphrase, minimum 15 characters), `0600`, zeroized in memory on drop. |
-| `policy.sqlite` | Installed pack receipts, manifest digest pins, Rego `policies`, `agents`, `operation_listings`, `grants`, `tasks`, and replay `nonces`. | Owner-only `0600` file; encrypted inside `age` on `export`. |
+| `policy.sqlite` | Installed pack receipts, manifest digest pins, Cedar `policies`, `agents`, `operation_listings`, `grants`, `tasks`, and replay `nonces`. | Owner-only `0600` file; encrypted inside `age` on `export`. |
 | `manifests/` | Content-addressed `<manifest_sha256>.json` manifest files verified against SQLite on evaluation and dispatch. | `0700` directory, `0600` files. |
 | `did.jsonl` | Append-only `did:webvh` verifiable identity history (with `portable: true` and `nextKeyHashes` pre-rotation). | Public log served at `/.well-known/did.jsonl`. |
 | `owner.token` | Ephemeral bearer secret regenerated on each `serve` startup for the loopback Owner Control API. | `0600`; never expose outside the host. |
@@ -52,12 +52,12 @@ Signet does not store long-term audit logs in SQLite. Instead, it maintains a bo
 
 ## Backup, handoff and identity migration
 
-Stop the wallet before exporting or migrating. Restore into a **new empty directory**.
+Stop the wallet before exporting or migrating. Restore to a **new directory that does not yet exist**. For either restore mode, a configured AuthZEN service must pass the [connectivity check](policies.md#storage-and-transfer).
 
 | Situation | Commands after `signet --dir DIRECTORY` | What to expect |
 | --- | --- | --- |
-| Disaster recovery | Source: `export backup.signet`. Destination: `restore backup.signet`. | Restores vault, packs, manifests, and Rego policies; revokes restored grants and clears `operation_listings`. |
-| Planned host cutover | Source: `export move.signet --handoff`. Destination: `restore move.signet --resume-handoff`. | Fences the source directory (`handed-off` marker), preserves active grants/counters/listings, and re-validates AuthZEN discovery if configured. |
+| Disaster recovery | Source: `export backup.signet`. Destination: `restore backup.signet`. | Restores vault, packs, manifests, and Cedar policies; revokes restored grants and clears `operation_listings`. |
+| Planned host cutover | Source: `export move.signet --handoff`. Destination: `restore move.signet --resume-handoff`. | Fences the source directory (`handed-off` marker), preserves active grants/counters/listings, and checks the configured AuthZEN endpoint. |
 | New A2A URL (same DID) | `migrate-service --service-url https://new-box.example/a2a` (add `--rotate-key` to rotate auth key) | Updates `did.jsonl` keeping the same `wallet_did` and `wallet_scid`. Publish the updated `did.jsonl`. |
 | New DID domain | `migrate-domain --new-address https://new-home.example --service-url https://new-home.example/a2a` (optional `--rotate-key`) | Updates `wallet_did` while preserving immutable `wallet_scid` and existing grants. Old-DID `aud` proofs are rejected; rotate upstream provider secrets if exiting an untrusted host. |
 

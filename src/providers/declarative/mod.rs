@@ -4,8 +4,8 @@ mod mcp;
 pub use mcp::{open_session, rpc_result};
 mod schema;
 use super::{
-    AdapterMeta, BeforeDispatch, CapabilityAdapter, DispatchResult, EgressClient,
-    EnforcementBoundary, PolicyDecision, ProviderStatus, bounded_json,
+    AdapterMeta, BeforeDispatch, CapabilityAdapter, DispatchBounds, DispatchResult, EgressClient,
+    EnforcementBoundary, ProviderStatus, RESPONSE_LIMIT, bounded_json_with_limit,
 };
 use crate::{custody::CustodyBackend, http_auth, identity};
 use anyhow::{Context, Result, bail, ensure};
@@ -34,9 +34,9 @@ struct Manifest {
     budget_field: Option<String>,
     param_bindings: BTreeMap<String, Binding>,
     input_schema: Value,
-    grant_target_schema: Value,
-    target_matchers: Vec<Matcher>,
-    step_up_rules: Vec<Matcher>,
+    #[serde(default)]
+    required_scope_fields: Vec<String>,
+    budget_unit: Option<String>,
     target_ref_template: String,
     output_schema: Value,
     output_projection: BTreeMap<String, Projection>,
@@ -137,13 +137,6 @@ struct Binding {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Matcher {
-    arg: String,
-    target: String,
-    op: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Preflight {
     method: String,
     path: String,
@@ -163,6 +156,7 @@ pub struct DeclarativeAdapter {
     m: Manifest,
     input: Schema,
     target: Schema,
+    scope_schema: Value,
     output: Schema,
     upstream: Option<Schema>,
     digest: String,
@@ -409,13 +403,6 @@ pub struct InspectUpstream {
 }
 
 #[derive(Serialize)]
-pub struct InspectMatcher {
-    pub arg: String,
-    pub op: String,
-    pub target: String,
-}
-
-#[derive(Serialize)]
 pub struct InspectAssertion {
     pub pointer: String,
     pub op: String,
@@ -436,10 +423,10 @@ pub struct InspectPreflight {
 
 #[derive(Serialize)]
 pub struct InspectBounds {
-    pub matchers: Vec<InspectMatcher>,
+    pub required_scope_fields: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_field: Option<String>,
-    pub step_up_rules: Vec<InspectMatcher>,
+    pub budget_unit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preflight: Option<InspectPreflight>,
 }
@@ -524,6 +511,60 @@ pub fn source_path_shape(pattern: &str) -> Result<String> {
     path(pattern, |_| Ok("segment".into()))?;
     template(pattern, |_| Ok("{}".into()))
 }
+// Preflight caps constrain upstream state plus the proposed increment. Their
+// type comes from the operation, never from a second manifest policy schema.
+fn preflight_caps(m: &Manifest) -> impl Iterator<Item = (&str, &str)> {
+    m.preflight
+        .iter()
+        .flat_map(|f| &f.assertions)
+        .filter_map(|a| {
+            if a.op != "lte" {
+                return None;
+            }
+            Some((a.target.as_deref()?, a.add_arg.as_deref()?))
+        })
+}
+
+fn scope_schema(m: &Manifest) -> Result<Value> {
+    let mut scope = m.input_schema.clone();
+    let required = m.input_schema["required"].as_array();
+    let mut pins = BTreeSet::new();
+    for field in &m.required_scope_fields {
+        ensure!(
+            pins.insert(field)
+                && required.is_some_and(|r| r.iter().any(|v| v == field))
+                && matches!(
+                    m.input_schema["properties"][field]["type"].as_str(),
+                    Some("integer" | "boolean" | "string")
+                ),
+            "invalid required scope field"
+        );
+    }
+    let mut fields = m.required_scope_fields.clone();
+    for (bound, arg) in preflight_caps(m) {
+        ensure!(
+            m.budget_field.as_deref() == Some(arg)
+                && bound == format!("max_{arg}")
+                && scope["properties"].get(bound).is_none()
+                && m.input_schema["properties"][arg]["type"] == "integer",
+            "invalid preflight cap"
+        );
+        scope["properties"][bound] = m.input_schema["properties"][arg].clone();
+        fields.push(bound.to_owned());
+    }
+    scope["properties"]
+        .as_object_mut()
+        .context("missing properties")?
+        .retain(|_, field| {
+            matches!(
+                field["type"].as_str(),
+                Some("string" | "integer" | "boolean")
+            )
+        });
+    scope["required"] = json!(fields);
+    Ok(scope)
+}
+
 fn parse_schema(v: &Value) -> Result<Schema> {
     let s: Schema = serde_json::from_value(v.clone())?;
     s.check()?;
@@ -584,7 +625,9 @@ impl DeclarativeAdapter {
             "invalid auth scheme"
         );
         let input = parse_schema(&m.input_schema)?;
-        let target = parse_schema(&m.grant_target_schema)?;
+        let scope_schema = scope_schema(&m)?;
+        let target = parse_schema(&scope_schema)?;
+        crate::pdp::schema::action_schema(&m.operation, &m.input_schema)?;
         let output = parse_schema(&m.output_schema)?;
         let upstream = m
             .upstream_output_schema
@@ -718,41 +761,10 @@ impl DeclarativeAdapter {
                 "invalid request bindings"
             );
         }
-        for r in m.target_matchers.iter().chain(&m.step_up_rules) {
-            let arg = input
-                .properties
-                .get(&r.arg)
-                .context("unknown policy input")?;
-            let bound = target
-                .properties
-                .get(&r.target)
-                .context("unknown policy target")?;
-            let valid = match r.op.as_str() {
-                "exact" => arg.kind == bound.kind,
-                "lte" | "step_up_above" => arg.kind == "integer" && bound.kind == "integer",
-                "prefix" => arg.kind == "string" && bound.kind == "string",
-                "in_grant_array" => {
-                    bound.kind == "array"
-                        && bound.items.as_ref().is_some_and(|s| s.kind == arg.kind)
-                }
-                _ => false,
-            };
-            ensure!(valid, "invalid policy matcher types");
-        }
         ensure!(
-            m.target_matchers.iter().all(|r| matches!(
-                r.op.as_str(),
-                "exact" | "prefix" | "in_grant_array" | "lte" | "step_up_above"
-            )) && m.step_up_rules.iter().all(|r| r.op == "step_up_above"),
-            "unknown policy matcher"
-        );
-        ensure!(
-            target.properties.keys().all(|k| m
-                .target_matchers
-                .iter()
-                .chain(&m.step_up_rules)
-                .any(|r| r.target == *k)),
-            "unmatched grant bound"
+            m.budget_field.is_some() == m.budget_unit.is_some()
+                && m.budget_unit.as_deref().is_none_or(crate::pdp::label_token),
+            "budget_field must be paired with a budget_unit"
         );
         if let Some(k) = &m.budget_field {
             ensure!(
@@ -810,6 +822,7 @@ impl DeclarativeAdapter {
         Ok(Self {
             m,
             input,
+            scope_schema,
             target,
             output,
             upstream,
@@ -822,16 +835,12 @@ impl DeclarativeAdapter {
     /// Deterministic authority summary for owner inspection. Computed purely
     /// from the parsed manifest behind `manifest_sha256`.
     pub fn inspection(&self) -> Inspection {
-        let mut bounded: BTreeSet<&str> = self
+        let bounded: BTreeSet<&str> = self
             .m
-            .target_matchers
+            .required_scope_fields
             .iter()
-            .chain(&self.m.step_up_rules)
-            .map(|r| r.arg.as_str())
+            .map(String::as_str)
             .collect();
-        if let Some(f) = &self.m.budget_field {
-            bounded.insert(f.as_str());
-        }
         let input_view = |name: &str, s: &Schema| InspectInput {
             name: name.to_owned(),
             kind: s.kind.clone(),
@@ -931,27 +940,9 @@ impl DeclarativeAdapter {
             manifest_sha256: self.digest.clone(),
             upstream,
             grant_bounds: InspectBounds {
-                matchers: self
-                    .m
-                    .target_matchers
-                    .iter()
-                    .map(|r| InspectMatcher {
-                        arg: r.arg.clone(),
-                        op: r.op.clone(),
-                        target: r.target.clone(),
-                    })
-                    .collect(),
+                required_scope_fields: self.m.required_scope_fields.clone(),
                 budget_field: self.m.budget_field.clone(),
-                step_up_rules: self
-                    .m
-                    .step_up_rules
-                    .iter()
-                    .map(|r| InspectMatcher {
-                        arg: r.arg.clone(),
-                        op: r.op.clone(),
-                        target: r.target.clone(),
-                    })
-                    .collect(),
+                budget_unit: self.m.budget_unit.clone(),
                 preflight,
             },
             caller_chosen_inputs,
@@ -991,13 +982,13 @@ impl DeclarativeAdapter {
             .await?;
         Ok(req)
     }
-    async fn fetch(e: &EgressClient, req: reqwest::Request) -> Result<(u16, Value)> {
+    async fn fetch(e: &EgressClient, req: reqwest::Request, limit: usize) -> Result<(u16, Value)> {
         let resp = e.send(req).await?;
         let status = resp.status().as_u16();
         if !resp.status().is_success() {
             return Err(ProviderStatus(status).into());
         };
-        Ok((status, bounded_json(resp).await?))
+        Ok((status, bounded_json_with_limit(resp, limit).await?))
     }
     async fn prepare(
         &self,
@@ -1008,12 +999,12 @@ impl DeclarativeAdapter {
         target: &Value,
         args: &Value,
     ) -> Result<(reqwest::Request, String)> {
-        self.evaluate_grant(target, args)?;
+        self.validate_args(args)?;
         if let Some(f) = &self.m.preflight {
             let lookup = self
                 .authenticated_request(e.client().get(self.url(&f.path, args)?), c, e, h)
                 .await?;
-            let (_, doc) = Self::fetch(e, lookup).await?;
+            let (_, doc) = Self::fetch(e, lookup, RESPONSE_LIMIT).await?;
             for a in &f.assertions {
                 let observed = doc.pointer(&a.pointer).context("missing preflight field")?;
                 let limit = a
@@ -1113,7 +1104,7 @@ impl CapabilityAdapter for DeclarativeAdapter {
         self.m.input_schema.clone()
     }
     fn grant_target_schema(&self) -> Value {
-        self.m.grant_target_schema.clone()
+        self.scope_schema.clone()
     }
     fn output_schema(&self) -> Value {
         self.m.output_schema.clone()
@@ -1124,6 +1115,17 @@ impl CapabilityAdapter for DeclarativeAdapter {
             supports_idempotency_key: self.m.supports_idempotency_key,
             budget_field: self.m.budget_field.clone(),
         }
+    }
+    fn policy_arguments(&self, args: &Value) -> Result<Option<Value>> {
+        if self
+            .input
+            .properties
+            .values()
+            .all(|field| !matches!(field.kind.as_str(), "object" | "array"))
+        {
+            return Ok(None);
+        }
+        Ok(Some(self.input.policy_record(args)?))
     }
     fn validate_args(&self, v: &Value) -> Result<()> {
         self.input.validate(v)
@@ -1145,111 +1147,49 @@ impl CapabilityAdapter for DeclarativeAdapter {
     }
     fn audit_execution_target(&self, args: &Value) -> Option<String> {
         self.validate_args(args).ok()?;
-        template(&self.m.target_ref_template, |key| {
-            let mut matches = self
-                .m
-                .target_matchers
-                .iter()
-                .chain(&self.m.step_up_rules)
-                .filter(|rule| rule.target == key);
-            let source = &matches.next().context("missing audit binding")?.arg;
-            ensure!(
-                matches.all(|rule| rule.arg == *source),
-                "ambiguous audit binding"
-            );
-            let value = scalar(args.get(source).context("missing audit identifier")?)?;
-            ensure!(slug(&value), "unsafe audit identifier");
-            Ok(value)
-        })
-        .ok()
+        self.audit_target(args)
     }
+    fn budget_unit(&self, _: &Value) -> Result<String> {
+        Ok(self.m.budget_unit.clone().unwrap_or_else(|| "calls".into()))
+    }
+    fn sample_arguments(&self) -> Option<Value> {
+        // Installed versions of built-in operations can reuse their sample.
+        // The installed schema still validates every supplied field.
+        super::CapabilityRegistry::default_registry()
+            .get(self.operation())
+            .ok()?
+            .sample_arguments()
+    }
+
     fn invocation_target(&self, args: &Value) -> Result<Value> {
         self.validate_args(args)?;
         let mut target = Map::new();
-        for rule in self.m.target_matchers.iter().chain(&self.m.step_up_rules) {
-            if let Some(value) = args.get(&rule.arg) {
-                let bound = if rule.op == "in_grant_array" {
-                    json!([value])
-                } else {
-                    value.clone()
-                };
-                if let Some(prior) = target.insert(rule.target.clone(), bound.clone()) {
-                    ensure!(prior == bound, "ambiguous invocation target");
-                }
-            }
+        for key in &self.m.required_scope_fields {
+            target.insert(key.clone(), args[key].clone());
         }
-        let target = Value::Object(target);
-        self.validate_grant_target(&target)?;
-        Ok(target)
+        for (bound, arg) in preflight_caps(&self.m) {
+            target.insert(bound.to_string(), args[arg].clone());
+        }
+        let value = Value::Object(target);
+        self.validate_grant_target(&value)?;
+        Ok(value)
     }
     fn validate_approval_target(&self, requested: &Value, approved: &Value) -> Result<()> {
         self.validate_grant_target(requested)?;
         self.validate_grant_target(approved)?;
-        for rule in self.m.target_matchers.iter().chain(&self.m.step_up_rules) {
-            if let Some(original) = requested.get(&rule.target) {
-                let next = approved
-                    .get(&rule.target)
-                    .context("cannot remove requested constraint")?;
-                let narrower = match rule.op.as_str() {
-                    "exact" => next == original,
-                    "prefix" => next
-                        .as_str()
-                        .context("invalid prefix")?
-                        .starts_with(original.as_str().context("invalid prefix")?),
-                    "lte" | "step_up_above" => {
-                        next.as_i64().context("invalid bound")?
-                            <= original.as_i64().context("invalid bound")?
-                    }
-                    "in_grant_array" => next
-                        .as_array()
-                        .context("invalid allowlist")?
-                        .iter()
-                        .all(|v| original.as_array().is_some_and(|a| a.contains(v))),
-                    _ => false,
-                };
-                ensure!(narrower, "cannot widen requested constraint");
+        for (key, value) in requested.as_object().context("expected scope")? {
+            let next = approved.get(key).context("cannot remove scope")?;
+            if preflight_caps(&self.m).any(|(cap, _)| cap == key) {
+                ensure!(
+                    next.as_i64().context("invalid cap")?
+                        <= value.as_i64().context("invalid cap")?,
+                    "cannot increase cap"
+                );
+            } else {
+                ensure!(next == value, "cannot change requested target");
             }
         }
         Ok(())
-    }
-    fn evaluate_grant(&self, target: &Value, args: &Value) -> Result<PolicyDecision> {
-        self.validate_grant_target(target)?;
-        self.validate_args(args)?;
-        let mut d = PolicyDecision::default();
-        for rule in self.m.target_matchers.iter().chain(&self.m.step_up_rules) {
-            let Some(limit) = target.get(&rule.target) else {
-                continue;
-            };
-            let v = args
-                .get(&rule.arg)
-                .context("missing constrained argument")?;
-            let ok = match rule.op.as_str() {
-                "exact" => v == limit,
-                "prefix" => v
-                    .as_str()
-                    .context("expected text")?
-                    .starts_with(limit.as_str().context("expected prefix")?),
-                "lte" => {
-                    v.as_i64().context("expected integer")?
-                        <= limit.as_i64().context("expected upper bound")?
-                }
-                "in_grant_array" => limit.as_array().context("expected allowlist")?.contains(v),
-                "step_up_above" => {
-                    d.dynamic_step_up |= v.as_i64().context("expected integer")?
-                        > limit.as_i64().context("expected threshold")?;
-                    true
-                }
-                _ => bail!("invalid matcher"),
-            };
-            ensure!(ok, "target outside grant");
-        }
-        if let Some(k) = &self.m.budget_field {
-            d.budget_amount = args[k]
-                .as_i64()
-                .filter(|n| *n >= 0)
-                .context("invalid budget amount")?;
-        }
-        Ok(d)
     }
     async fn execute(
         &self,
@@ -1259,16 +1199,17 @@ impl CapabilityAdapter for DeclarativeAdapter {
         idem: Option<&str>,
         target: &Value,
         args: &Value,
-        _remaining: u64,
+        bounds: DispatchBounds,
     ) -> Result<DispatchResult> {
         let (req, id) = self
             .prepare(c, e, h, idem, target, args)
             .await
             .context(BeforeDispatch("pre_dispatch_failure"))?;
         let (status, mut raw) = if self.m.initialize_session {
-            self.call_with_session(c, e, h, req, &id).await?
+            self.call_with_session(c, e, h, req, &id, bounds.max_response_bytes)
+                .await?
         } else {
-            Self::fetch(e, req).await?
+            Self::fetch(e, req, bounds.max_response_bytes).await?
         };
         ensure!(
             self.m.success_status.is_none_or(|s| s == status),

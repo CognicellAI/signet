@@ -1,0 +1,41 @@
+schema + field checks passed: slack.chat.update.v1
+schema + field checks passed: slack.chat.post.v1
+schema + field checks passed: slack.conversations.history.v1
+schema + field checks passed: linear.issue.create.v1
+schema + field checks passed: linear.issue.read.v1
+schema + field checks passed: linear.issue.create.v2
+schema + field checks passed: linear.issue.read.v3
+schema + field checks passed: s3.presign.get.v1
+ 1036224 target/release/baseline
+ 2249568 target/release/cedar
+ 3285792 total
+1 baseline
+n=10000 p50=13541 ns p99=15958 ns
+             2850816  maximum resident set size
+1 cedar
+n=10000 p50=66208 ns p99=91458 ns
+             5292032  maximum resident set size
+2 baseline
+n=10000 p50=13708 ns p99=15375 ns
+             2834432  maximum resident set size
+2 cedar
+n=10000 p50=65958 ns p99=94500 ns
+             5046272  maximum resident set size
+3 baseline
+n=10000 p50=13458 ns p99=15709 ns
+             2850816  maximum resident set size
+3 cedar
+n=10000 p50=66125 ns p99=73834 ns
+             5046272  maximum resident set size
+4 baseline
+n=10000 p50=13584 ns p99=15541 ns
+             2883584  maximum resident set size
+4 cedar
+n=10000 p50=65625 ns p99=79125 ns
+             4898816  maximum resident set size
+5 baseline
+n=10000 p50=13541 ns p99=16125 ns
+             2883584  maximum resident set size
+5 cedar
+n=10000 p50=65750 ns p99=84208 ns
+             5111808  maximum resident set size

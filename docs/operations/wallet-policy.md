@@ -1,70 +1,76 @@
 # Wallet authorization policies
 
-Every operation needs an owner grant. A policy can deny it, require fresh owner approval, or impose tighter bounds. Signet still validates the manifest and target, checks the owner’s grant, and reserves calls and budget atomically before dispatch. The same rules apply when a pending task is approved. Authenticated operation discovery reads the wallet’s listings and grants without evaluating policies.
+Signet uses one local Cedar decision for invocation, confirmation and simulation. Each grant is a stateful delegation with one wallet-generated permit. A reusable restriction can deny, pause for approval or tighten an execution bound. A restriction cannot grant access. Installing a provider pack creates no grant.
 
-## Local Rego
+Explicitly select a grant when an agent has more than one active, unexpired grant for the operation. Signet checks ambiguity before scope or remaining budget. It never switches grants on denial. Expiry is exclusive.
 
-The wallet ships with Regorus and a default Rego rule. To add a rule, submit JSON to the loopback Owner Control API using its owner bearer token.
+## Publish and attach a revision
 
-| Request | Purpose |
-|---|---|
-| `GET /api/v1/policies` | List stored policy IDs, source, revisions, and enabled state. |
-| `POST /api/v1/policies` | Install or replace a policy with `{"policy_id":"night-review","source":"…","enabled":true}`. The enabled default is `true`. |
-| `DELETE /api/v1/policies/{id}` | Remove an owner policy. |
-| `PUT /api/v1/settings` | Set `wallet_labels` or `agent_labels`. Each supplied map replaces that map. Agent labels are keyed by agent DID. |
+Use the authenticated loopback Owner API under `/api/v1`. Review `GET /grants` and `GET /policies` together. The owner companion also shows the affected grants. Review the exact source, scope, existing bindings and consumption before confirming any change.
 
-Each policy is one UTF-8 Rego module, in `package signet.policy`, with an object-valued `decision` rule. Signet compiles the module on install. An undefined decision, evaluation error, unknown obligation, or invalid bound denies the operation. Use fixed reason codes for audit and troubleshooting.
+For example, save this rule as `review.cedar`. It pauses native Stripe refunds over 2,500 USD minor units.
 
-For example, this policy requires fresh approval outside 09:00–16:59 UTC for a production wallet. Its approvals expire after at most two minutes.
-
-```rego
-package signet.policy
-
-default decision := {"verdict": "allow"}
-
-outside_office_hours if input.context.hour_utc < 9
-outside_office_hours if input.context.hour_utc >= 17
-
-decision := {
-    "verdict": "step_up",
-    "reason_code": "outside_office_hours",
-    "obligations": {"max_approval_ttl_secs": 120},
-} if {
-    input.context.wallet_labels.environment == "production"
-    outside_office_hours
-}
+```cedar
+@effect("step_up")
+@reason("refund_review")
+forbid(principal, action == Action::"stripe.refund.create.v1", resource)
+when {
+    context.cost.unit == "USD_MINOR" &&
+    context.cost.amount > 2500 &&
+    !context.approved_step_ups.contains("review@1")
+};
 ```
 
-Wallet policy inputs include the verified agent DID and pinned Connect app origin, the normalized operation and its validated arguments for local evaluation, the grant and its counters, owner approval state, UTC time, and owner-managed labels. Use `input.context.wallet_scid` for a wallet identifier that survives domain changes. `weekday_utc` starts at zero for Monday. No custody credentials or wire signatures enter policy input.
+Publish with `signet-approve policies put review review.cedar --revision 1 --disabled`. The equivalent `POST /policies` body has `policy_id`, `policy_revision`, `source` and `enabled: false`. This makes the revision available only where explicitly attached. The default `enabled: true` makes the revision wallet-wide and replaces the previous wallet-wide revision for that ID. Publishing never moves an existing attachment. Omitting the revision uses the source SHA-256. Use an explicit revision for a step-up rule so the guard can name it.
 
-Enabled modules are evaluated independently. Deny wins over step-up, step-up wins over allow, and the tightest bound wins. An approved step-up is re-evaluated against the current policy and grant. It can still be denied.
-
-| Obligation | Enforcement |
-|---|---|
-| `max_ttl_secs` | Caps the lifetime the wallet passes to the capability adapter when issuing an artifact. |
-| `max_budget_amount` | Caps the amount on this operation in the manifest’s units. The owner’s cumulative budget still applies. |
-| `max_limit_calls` | Caps total calls on the matching grant using Signet’s existing atomic reservation. |
-| `max_approval_ttl_secs` | Caps the time the owner has to approve a pending request, measured from task creation. At approval, the wallet uses the earlier of the stored deadline and the current policy deadline. |
-
-Wallet transfer bundles carry policies and labels. Restore verifies the module digests. A planned handoff also revalidates AuthZEN metadata when discovery is configured.
-
-## Remote AuthZEN
-
-To add an enterprise PDP, set the following on `PUT /api/v1/settings`. Local Rego continues to apply.
+For a new grant, include `"attachments":[{"policy_id":"review","policy_revision":"1"}]` in `POST /grants`. Signet regenerates the permit from reviewed fields, verifies the attachments and saves both together. For existing grants submit the full replacement bindings to `POST /grants/rebind` or save this array as `changes.json` and run `signet-approve grants rebind changes.json`.
 
 ```json
-{
-  "pdp_mode": "authzen",
-  "pdp_url": "https://policy.example",
-  "pdp_discover": false,
-  "pdp_wallet_extensions": false
-}
+[
+  {"grant_id":"grt_example","grant_revision":2,
+   "attachments":[{"policy_id":"review","policy_revision":"1"}]}
+]
 ```
 
-The default evaluation path is `/access/v1/evaluation` relative to the configured PDP base. With `pdp_discover: true`, Signet verifies AuthZEN metadata and pins its same-origin HTTPS evaluation URL. For bearer authentication, store an origin-bound `http_auth` account for provider `authzen` and set `pdp_credential_handle`. Set `pdp_mode` to `rego` to remove remote evaluation.
+Every supplied grant revision must still match. A stale grant, duplicate binding or missing rule aborts the batch. A successful rebind advances each grant revision and preserves calls and spend. To detach all rules use an empty array of attachments. `DELETE /policies/{id}` removes all revisions of the ID and is blocked if any revision is referenced. Historical and revoked revisions keep their bindings for restoration. Inspect them with `GET /grants/{id}/revisions` or `signet-approve grants revisions GRANT_ID`.
 
-Signet sends an AuthZEN Evaluation request with an `X-Request-ID` and verifies the response echo. HTTPS failures, malformed responses, and evaluations exceeding two seconds fail closed. The remote request includes typed identity, operation, target, budget, grant and context facts. Raw provider arguments and credentials stay out of the evaluation body.
+## Rule contract
 
-Standard AuthZEN `decision: true` allows and `decision: false` denies. With `pdp_wallet_extensions: true`, Signet also understands a false decision with `context.signet_verdict: "step_up"` and the typed `context.obligations` above. A remote PDP requiring step-up must return a fresh positive decision after receiving `context.owner_approved: true`.
+Each source contains one Cedar policy, at most 16 KiB. The wallet accepts up to 16 stored revisions. IDs, revisions and reason codes contain 1–64 ASCII letters, digits, dots, hyphens or underscores.
 
-See [ADR-0010](../decisions/0010-pluggable-pep-pdp-boundary.md) and the [verification evidence](acceptance.md#policy-decision-engine).
+- A plain `forbid` is a hard denial. An optional `@reason("maintenance")` supplies an owner reason.
+- An approval restriction needs `@effect("step_up")` and a mandatory negative membership check for the exact revision. A guard hidden inside a disjunction is invalid. Confirmation applies to that task and the recorded revisions only. Any new, unsatisfied step-up or changed binding invalidates consent. Submit a fresh request ID for a canceled task.
+- An obligation uses a separate `permit` with a positive decimal `@max_response_bytes("65536")` for wallet-executed operations or `@max_artifact_ttl("30")` for S3. Restrict the action to adapters that can enforce the bound. Matching caps combine by minimum. A matched unsupported bound or any evaluation error denies execution.
+- No owner-authored permit enters the grant authorization set. The obligation pass runs only after a concrete local allow.
+
+Use `principal` for the agent, `action` for the operation and `resource` for the grant. Grant attributes include `used_calls`, `limit_calls`, `budget_spent`, `budget_max`, `revoked`, `revision` and `expires_at`. Context includes `args`, `cost.amount`, `cost.unit`, `wallet_scid`, `caller_kid`, `app_origin`, `manifest_sha256`, `phase`, `now`, `hour_utc`, `weekday_utc` (Monday is 0), `approved_step_ups`, and wallet and agent labels as sets of strings such as `context.wallet_labels.contains("incident=active")`. Use `has` before reading optional fields. Costs are signed 64-bit integers. Call-only operations have zero monetary cost.
+
+Closed arrays of records with required scalar fields project to `<array>_count`, `<array>_<field>_values` and, for nonempty integer columns, `<array>_max_<field>`. Unsupported shapes and name conflicts fail at load time. Only validated normalized arguments reach the provider. Collection facts never replace the dispatched array.
+
+## Test before you install
+
+```sh
+signet --dir "$wallet" policy sample --op stripe.refund.create.v1 > sample.json
+jq '.draft={policy_id:"review",policy_revision:"1"} |
+    .resource.args.amount_cents=3000 |
+    .resource.grant_target.max_amount_cents=5000' sample.json > input.json
+signet --dir "$wallet" policy test --input input.json --policy review.cedar
+```
+
+Supply `--args FILE` for an operation without sample arguments. Edit the grant independently of the invocation. Each grant can specify its own `op`, `target`, `wallet_scid`, `budget_unit` and `manifest_sha256`. The action digest must match the installed operation. A stale grant digest produces `manifest_drift`. Use JSON booleans for `revoked` and integers for `version` and `usage_version`. Invalid supplied values reject the simulation. For selection tests supply `grants` instead of `grant` and optionally specify `action.grant_id`. The adapter derives the cost from arguments. Change `context.occurred_at` to test time boundaries. Simulate confirmation by copying the returned `step_up_policy_ids` into `context.approved_step_ups`. Agents cannot supply these approvals on the wire.
+
+`POST /policies/simulate` accepts the same object under `input` and an optional `policy_source` string. Drafts simulate publication alongside other installed policies. The result includes the decision ID, digest, verdict, reason, selected grant, revisions, firing policies, mandatory bounds and exclusive validity deadline. Simulation creates no tasks, consumes no quota, emits no authorization events and skips any configured remote veto.
+
+## Signet AuthZEN 1.0 veto profile v1
+
+Set `pdp_mode` to `authzen` in `PUT /settings`, with an HTTPS `pdp_url`, optional `pdp_discover` and optional `pdp_credential_handle` for an origin-bound AuthZEN bearer credential. Use `{"pdp_mode":"cedar"}` for local-only mode. The default endpoint is the base URL plus `/access/v1/evaluation`. Discovery must return the configured issuer and a same-origin endpoint.
+
+Only a local allow produces a remote POST. The subject contains the agent ID, key ID and application origin. The action names the operation, provider, manifest and phase. The resource contains the validated target reference and cost. Context carries wallet SCID, time, owner confirmation state, selected grant and revision. No raw arguments, provider payloads, proofs or unrelated grants are sent.
+
+Return HTTP 200, echo the exact `X-Request-ID` and send `{"decision":true}` or `{"decision":false}`. Optional response context keys are `reason_admin`, `reason_user` and `reason_code`. They have no enforcement effect. Timeouts after two seconds, malformed responses, remote approval instructions and remote bounds all deny execution. Simulation reports `authzen_skipped: true` when configured.
+
+## Storage and transfer
+
+Schema 19 is a breaking development cutover. Signet refuses incompatible databases and never resets them automatically. Keep older wallets intact. Use a fresh directory for this build. Planned handoff preserves bindings, counters, revocations and settings. Backup recovery revokes restored grants. Both invalidate pending approvals. The destination validates source digests and manifest pins before activation. Historical native grants keep their original adapter for validation after an offline manifest replacement. An active grant must still match the installed adapter.
+
+When AuthZEN is configured, backup recovery and handoff both check the configured credential and repeat discovery if enabled. Before creating the destination, Signet sends an empty HTTPS `OPTIONS` request to the pinned evaluation endpoint with the configured bearer credential, if any. Allow two seconds for this check. A successful status is accepted unless `Allow` excludes POST. A POST-only route can return 405 with `Allow: POST`. A failed check leaves the destination uncreated. Correct the route or credentials and retry with the same bundle. The probe verifies reachability. Each locally allowed invocation still requires a successful AuthZEN decision.

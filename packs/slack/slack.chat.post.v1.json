@@ -25,18 +25,8 @@
       "text": { "type": "string", "minLength": 1, "maxLength": 3000 }
     }
   },
-  "grant_target_schema": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": ["channel"],
-    "properties": {
-      "channel": { "type": "string", "minLength": 1, "maxLength": 80 }
-    }
-  },
-  "target_matchers": [
-    { "arg": "channel", "target": "channel", "op": "exact" }
-  ],
-  "step_up_rules": [],
+  "required_scope_fields": ["channel"],
+  "budget_unit": null,
   "target_ref_template": "slack:channel:{channel}",
   "output_schema": {
     "type": "object",

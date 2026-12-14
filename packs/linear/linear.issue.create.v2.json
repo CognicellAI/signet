@@ -36,40 +36,8 @@
       "title"
     ]
   },
-  "grant_target_schema": {
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {
-      "team": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 120,
-        "asciiClass": "slug"
-      },
-      "title": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 200
-      }
-    },
-    "required": [
-      "team",
-      "title"
-    ]
-  },
-  "target_matchers": [
-    {
-      "arg": "team",
-      "target": "team",
-      "op": "exact"
-    },
-    {
-      "arg": "title",
-      "target": "title",
-      "op": "exact"
-    }
-  ],
-  "step_up_rules": [],
+  "required_scope_fields": ["team", "title"],
+  "budget_unit": null,
   "target_ref_template": "linear:team:{team}",
   "upstream_output_schema": {
     "type": "object",

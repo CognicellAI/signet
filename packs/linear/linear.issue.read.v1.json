@@ -30,29 +30,8 @@
       "id"
     ]
   },
-  "grant_target_schema": {
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {
-      "id": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 100,
-        "asciiClass": "slug"
-      }
-    },
-    "required": [
-      "id"
-    ]
-  },
-  "target_matchers": [
-    {
-      "arg": "id",
-      "target": "id",
-      "op": "exact"
-    }
-  ],
-  "step_up_rules": [],
+  "required_scope_fields": ["id"],
+  "budget_unit": null,
   "target_ref_template": "linear:issue:{id}",
   "upstream_output_schema": {
     "type": "object",

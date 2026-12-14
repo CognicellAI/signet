@@ -914,8 +914,8 @@ fn map_rpc_error(id: Value, err: anyhow::Error) -> Response {
             "request_id reused with different content",
         );
     }
-    if let Some(denied) = err.downcast_ref::<PolicyDenied>() {
-        return rpc_err(StatusCode::FORBIDDEN, id, -32001, &denied.0);
+    if err.is::<PolicyDenied>() {
+        return rpc_err(StatusCode::FORBIDDEN, id, -32001, "policy_denied");
     }
     if let Some(rl) = err.downcast_ref::<RateLimited>() {
         return rpc_err(StatusCode::TOO_MANY_REQUESTS, id, -32029, rl.0);

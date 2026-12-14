@@ -354,6 +354,8 @@ pub struct AuditFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<Box<crate::pdp::LocalDecision>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub obligations_applied: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caller_kid: Option<String>,
