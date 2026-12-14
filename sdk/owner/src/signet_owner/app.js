@@ -31,10 +31,6 @@ if (liveStatus && liveContent) {
     let refreshing = false;
     async function refresh() {
         const current = ++generation;
-        if (editing) {
-            suggestRefresh();
-            return;
-        }
         refreshing = true;
         try {
             const response = await fetch(window.location.href);
@@ -46,6 +42,14 @@ if (liveStatus && liveContent) {
             const snapshot = document.querySelector("#live-content");
             if (current === generation && response.ok && snapshot) {
                 if (editing || liveContent.querySelector("details[open]")) {
+                    // Preserve edits and evidence, but withdraw invalidated consent actions.
+                    const forms = 'form[action="/actions/approve"], form[action="/actions/narrow"]';
+                    const currentTasks = new Set(Array.from(snapshot.querySelectorAll(forms),
+                        form => form.elements.namedItem("identifier").value));
+                    for (const form of liveContent.querySelectorAll(forms)) {
+                        if (!currentTasks.has(form.elements.namedItem("identifier").value))
+                            form.replaceWith("Approval no longer available. Refresh to review the current state.");
+                    }
                     suggestRefresh();
                     return;
                 }

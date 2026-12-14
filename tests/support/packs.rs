@@ -197,7 +197,7 @@ async fn signed_offline_and_live_pack_install_during_authorized_dispatch() -> Re
         assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await?);
         proceed.notify_one();
         let other = http
-            .post(format!("{owner}/policies"))
+            .post(format!("{owner}/authorization/prepare"))
             .bearer_auth(&service.owner_token)
             .header("content-type", "application/json")
             .body(padded)

@@ -14,6 +14,7 @@ from . import models as m
 
 class OwnerError(Exception):
     def __init__(self, status: int, reason: str, *, grant_id: str | None = None):
+        self.details: dict[str, Any] = {}
         self.status = status
         self.reason = reason
         self.grant_id = grant_id
@@ -87,7 +88,16 @@ class OwnerClient:
         if not isinstance(reason, str):
             reason = f"Owner API returned HTTP {response.status_code}"
         error = InstallConflict if response.status_code == 409 and response.url.path == "/api/v1/packs" else OwnerError
-        raise error(response.status_code, reason)
+        failure = error(response.status_code, reason)
+        try:
+            details = response.json()
+            if isinstance(details, dict):
+                failure.details = details
+                if details.get("diagnostic"):
+                    failure.args = (details["diagnostic"]["message"],)
+        except ValueError:
+            pass
+        raise failure
 
     async def _request(
         self, method: str, path: str, *, body: m.Document | list[m.GrantRebind] | None = None,
@@ -117,14 +127,36 @@ class OwnerClient:
     async def policies(self) -> list[m.Policy]:
         return (await self._json("GET", "policies"))["policies"]
 
-    async def put_policy(self, policy: m.Policy) -> m.Policy:
-        return await self._json("POST", "policies", body=policy)
+    async def describe(self) -> m.Document:
+        return await self._json("GET", "authorization/describe")
 
-    async def delete_policy(self, policy_id: str, revision: str | None = None) -> None:
-        path = f"policies/{segment(policy_id)}"
-        if revision is not None:
-            path += f"/revisions/{segment(revision)}"
-        await self._request("DELETE", path)
+    async def validate(self, policy: m.Document) -> m.Document:
+        return await self._json("POST", "authorization/validate", body=policy)
+
+    async def prepare(self, change: m.Document) -> m.Document:
+        return await self._json("POST", "authorization/prepare", body=change)
+
+    async def simulate(self, change: m.Document, scenarios: list[m.Document]) -> m.Document:
+        return await self._json("POST", "policies/simulate", body={"change": change, "scenarios": scenarios})
+
+    async def confirm(self, change: m.Document, review_digest: str, *, confirm_delete: str | None = None) -> m.Document:
+        if not review_digest:
+            raise ValueError("Supply the reviewed digest")
+        return await self._json("POST", "authorization/confirm", body={
+            "change": change, "review_digest": review_digest, "confirm_delete": confirm_delete,
+        })
+
+    async def export_policy(self, policy_id: str, revision: str) -> m.Policy:
+        for row in await self.policies():
+            if row["policy_id"] == policy_id and row["policy_revision"] == revision:
+                return row
+        raise ValueError("Unknown policy revision")
+
+    async def put_policy(self, policy: m.Policy, *, review_digest: str) -> m.Policy:
+        return (await self.confirm({"policy": policy}, review_digest))["published"]
+
+    async def delete_policy(self, policy_id: str, *, review_digest: str, confirm_delete: str) -> None:
+        await self.confirm({"delete": policy_id}, review_digest, confirm_delete=confirm_delete)
 
     async def simulate_policy(self, input_document: m.Document, source: str | None = None) -> m.Document:
         body = {"input": input_document}
@@ -176,14 +208,14 @@ class OwnerClient:
     async def grants(self) -> list[m.Grant]:
         return (await self._json("GET", "grants"))["grants"]
 
-    async def create_grant(self, grant: m.NewGrant) -> m.Grant:
-        return await self._json("POST", "grants", body=grant)
+    async def create_grant(self, grant: m.NewGrant, *, review_digest: str) -> m.Grant:
+        return (await self.confirm({"grant": grant}, review_digest))["issued"]
 
     async def grant_revisions(self, grant_id: str) -> list[m.Grant]:
         return (await self._json("GET", f"grants/{segment(grant_id)}/revisions"))["revisions"]
 
-    async def rebind_grants(self, changes: list[m.GrantRebind]) -> list[m.Grant]:
-        return (await self._json("POST", "grants/rebind", body=changes))["grants"]
+    async def rebind_grants(self, changes: list[m.GrantRebind], *, review_digest: str) -> list[m.Grant]:
+        return (await self.confirm({"rebind": changes}, review_digest))["rebound"]
 
     async def revoke(self, grant_id: str) -> None:
         await self._request("POST", f"grants/{segment(grant_id)}/revoke")

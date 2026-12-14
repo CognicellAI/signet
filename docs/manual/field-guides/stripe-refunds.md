@@ -35,6 +35,8 @@ Start `serve` and [pair the caller](expose-wallet.md#3-pair-from-a-second-machin
 
 On the owner machine, install a $35 maximum per call and require a fresh approval for amounts above $25. Then approve a standing grant bound to this one USD charge, with a $60 manifest preflight ceiling and a $50 cumulative wallet budget. Two unused calls let you distinguish a budget denial from a call-limit denial.
 
+Install the [Owner Companion CLI](https://github.com/CognicellAI/signet/tree/main/sdk/owner) on the owner machine. Review each wallet-wide change in the terminal before confirming.
+
 ~~~sh
 cat > "$work/stripe-refund.cedar" <<'CEDAR'
 @effect("step_up")
@@ -42,20 +44,17 @@ cat > "$work/stripe-refund.cedar" <<'CEDAR'
 forbid(principal,action == Action::"stripe.refund.create.v1",resource)
 when { context.cost.amount > 2500 && !context.approved_step_ups.contains("stripe-refund@1") };
 CEDAR
-jq -n --rawfile source "$work/stripe-refund.cedar" \
-  '{policy_id:"stripe-refund",policy_revision:"1",source:$source,enabled:true}' |
-  owner -X POST --data-binary @- "$owner_api/policies"
+signet-approve --dir "$wallet" policies put stripe-refund "$work/stripe-refund.cedar" --revision 1 --wallet-wide
 
-jq -n --arg source 'forbid(principal,action == Action::"stripe.refund.create.v1",resource) when { context.cost.amount > 3500 };' \
-  '{policy_id:"stripe-ceiling",source:$source,enabled:true}' |
-  owner -X POST --data-binary @- "$owner_api/policies"
+printf '%s\n' 'forbid(principal,action == Action::"stripe.refund.create.v1",resource) when { context.cost.amount > 3500 };' > "$work/stripe-ceiling.cedar"
+signet-approve --dir "$wallet" policies put stripe-ceiling "$work/stripe-ceiling.cedar" --revision 1 --wallet-wide
 
-refund_grant=$(jq -cn --arg did "$agent_did" --arg charge "$charge" \
+jq -cn --arg did "$agent_did" --arg charge "$charge" \
   --argjson until "$(($(date +%s) + 600))" \
   '{agent_did:$did,credential_handle:"stripe-test",op:"stripe.refund.create.v1",
     target:{charge:$charge,currency:"usd",max_amount_cents:6000},
-    limit_calls:2,budget_max:5000,expires_at:$until}' |
-  owner -X POST --data-binary @- "$owner_api/grants" | jq -er .id)
+    limit_calls:2,budget_max:5000,expires_at:$until}' > "$work/standing-grant.json"
+refund_grant=$(signet-approve --dir "$wallet" grants create "$work/standing-grant.json" | jq -er .issued.id)
 printf '%s\n' "$refund_grant"
 ~~~
 
@@ -134,5 +133,6 @@ In the Stripe dashboard, revoke the disposable test API key. Remove the handle a
 
 ~~~sh
 owner -X DELETE "$owner_api/accounts/stripe-test"
-owner -X DELETE "$owner_api/policies/stripe-refund"
+signet-approve --dir "$wallet" policies rm stripe-refund
+signet-approve --dir "$wallet" policies rm stripe-ceiling
 ~~~

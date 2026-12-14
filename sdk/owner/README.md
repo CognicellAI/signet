@@ -67,10 +67,26 @@ The wallet always evaluates locally with Cedar. Choose AuthZEN in the companion 
 ```sh
 signet-approve policies ls
 signet-approve grants ls
-signet-approve policies put office-hours policies/library/office-hours.cedar --revision 1 --disabled
+signet-approve policies put office-hours policies/library/office-hours.cedar --revision 1
 signet-approve grants create grant.json
 signet-approve grants rebind changes.json
 signet-approve grants revisions GRANT_ID
 ```
 
-Run these commands on the owner host. Supply `--dir` when using a non-default wallet directory. A disabled revision applies only through explicit attachments. For each step-up rule, the policy ID and revision must match the approval guard. The CLI displays the proposed change and asks for confirmation in a terminal. Noninteractive use assumes the caller reviewed the input. See the [wallet policy guide](../../docs/operations/wallet-policy.md) for request bodies and simulation.
+Run these commands on the owner host. Supply `--dir` when using a non-default wallet directory. A disabled revision applies only through explicit attachments. For each step-up rule, the policy ID and revision must match the approval guard. The CLI displays the proposed change and asks for confirmation in a terminal. Noninteractive changes require the reviewed digest. EOF never confirms. The same authorization contract is available to every editor.
+
+~~~sh
+signet-approve authorization describe
+signet-approve authorization validate policy.json
+signet-approve authorization prepare change.json
+signet-approve authorization simulate suite.json
+signet-approve authorization confirm change.json --review-digest "$REVIEWED_DIGEST"
+signet-approve authorization export office-hours 1 office-hours.cedar
+signet-approve authorization activity
+~~~
+
+The async SDK exposes `describe()`, `validate(policy)`, `prepare(change)`, `simulate(change, scenarios)`, `confirm(change, review_digest, confirm_delete=None)` and `export_policy(id, revision)`. Check `OwnerError.details` for diagnostics or a refreshed conflict review. To delete, supply the exact typed ID using `--confirm-delete` or `confirm_delete`. The Rust CLI supports `signet owner grants create --prepare` with the usual flags. Save the resolved `change.grant` to a file and confirm it with `signet owner grants create --from grant.json --review-digest "$REVIEWED_DIGEST"`.
+
+[Owner API and sample documents](../../docs/manual/reference/owner-api.md#review-and-confirm-an-owner-change).
+
+See the [wallet policy guide](../../docs/operations/wallet-policy.md) for request bodies and simulation.

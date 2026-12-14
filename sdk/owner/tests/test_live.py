@@ -151,6 +151,13 @@ def wallet(tmp_path):
         instance.stop()
 
 
+async def reviewed(owner, **change):
+    plan = await owner.prepare(change)
+    assert not plan["errors"] and len(plan["review_digest"]) == 64
+    confirmed = await owner.confirm(change, plan["review_digest"], confirm_delete=change.get("delete"))
+    return confirmed["issued"] or confirmed["published"] or confirmed["rebound"]
+
+
 def test_live_sdk_routes_and_restart(wallet):
     directory = ROOT / "packs" / "linear"
     index = json.loads((directory / "pack.json").read_text())
@@ -166,9 +173,9 @@ def test_live_sdk_routes_and_restart(wallet):
             assert (await owner.packs())[0]["pack_sha256"] == receipt["pack_sha256"]
             assert await owner.policies() == []
             code = 'forbid(principal,action,resource) when { context.phase == "fixture" };'
-            await owner.put_policy({"policy_id": "fixture", "source": code, "enabled": False})
+            await reviewed(owner, policy={"policy_id": "fixture", "source": code, "enabled": False})
             assert (await owner.policies())[0]["policy_id"] == "fixture"
-            await owner.delete_policy("fixture")
+            await reviewed(owner, delete="fixture")
             await owner.add_account("fixture", CREDENTIAL)
             assert (await owner.accounts())[0]["handle"] == "fixture"
             with pytest.raises(OwnerError):
@@ -182,15 +189,15 @@ def test_live_sdk_routes_and_restart(wallet):
             assert (await owner.agents())[0]["did"] == wallet.agent_did
             assert await owner.put_listings(wallet.agent_did, [OPERATION]) == [OPERATION]
             assert await owner.listings(wallet.agent_did) == [OPERATION]
-            grant = await owner.create_grant({
+            grant = await reviewed(owner, grant={
                 "agent_did": wallet.agent_did, "credential_handle": "fixture", "op": OPERATION,
                 "target": TARGET, "limit_calls": 2, "expires_at": int(time.time()) + 300,
             })
             assert (await owner.grants())[0]["id"] == grant["id"]
             binding = {"policy_id": "cap", "policy_revision": "1"}
-            await owner.put_policy({**binding, "enabled": False, "source":
+            await reviewed(owner, policy={**binding, "enabled": False, "source":
                 '@max_artifact_ttl("19") permit(principal,action == Action::"s3.presign.get.v1",resource);'})
-            rebound = await owner.rebind_grants([{
+            rebound = await reviewed(owner, rebind=[{
                 "grant_id": grant["id"], "grant_revision": grant["version"], "attachments": [binding],
             }])
             assert rebound[0]["attachments"] == [binding]
@@ -231,6 +238,13 @@ def test_playwright_pair_list_approve_revoke(wallet):
     async def seal():
         async with wallet.owner() as owner:
             await owner.add_account("fixture", CREDENTIAL)
+            await owner.add_account("metered", {"type":"stripe","api_key":"fixture-only"})
+            root = ROOT / "packs" / "slack"
+            index = json.loads((root / "pack.json").read_bytes())
+            manifests = {r["file"]: json.loads((root / r["file"]).read_bytes()) for r in index["operations"]}
+            await owner.install_pack({"bundle":{"index":index,"manifests":manifests},"allow_unsigned":True})
+            account = json.loads((ROOT / "tests/fixtures/packs/slack.json").read_bytes())["operations"][0]["account"]
+            await owner.add_account(account["handle"], account["credential"])
 
     asyncio.run(seal())
     companion = subprocess.Popen([
@@ -271,13 +285,150 @@ def test_playwright_pair_list_approve_revoke(wallet):
             decision.get_by_label("Call limit").fill("2")
             decision.get_by_role("button", name="Approve narrower limits").click()
             playwright.expect(page.get_by_text("TASK_STATE_COMPLETED", exact=False)).to_be_visible()
-            page.get_by_role("link", name="Grants").click()
-            article = page.get_by_role("article")
+            page.get_by_role("link", name="Give access").click()
+            article = page.locator("#issued + article")
             grant_id = article.locator("code").inner_text()
             article.locator("summary").filter(has_text="Revoke grant").click()
             article.get_by_label(f"Type {grant_id} to confirm").fill(grant_id)
             article.get_by_role("button", name="Revoke grant").click()
             playwright.expect(page.get_by_text("Revoked", exact=True)).to_be_visible()
+            # Simulate a compatible operation update between load and preparation.
+            def stale_description(route):
+                response = route.fetch()
+                old = response.json()
+                old["description_digest"] = "stale"
+                operation = next(o for o in old["operations"] if o["operation"] == "slack.chat.post.v1")
+                operation["output_schema"]["properties"] = {"obsolete": {"type":"string"}}
+                route.fulfill(response=response, json=old)
+
+            page.route("**/studio/load", stale_description, times=1)
+            page.reload()
+            page.locator("#operation").select_option("slack.chat.post.v1")
+            playwright.expect(page.locator("#output")).to_contain_text("obsolete")
+            page.locator("#agent").select_option(wallet.agent_did)
+            page.locator("#account").select_option("verify")
+            page.locator('#target [data-name="channel"]').fill("C-incident")
+            playwright.expect(page.locator("#freedom")).to_contain_text("text")
+            page.locator("#calls").fill("2")
+            page.locator("#zone").fill("America/Chicago")
+            page.locator("#deadline").fill("2030-12-19T00:00")
+            page.locator("#intent").select_option("publish")
+            page.locator("#pid").fill("review-post")
+            page.locator("#rev").fill("1")
+            page.locator("#compile").press("Enter")
+            page.locator("#prepare").click()
+            playwright.expect(page.locator("#problem")).to_contain_text("Operation descriptions changed")
+            playwright.expect(page.locator("#commit")).to_be_disabled()
+            playwright.expect(page.locator("#output")).not_to_contain_text("obsolete")
+            playwright.expect(page.locator('#target [data-name="channel"]')).to_have_value("C-incident")
+            page.locator("#compile").click()
+            page.locator("#pin").uncheck()
+            page.locator("#prepare").click()
+            playwright.expect(page.locator("#impact")).to_contain_text("does not apply to this grant")
+            playwright.expect(page.locator("#impact")).not_to_contain_text("Ask for approval")
+            page.locator("#pin").check()
+            page.locator('#args [data-name="channel"]').fill("C-incident")
+            page.locator('#args [data-name="text"]').fill("Status")
+            page.locator("#simulate").click()
+            playwright.expect(page.locator("#outcomes")).to_contain_text("Needs your approval")
+            page.get_by_role("button",name="If I approve once").click()
+            playwright.expect(page.locator("#outcomes")).to_contain_text("Allowed locally")
+            page.locator("#prepare").click()
+            playwright.expect(page.locator("#commit")).to_be_enabled()
+            page.locator("#commit").click()
+            playwright.expect(page.locator("#receipt")).to_contain_text("0 calls used")
+            page.get_by_role("link", name="Give access").click()
+            page.locator("#operation").select_option("stripe.refund.create.v1")
+            page.locator("#agent").select_option(wallet.agent_did)
+            page.locator("#account").select_option("metered")
+            page.locator('#target [data-name="max_amount_cents"]').fill("200000")
+            page.locator('#target [data-name="currency"]').fill("usd")
+            page.locator("#budget").fill("2000.00")
+            page.locator("#calls").fill("2")
+            page.locator("#deadline").fill("2030-12-19T00:00")
+            page.locator("#intent").select_option("publish")
+            page.locator("#pid").fill("review-amount")
+            page.locator("#rev").fill("1")
+            page.locator("#condition").select_option("choice:reason")
+            page.locator("#operand select").select_option("duplicate")
+            page.locator("#compile").click()
+            page.locator("#validate").click()
+            playwright.expect(page.locator("#diagnostic")).to_contain_text("Validated")
+            page.locator("#condition").select_option("amount")
+            page.locator("#operand input").fill("100000")
+            page.locator("#compile").click()
+            unit = page.locator('#target [data-name="currency"]')
+            unit.fill("eur")
+            page.locator("#prepare").click()
+            playwright.expect(page.locator("#problem")).to_contain_text("threshold unit")
+            playwright.expect(page.locator("#commit")).to_be_disabled()
+            unit.fill("usd")
+            page.locator('#args [data-name="amount_cents"]').fill("120000")
+            page.locator("#spent").fill("90000")
+            page.locator("#example").click()
+            page.locator("#suite-run").click()
+            playwright.expect(page.locator("#outcomes")).to_contain_text("extra 100.00 USD")
+            playwright.expect(page.get_by_role("button",name="If I approve once")).to_have_count(0)
+            page.locator("#prepare").click()
+            playwright.expect(page.locator("#commit")).to_be_enabled()
+            reviewed_digest = page.locator("#impact > code").inner_text()
+            change = json.loads(page.locator("#impact > details").filter(has_text="Exact reviewed change").locator("pre").text_content())
+            suite = {"change":change,"scenarios":json.loads(page.locator("#cases").input_value())}
+            file = wallet.wallet_dir.parent / "approval-check.json"
+            file.write_text(json.dumps(suite))
+            result = subprocess.run([Path(sys.executable).with_name("signet-approve"), "authorization", "simulate",
+                                     str(file), "--dir", str(wallet.wallet_dir), "--owner-url",wallet.owner_url],
+                                    check=True, text=True, capture_output=True)
+            compared = json.loads(result.stdout)
+            assert compared["review_digest"] == reviewed_digest
+            assert "extra 100.00 USD" in result.stdout
+            assert compared["results"][0]["candidate"]["reason_code"] == "grant_budget_exceeded"
+            page.locator("#load-case").click()
+            page.locator("#spent").fill("0")
+            page.locator("#update-case").click()
+            page.locator("#suite-run").click()
+            playwright.expect(page.locator("#outcomes")).to_contain_text("Needs your approval")
+            case = dict(suite["scenarios"][0], agent_did="did:example:second", op=change["grant"]["op"])
+            case.pop("grant_id")
+            page.locator("#cases").fill(json.dumps([case]))
+            page.locator("#load-case").click()
+            playwright.expect(page.locator("#case-agent")).to_have_value(case["agent_did"])
+            page.locator("#spent").fill("77")
+            page.locator("#update-case").click()
+            assert json.loads(page.locator("#cases").input_value()) == [dict(case, budget_spent=77)]
+            page.locator("#case-agent").fill("")
+            page.locator("#simulate").click()
+            playwright.expect(page.locator("#problem")).to_contain_text("Select a grant or agent")
+            page.get_by_role("link", name="Policy Studio").click()
+            page.locator("#operation").select_option(OPERATION)
+            page.get_by_label("Policy ID", exact=True).fill("test-bound")
+            page.get_by_label("Immutable revision").fill("1")
+            page.locator("#effect").select_option("max_artifact_ttl")
+            page.locator("#bound").fill("19")
+            page.locator("#compile").press("Enter")
+            page.locator("#validate").click()
+            playwright.expect(page.locator("#diagnostic")).to_contain_text("Validated")
+            original = page.locator("#highlight").text_content()
+            page.get_by_label("Interface").select_option("Native Cedar")
+            page.locator("#source").fill(original + " broken")
+            page.locator("#validate").click()
+            playwright.expect(page.locator("#problem")).to_be_focused()
+            playwright.expect(page.locator("#source")).to_have_value(original + " broken")
+            imported = "// Ω preserve bytes"+chr(13)+chr(10)+original
+            page.locator("#import").set_input_files({"name":"test.cedar","mimeType":"text/plain","buffer":imported.encode()})
+            playwright.expect(page.locator("#source")).to_have_value(imported.replace(chr(13),""))
+            page.get_by_label("Interface").select_option("Guided")
+            playwright.expect(page.locator("#compile")).to_be_disabled()
+            page.locator("#prepare").click()
+            playwright.expect(page.locator("#impact")).to_contain_text("Unattached")
+            page.locator("#commit").click()
+            playwright.expect(page.locator("#receipt")).to_contain_text("confirmed")
+            async def verify_source():
+                async with wallet.owner() as client:
+                    assert (await client.export_policy("test-bound", "1"))["source"] == imported
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor() as pool:
+                pool.submit(asyncio.run, verify_source()).result()
             page.get_by_role("link", name="Wallet", exact=True).click()
             playwright.expect(page.get_by_text("Listening for wallet activity.")).to_be_visible()
             denial = page.get_by_role("listitem").filter(has_text="a2a.policy_denied grant_revoked")
@@ -447,7 +598,7 @@ def test_private_network_review_dispatch_and_handoff(wallet, tls_provider, tmp_p
                 await owner.review_network("wrong-name")
             assert not calls
             await owner.connect(wallet.envelope())
-            grant = await owner.create_grant({
+            grant = await reviewed(owner, grant={
                 "agent_did": wallet.agent_did, "credential_handle": "git", "op": manifest["operation"],
                 "target": target, "limit_calls": 5, "expires_at": int(time.time()) + 600,
             })
@@ -503,7 +654,7 @@ def test_private_network_review_dispatch_and_handoff(wallet, tls_provider, tmp_p
             await owner.trust_network("git", review["review_id"])
             assert invoke() == "TASK_STATE_COMPLETED"
             assert (await owner.grants())[0]["used_calls"] == 2
-            mcp_grant = await owner.create_grant({
+            mcp_grant = await reviewed(owner, grant={
                 "agent_did": wallet.agent_did, "credential_handle": "git", "op": mcp["operation"],
                 "target": target, "limit_calls": 1, "expires_at": int(time.time()) + 600,
             })
@@ -513,3 +664,69 @@ def test_private_network_review_dispatch_and_handoff(wallet, tls_provider, tmp_p
             assert calls[-1] == ("POST", "/mcp", "Bearer fixture-only")
 
     asyncio.run(run())
+
+
+def test_external_pack_owner_contract(wallet):
+    """Optional downstream fixture, supplied outside this repository."""
+    if not os.environ.get("SIGNET_CONSUMER_PACK"):
+        pytest.skip("Set SIGNET_CONSUMER_PACK to the directory with pack/ and fixtures.json")
+    root = Path(os.environ["SIGNET_CONSUMER_PACK"])
+    index = json.loads((root / "pack" / "pack.json").read_bytes())
+    manifests = {row["file"]: json.loads((root / "pack" / row["file"]).read_bytes()) for row in index["operations"]}
+    fixtures = json.loads((root / "fixtures.json").read_bytes())["operations"]
+
+    async def run():
+        async with wallet.owner() as client:
+            await client.install_pack({"bundle":{"index":index,"manifests":manifests},"allow_unsigned":True})
+            await client.connect(wallet.envelope())
+            descriptions = {o["operation"]:o for o in (await client.describe())["operations"]}
+            handles = set()
+            for n, fixture in enumerate(fixtures):
+                operation = manifests[fixture["manifest"]]["operation"]
+                spec = descriptions[operation]
+                assert spec["manifest_sha256"] and spec["cedar_schema"][""]["actions"][operation]
+                if "max_artifact_ttl" not in spec["obligations"]:
+                    unsupported = {"policy_id":"unsupported",
+                                   "source":f'@max_artifact_ttl("19") permit(principal,action == Action::"{operation}",resource);'}
+                    with pytest.raises(OwnerError):
+                        await client.validate(unsupported)
+                    with pytest.raises(OwnerError):
+                        await client.prepare({"policy":unsupported})
+                account = fixture["account"]
+                if account["handle"] not in handles:
+                    await client.add_account(account["handle"], account["credential"])
+                    handles.add(account["handle"])
+                grant = {"agent_did":wallet.agent_did, "op":operation, "credential_handle":account["handle"],
+                         "limit_calls":2, "expires_at":int(time.time())+600, "target":fixture["grant"]["target"]}
+                grant["attachments"] = [{"policy_id":f"review{n}","policy_revision":"1"}]
+                policy = dict(grant["attachments"][0], source=f'@effect("step_up") forbid(principal,action == Action::"{operation}",resource) when {{ !context.approved_step_ups.contains("review{n}@1") }};')
+                change = {"policy":policy,"grant":grant}
+                await client.validate(policy)
+                case = {"grant_id":"$new","args":fixture["cases"][0]["args"],"if_approved":True}
+                preview = await client.simulate(change,[case])
+                candidate = preview["results"][0]["candidate"]
+                assert candidate["verdict"] == "step_up", preview
+                assert candidate["if_approved"]["verdict"] == "allow"
+                plan = await client.prepare(change)
+                assert plan["review_digest"] == preview["review_digest"]
+                g = (await client.confirm(change, plan["review_digest"]))["issued"]
+                assert g["manifest_sha256"] == spec["manifest_sha256"]
+                case["grant_id"] = g["id"]
+                live = (await client.simulate({}, [case]))["results"][0]["current"]
+                assert live["step_up_policy_ids"] == candidate["step_up_policy_ids"] and live["evidence"]["used_calls"] == 0
+            assert not await client.tasks()
+
+    asyncio.run(run())
+
+
+def test_visual_travel_rule_in_native_editor():
+    """Run the counted travel fixture with the live SDK and a fresh browser."""
+    if not os.environ.get("SIGNET_BIN"):
+        pytest.skip("Set SIGNET_BIN to run live wallet checks")
+    pytest.importorskip("playwright.async_api")
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "--lib", "providers::owner_fixture::owner_travel", "--", "--exact"],
+        cwd=ROOT, env=dict(os.environ, SIGNET_TRAVEL_PYTHON=sys.executable), check=True,
+        stdout=subprocess.PIPE, text=True,
+    )
+    assert "1 passed" in result.stdout

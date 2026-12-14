@@ -164,36 +164,13 @@ pub async fn simulate(
     };
     let mut policies = installed.to_vec();
     if let Some(source) = source {
-        let digest = identity::sha256_hex(source.as_bytes());
-        let draft = StoredPolicy {
-            policy_id: input["draft"]["policy_id"]
-                .as_str()
-                .unwrap_or("draft")
-                .into(),
-            policy_revision: input["draft"]["policy_revision"]
-                .as_str()
-                .unwrap_or("1")
-                .into(),
-            source,
-            source_digest: digest,
-            enabled: true,
-            created_at: 0,
-            updated_at: 0,
-        };
-        rules::validate_restriction(&schema::registry_schema(registry)?, &draft)?;
-        // Simulate publication. Old revisions remain available to attached grants.
-        for existing in &mut policies {
-            if existing.policy_id == draft.policy_id {
-                ensure!(
-                    existing.policy_revision != draft.policy_revision
-                        || existing.source == draft.source,
-                    "immutable policy revision"
-                );
-                existing.enabled = false;
-            }
+        use crate::policy::authoring::Publication;
+        let mut fields = input["draft"].clone();
+        if fields.is_null() {
+            fields = json!({"policy_id":"draft","policy_revision":"1","enabled":true});
         }
-        policies.retain(|p| p.key() != draft.key());
-        policies.push(draft);
+        fields["source"] = json!(source);
+        serde_json::from_value::<Publication>(fields)?.project(registry, &mut policies)?;
     }
     let mut settings = settings.clone();
     settings.wallet_labels = serde_json::from_value(context["wallet_labels"].clone())?;

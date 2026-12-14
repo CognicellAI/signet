@@ -23,9 +23,9 @@ when {
 };
 ```
 
-Publish with `signet-approve policies put review review.cedar --revision 1 --disabled`. The equivalent `POST /policies` body has `policy_id`, `policy_revision`, `source` and `enabled: false`. This makes the revision available only where explicitly attached. The default `enabled: true` makes the revision wallet-wide and replaces the previous wallet-wide revision for that ID. Publishing never moves an existing attachment. Omitting the revision uses the source SHA-256. Use an explicit revision for a step-up rule so the guard can name it.
+Publish with `signet-approve policies put review review.cedar --revision 1`. The default is attachment-only. Add `--wallet-wide` to apply this revision to current and future grants and replace the active sibling. Older pins remain effective. Omitting the revision uses the source SHA-256. Use an explicit revision for a step-up guard.
 
-For a new grant, include `"attachments":[{"policy_id":"review","policy_revision":"1"}]` in `POST /grants`. Signet regenerates the permit from reviewed fields, verifies the attachments and saves both together. For existing grants submit the full replacement bindings to `POST /grants/rebind` or save this array as `changes.json` and run `signet-approve grants rebind changes.json`.
+For a new grant, include `"attachments":[{"policy_id":"review","policy_revision":"1"}]` in the reviewed `grant`. Signet regenerates the permit from reviewed fields, verifies the attachments and saves both together. For existing grants submit the full replacement bindings under `rebind` in `POST /authorization/prepare` or save this array as `changes.json` and run `signet-approve grants rebind changes.json`.
 
 ```json
 [
@@ -34,7 +34,7 @@ For a new grant, include `"attachments":[{"policy_id":"review","policy_revision"
 ]
 ```
 
-Every supplied grant revision must still match. A stale grant, duplicate binding or missing rule aborts the batch. A successful rebind advances each grant revision and preserves calls and spend. To detach all rules use an empty array of attachments. `DELETE /policies/{id}` removes all revisions of the ID and is blocked if any revision is referenced. Use `signet-approve policies rm ID --revision REVISION` or `DELETE /policies/{id}/revisions/{revision}` to remove one unreferenced revision even when another revision is pinned. Historical and revoked revisions keep their bindings for restoration. Inspect them with `GET /grants/{id}/revisions` or `signet-approve grants revisions GRANT_ID`.
+Every supplied grant revision must still match. A stale grant, duplicate binding or missing rule aborts the batch. A successful rebind advances only changed grant revisions and preserves calls and spend. To detach all rules use an empty array of attachments. `signet-approve policies rm ID` reviews the whole ID and requires typing it to confirm. Any current or historical reference prevents deletion. Historical and revoked revisions keep their bindings for restoration. Inspect them with `GET /grants/{id}/revisions` or `signet-approve grants revisions GRANT_ID`.
 
 ## Rule contract
 
@@ -55,7 +55,7 @@ Closed arrays of records with required scalar fields project to `<array>_count`,
 
 ```sh
 signet --dir "$wallet" policy sample --op stripe.refund.create.v1 > sample.json
-jq '.draft={policy_id:"review",policy_revision:"1"} |
+jq '.draft={policy_id:"review",policy_revision:"1",enabled:true} |
     .resource.args.amount_cents=3000 |
     .resource.grant_target.max_amount_cents=5000' sample.json > input.json
 signet --dir "$wallet" policy test --input input.json --policy review.cedar

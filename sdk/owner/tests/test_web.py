@@ -57,11 +57,12 @@ def test_session_origin_csrf_and_typed_confirmation():
         assert browser.post("/actions/revoke", data=context, headers=headers).status_code == 400
         assert browser.post("/actions/revoke", data=context | {"confirmation": "grant-id"}, headers=headers, follow_redirects=False).status_code == 303
         assert wallet_calls.count(("POST", "/api/v1/grants/grant-id/revoke")) == 1
-        for identifier, expected in [("rule", 400), ("rule@3", 303)]:
+        for identifier, expected in [("rule", 404), ("rule@3", 404)]:
             delete = {"identifier": identifier, "csrf": csrf, "confirmation": identifier}
             response = browser.post("/actions/delete-policy", data=delete, headers=headers, follow_redirects=False)
             assert response.status_code == expected
-        assert [path for method, path in wallet_calls if method == "DELETE"] == ["/api/v1/policies/rule/revisions/3"]
+        assert [path for method, path in wallet_calls if method == "DELETE"] == []
+        assert browser.post("/studio/confirm", data={"body": "{}"}, headers=headers).status_code == 403
 
 
 def test_steps_with_existing_grants_discovery_listings_and_revocation_notice():
@@ -100,10 +101,10 @@ def test_steps_with_existing_grants_discovery_listings_and_revocation_notice():
         headers = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
         assert browser.post("/login", data={"login": "test-login"}, headers=headers).status_code == 204
         inbox = browser.get("/approvals").text
-        assert "Approve under standing grant" in inbox
+        assert "Approve this invocation once" in inbox
         assert "Narrow request" not in inbox
         assert "s3:finance" in inbox and "tax-return.pdf" in inbox
-        assert "2 / 3" in inbox and "999" not in inbox
+        assert "Unknown" in inbox and "999" not in inbox and "2 / 3" not in inbox
         csrf = re.search(r'name="csrf" value="([^"]+)"', inbox)[1]
         response = browser.post("/actions/narrow", headers=headers,
                                 data={"csrf": csrf, "identifier": task["id"], "limit_calls": "1"})
@@ -159,3 +160,42 @@ def test_network_review_requires_explicit_confirmation_and_supports_revocation()
         assert approved
         page = browser.post("/actions/revoke-network", data=data | {"confirmation": "home"}, headers=headers)
         assert "Blocked pending review" in page.text and not approved
+
+
+def test_approval_refresh_removes_stale_action_while_evidence_is_open():
+    import asyncio
+    from importlib.resources import files
+    from unittest.mock import AsyncMock
+    from signet_owner import pages
+    from signet_owner.review import PENDING
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    client = AsyncMock()
+    client.agents.return_value = client.accounts.return_value = client.recent_events.return_value = []
+    client.grants.return_value = [{"id": "g", "target": {}, "expires_utc": "later"}]
+
+    def render(current):
+        client.tasks.return_value = [{
+            "id": "t", "iss": "agent", "grant_id": "g", "action": "invoke", "payload": {},
+            "state": PENDING, "expires_utc": "soon", "decision": {"verdict": "step_up"},
+            "approval_current": current,
+        }]
+        return asyncio.run(pages.approvals_page(client, "csrf", "wallet"))
+
+    initial, refreshed = render(True), render(False)
+    with playwright.sync_playwright() as driver:
+        browser = driver.chromium.launch(channel="chrome")
+        page = browser.new_page()
+        page.route("**/approvals", lambda route: route.fulfill(content_type="text/html", body=refreshed))
+        page.route("**/approvals", lambda route: route.fulfill(content_type="text/html", body=initial), times=1)
+        page.goto(ORIGIN + "/approvals")
+        page.evaluate("() => { window.EventSource = class extends EventTarget { constructor() { super(); window.events = this; } }; }")
+        page.add_script_tag(content=files("signet_owner").joinpath("app.js").read_text())
+        page.get_by_text("Decision evidence", exact=True).click()
+        approve = page.get_by_role("button", name="Approve this invocation once")
+        playwright.expect(approve).to_be_visible()
+        page.evaluate("events.dispatchEvent(new Event('refresh'))")
+        playwright.expect(page.get_by_text("Refresh this view")).to_be_visible()
+        playwright.expect(approve).to_have_count(0)
+        playwright.expect(page.locator("details[open]")).to_be_visible()
+        browser.close()

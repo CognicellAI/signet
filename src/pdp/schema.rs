@@ -92,6 +92,12 @@ pub(crate) fn action_schema(operation: &str, input: &Value) -> Result<Schema> {
 }
 
 pub(crate) fn actions<'a>(specs: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Result<Schema> {
+    Schema::from_json_value(description(specs)?).context("invalid Cedar action schema")
+}
+
+pub(crate) fn description<'a>(
+    specs: impl IntoIterator<Item = (&'a str, &'a Value)>,
+) -> Result<Value> {
     let mut actions = json!({});
     let strings = json!({"type":"Set","element":{"type":"String"}});
     for (name, input) in specs {
@@ -110,7 +116,7 @@ pub(crate) fn actions<'a>(specs: impl IntoIterator<Item = (&'a str, &'a Value)>)
             }}
         }});
     }
-    Schema::from_json_value(json!({"":{
+    Ok(json!({"":{
         "entityTypes":{
             "Agent":{},
             "Grant":{"shape":{"type":"Record","attributes":{
@@ -119,13 +125,16 @@ pub(crate) fn actions<'a>(specs: impl IntoIterator<Item = (&'a str, &'a Value)>)
                 "expires_at":{"type":"Extension","name":"datetime"}
             }}}
         },"actions":actions
-    }})).context("invalid Cedar action schema")
+    }}))
 }
 
 pub(crate) fn validate(schema: &Schema, set: &PolicySet) -> Result<()> {
     let result = Validator::new(schema.clone()).validate(set, ValidationMode::Strict);
     if let Some(e) = result.validation_errors().next() {
-        bail!("Cedar validation: {e}");
+        return Err(anyhow::anyhow!(
+            crate::policy::authoring::Diagnostic::cedar(e)
+        ))
+        .context("Cedar validation");
     }
     Ok(())
 }

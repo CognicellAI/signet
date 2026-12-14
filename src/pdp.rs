@@ -225,6 +225,10 @@ pub struct LocalDecision {
     // An owner-authored @reason must never select the retry path.
     #[serde(skip)]
     pub(crate) remote_failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<DecisionEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_check: Option<String>,
     pub decision_id: String,
     pub request_digest: String,
     pub verdict: PdpVerdict,
@@ -232,13 +236,37 @@ pub struct LocalDecision {
     pub selected_grant_id: Option<String>,
     pub grant_revision: Option<i64>,
     pub usage_version: Option<i64>,
+    #[serde(default)]
+    pub applicable_policy_revisions: BTreeSet<String>,
     pub evaluated_policy_revisions: BTreeSet<String>,
     pub firing_policy_ids: BTreeSet<String>,
     pub step_up_policy_ids: BTreeSet<String>,
     pub mandatory_bounds: PolicyObligations,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_bounds: Option<PolicyObligations>,
     pub wallet_policy_epoch: i64,
     pub subject_op_grant_epoch: i64,
     pub valid_until: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoneyDisplay {
+    pub currency: String,
+    pub digits: u8,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecisionEvidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub money: Option<MoneyDisplay>,
+    pub evaluated_at: i64,
+    pub cost: i64,
+    pub unit: String,
+    #[serde(default)]
+    pub grant_unit: String,
+    pub used_calls: i64,
+    pub limit_calls: i64,
+    pub budget_spent: i64,
+    pub budget_max: Option<i64>,
+    pub expires_at: i64,
 }
 impl LocalDecision {
     fn deny(&mut self, reason: &str) {
@@ -339,9 +367,20 @@ impl PolicyEvaluation<'_> {
             )
             .await
             {
-                Ok(Ok(true)) => {}
-                Ok(Ok(false)) => result.deny("authzen_denied"),
-                _ => {
+                Ok(Ok(true)) => result.external_check = Some("allowed".into()),
+                Ok(Ok(false)) => {
+                    result.external_check = Some("denied".into());
+                    result.deny("authzen_denied");
+                }
+                failure => {
+                    result.external_check = Some(
+                        if failure.is_err() {
+                            "timeout"
+                        } else {
+                            "invalid_or_unavailable"
+                        }
+                        .into(),
+                    );
                     result.remote_failed = true;
                     result.deny("authzen_evaluation_failed");
                 }

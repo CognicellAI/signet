@@ -7,6 +7,8 @@
 
 pub mod declarative;
 pub mod github;
+#[cfg(test)]
+mod owner_fixture;
 pub mod s3;
 pub mod stripe;
 
@@ -292,6 +294,37 @@ pub trait CapabilityAdapter: Send + Sync {
         None
     }
 
+    /// Optional exclusive deadline verified by the adapter for these exact arguments.
+    fn request_deadline(&self, _args: &Value) -> Option<i64> {
+        None
+    }
+
+    fn money_metadata(&self) -> Value {
+        Value::Null
+    }
+    /// The amount is always expressed in the adapter's integer unit. Only
+    /// adapter-declared currencies can be presented as decimal money.
+    fn money_display(&self, unit: &str) -> Option<crate::pdp::MoneyDisplay> {
+        let data = self.money_metadata();
+        let meta = if let Some(units) = data["units"].as_object() {
+            units.values().find(|v| v["unit"] == unit)?
+        } else {
+            &data
+        };
+        if meta["unit"] != unit {
+            return None;
+        }
+        let currency = meta["currency"].as_str()?;
+        let digits = meta["digits"].as_u64()?;
+        if digits > 9 || currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
+            return None;
+        }
+        Some(crate::pdp::MoneyDisplay {
+            currency: currency.to_owned(),
+            digits: digits as u8,
+        })
+    }
+
     fn budget_unit(&self, _args: &Value) -> Result<String> {
         Ok("calls".into())
     }
@@ -371,6 +404,10 @@ impl CapabilityRegistry {
             Arc::new(s3::S3PresignGetAdapter) as Arc<dyn CapabilityAdapter>,
         ] {
             map.insert(adapter.operation().to_owned(), adapter);
+        }
+        #[cfg(test)]
+        if let Ok(adapter) = owner_fixture::ADAPTER.try_with(Arc::clone) {
+            map.insert(adapter.operation().into(), adapter);
         }
         Self {
             adapters: Arc::new(map),

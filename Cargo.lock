@@ -3740,6 +3740,7 @@ dependencies = [
  "form_urlencoded",
  "hex",
  "hmac 0.12.1",
+ "miette",
  "p256",
  "percent-encoding",
  "rand 0.8.8",

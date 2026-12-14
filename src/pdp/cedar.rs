@@ -242,6 +242,18 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
     out.selected_grant_id = Some(g.id.clone());
     out.grant_revision = Some(g.version);
     out.usage_version = Some(g.usage_version);
+    out.evidence = Some(DecisionEvidence {
+        evaluated_at: f.now,
+        money: f.adapter.money_display(&f.operation.budget_unit),
+        cost: f.operation.budget_amount,
+        unit: f.operation.budget_unit.clone(),
+        grant_unit: g.budget_unit.clone(),
+        used_calls: g.used_calls,
+        limit_calls: g.limit_calls,
+        budget_spent: g.budget_spent,
+        budget_max: g.budget_max,
+        expires_at: g.expires_at,
+    });
     out.valid_until = out.valid_until.min(g.expires_at);
     if g.op != op {
         out.deny("operation_mismatch");
@@ -266,7 +278,7 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
             continue;
         }
         ensure!(
-            out.evaluated_policy_revisions.insert(key),
+            out.applicable_policy_revisions.insert(key),
             "duplicate policy"
         );
         policies.push(stored);
@@ -369,6 +381,15 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
         Some(&schema),
     )?;
     let auth = Authorizer::new();
+    // Only record revisions in passes actually submitted to Cedar.
+    let record = |set: &PolicySet, evaluated: &mut BTreeSet<String>| {
+        evaluated.extend(
+            set.policies()
+                .map(|p| p.id().to_string())
+                .filter(|id| out.applicable_policy_revisions.contains(id)),
+        );
+    };
+    record(main, &mut out.evaluated_policy_revisions);
     // A concrete Deny's reasons omit satisfied permits. Obtain that evidence
     // from the same evaluation before converting the response to diagnostics.
     let pass = auth.is_authorized_partial(&request, main, &entities);
@@ -451,6 +472,7 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
             .into();
         return Ok(());
     }
+    record(obligations, &mut out.evaluated_policy_revisions);
     let second = auth.is_authorized(&request, obligations, &entities);
     ensure!(
         second.diagnostics().errors().next().is_none(),
@@ -488,6 +510,26 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
             }
         }
     }
+    // Preserve the obligation set for enforcement and expose the additional
+    // dispatch ceilings that are already known at the instant of evaluation.
+    let mut effective = bounds.clone();
+    match f.adapter.meta().boundary {
+        crate::providers::EnforcementBoundary::TargetEnforced { max_ttl_secs } => {
+            let lifetime = g.expires_at.saturating_sub(f.now).max(0) as u64;
+            effective.max_artifact_ttl = Some(
+                max_ttl_secs
+                    .min(lifetime)
+                    .min(bounds.max_artifact_ttl.unwrap_or(u64::MAX)),
+            );
+        }
+        crate::providers::EnforcementBoundary::WalletExecuted => {
+            effective.max_response_bytes = Some(
+                crate::providers::RESPONSE_LIMIT
+                    .min(bounds.max_response_bytes.unwrap_or(usize::MAX)),
+            );
+        }
+    }
+    out.effective_bounds = Some(effective);
     out.verdict = PdpVerdict::Allow;
     out.reason_code = "allow".into();
     Ok(())

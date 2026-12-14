@@ -36,11 +36,16 @@ def test_standing_grant_review_uses_matched_scope_and_limits():
         "id": "grant", "target": {"issue": 1}, "used_calls": 3, "limit_calls": 5,
         "budget_spent": 65, "budget_max": 80, "expires_utc": "grant expiry", "credential_handle": "fixture",
     }
-    task = pending(grant_id="grant", jit_grant={"requested_limit": 999, "requested_budget_max": 9999})
+    task = pending(grant_id="grant",decision={"verdict":"step_up","evidence":{
+        "used_calls":3,"limit_calls":5,"budget_spent":65,"budget_max":80,"cost":4,"unit":"units","grant_unit":"units",
+        "evaluated_at":1,"expires_at":100}}, jit_grant={"requested_limit": 999, "requested_budget_max": 9999})
+    grant.update(used_calls=4, budget_spent=70)
     rows = dict(review_task(task, None, grant))
+    historical = dict(review_task(pending(grant_id="grant"), None, grant))
+    assert historical["Budget spent / maximum"] == "Unknown"
     assert rows["Grant target.issue"] == "1"
     assert rows["Calls used / limit"] == "3 / 5"
-    assert rows["Budget spent / maximum"] == "65 / 80"
+    assert rows["Budget spent / maximum"] == "65 / 80 units"
     assert rows["Grant expires"] == "grant expiry"
     assert "Requested call limit" not in rows
 
@@ -87,20 +92,58 @@ def test_review_identifies_all_step_up_revisions_before_consent():
     assert dict(review_task(task, None, None))["Approval required by"] == "mandatory@1, review@3"
 
 
-def test_cli_revision_delete_reviews_only_the_selected_revision(monkeypatch):
+def test_cli_no_implicit_review(monkeypatch):
     client = AsyncMock()
     client.__aenter__.return_value = client
-    pinned = {"policy_id": "review", "policy_revision": "2"}
-    client.policies.return_value = [
-        {"policy_id": "review", "policy_revision": "1", "enabled": True},
-        {**pinned, "enabled": False},
-    ]
-    client.grants.return_value = [{"id": "one"}, {"id": "two", "attachments": [pinned]}]
+    client.prepare.return_value = {"review_digest": "digest", "references": []}
     monkeypatch.setattr(cli, "OwnerClient", lambda **kwargs: client)
-    reviews = []
-    monkeypatch.setattr(cli, "review_change", lambda change: reviews.append(change) or True)
-    args = cli.command_parser().parse_args(["policies", "rm", "review", "--revision", "2"])
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    args = cli.command_parser().parse_args(["policies", "rm", "review"])
+    with pytest.raises(ValueError):
+        asyncio.run(cli.run(args))
+    client.confirm.assert_not_awaited()
+    args = cli.command_parser().parse_args(["policies", "rm", "review", "--review-digest", "digest",
+                                            "--confirm-delete", "review"])
+    client.confirm.return_value = {}
     asyncio.run(cli.run(args))
-    assert reviews[0]["existing"] == [client.policies.return_value[1]]
-    assert reviews[0]["affected_grants"] == ["two"]
-    client.delete_policy.assert_awaited_once_with("review", "2")
+    client.confirm.assert_awaited_once_with({"delete":"review"}, "digest", confirm_delete="review")
+
+
+def test_checked_amounts_and_cutoffs():
+    from signet_owner.authoring import cutoff, minor_units
+    assert minor_units("2000.01", 2) == 200001
+    for invalid in ["0.001", "2e3", "-1", "999999999999999999"]:
+        with pytest.raises(ValueError):
+            minor_units(invalid, 2)
+    assert cutoff("2026-12-19T00:00", "America/Chicago")["utc"] == "2026-12-19T06:00:00+00:00"
+    for invalid in ["2026-03-08T02:15","2026-11-01T01:15"]:
+        with pytest.raises(ValueError):
+            cutoff(invalid, "America/Chicago")
+
+
+def test_explanations_separate_remote_and_local_and_do_not_authorize_overages():
+    from signet_owner.review import explain
+    for check, label in [("denied", "Denied"), ("timeout", "Timed out"), ("invalid_or_unavailable", "Invalid response or unavailable")]:
+        result = dict(explain({"verdict": "deny", "external_check": check}))
+        assert result["Local decision"] == "Allowed locally"
+        assert result["External check"] == label
+    rows = dict(explain({"verdict":"deny", "step_up_policy_ids":["review@1"], "reason_code":"arbitrary",
+                         "evidence":{"unit":"USD_MINOR", "grant_unit":"USD_MINOR", "money":{"currency":"USD","digits":2},
+                                     "cost":120000,"budget_max":200000,"budget_spent":90000,
+                                     "limit_calls":2,"used_calls":1,"evaluated_at":123,"expires_at":234}}))
+    assert rows["Local decision"] == "Blocked" and "Required approvals" not in rows
+    assert rows["Cost"] == "1,200.00 USD · 1,100.00 USD remaining"
+    assert "extra 100.00 USD" in rows["Total limit"]
+    assert "Unknown" in dict(explain(None))["Local decision"]
+
+def test_explanation_uses_recorded_units_and_skipped_revisions():
+    from signet_owner.review import explain
+    evidence = {"unit":"SECONDS", "grant_unit":"BYTES", "cost":10, "budget_max":15,
+                "budget_spent":8, "limit_calls":2, "used_calls":2, "evaluated_at":1,"expires_at":2}
+    rows = dict(explain({"verdict":"deny","reason_code":"grant_calls_exhausted",
+                         "evidence":evidence, "applicable_policy_revisions":["limit@1","ask@1"],
+                         "evaluated_policy_revisions":["ask@1"]}))
+    assert rows["Skipped revisions"] == "limit@1"
+    assert rows["Evaluated revisions"] == "ask@1"
+    assert "SECONDS" in rows["Budget"] and "BYTES" in rows["Budget"]
+    assert "Cost" not in rows and "Total limit" not in rows

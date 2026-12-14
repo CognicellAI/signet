@@ -10,7 +10,7 @@ import httpx
 
 from . import OwnerClient, OwnerError
 from .models import Approval, Document, Task
-from .review import PENDING, review_task
+from .review import PENDING, review_task, present_suite, explain
 
 
 def add_connection_options(parser: argparse.ArgumentParser, *, root: bool = False) -> None:
@@ -25,6 +25,8 @@ def command_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="resource", required=True)
     add_connection_options(commands.add_parser("watch"))
     definitions = {
+        "authorization": {"describe": (), "activity": (), "validate": ("file",), "prepare": ("file",),
+                          "simulate": ("file",), "confirm": ("file",), "export": ("policy_id", "revision", "file")},
         "tasks": {"ls": (), "approve": ("task_id",), "deny": ("task_id",)},
         "grants": {"ls": (), "revisions": ("grant_id",), "create": ("file",), "rebind": ("file",), "revoke": ("grant_id",)},
         "packs": {"ls": (), "add": ("file",)},
@@ -54,10 +56,11 @@ def command_parser() -> argparse.ArgumentParser:
             if resource == "packs" and action == "add":
                 sub.add_argument("--expected-publisher")
                 sub.add_argument("--allow-unsigned", action="store_true")
-            if resource == "policies" and action == "rm":
-                sub.add_argument("--revision", help="Delete only this revision, preserving other revisions")
+            if action in ("create", "rebind", "put", "confirm") or (resource == "policies" and action == "rm"):
+                sub.add_argument("--review-digest", required=action == "confirm")
+                sub.add_argument("--confirm-delete")
             if resource == "policies" and action == "put":
-                sub.add_argument("--disabled", action="store_true", help="Only apply where attached")
+                sub.add_argument("--wallet-wide", action="store_true", help="Apply to all current and future grants")
                 sub.add_argument("--revision", help="Immutable revision used by step-up guards")
     return parser
 
@@ -82,6 +85,11 @@ async def prompt_decision(
 ) -> str:
     standing = bool(task.get("grant_id"))
     choices = "[a] approve as asked  [n] narrow  " if not standing else "[a] approve under standing grant  "
+    if task["action"] == "request_grant" and not standing:
+        choices = "[a] approve future access  [n] narrow  "
+    if task.get("approval_current") is False:
+        print("Authorization changed or expired. Ask for a fresh signed request.")
+        choices = ""
     if standing and not grant_available:
         choices = ""
     while True:
@@ -91,7 +99,7 @@ async def prompt_decision(
         if choice == "d":
             await client.deny(task["id"])
             return "Denied"
-        if choice not in {"a", "n"} or (standing and (choice == "n" or not grant_available)):
+        if not choices or choice not in {"a", "n"} or (standing and (choice == "n" or not grant_available)):
             print("Choose one of the displayed actions.", file=sys.stderr)
             continue
         approval: Approval = {}
@@ -158,9 +166,22 @@ def review_change(change: object) -> bool:
     """Show the exact change on stderr so stdout remains machine-readable."""
     print(json.dumps(change, indent=2, ensure_ascii=True), file=sys.stderr)
     if not sys.stdin.isatty():
-        return True
+        return False
     print("Confirm this change? [y/N] ", file=sys.stderr, end="", flush=True)
     return input().strip().lower() == "y"
+
+
+async def submit(client: OwnerClient, args: argparse.Namespace, change: Document) -> None:
+    digest = args.review_digest
+    typed = args.confirm_delete
+    if not digest:
+        review = await client.prepare(change)
+        if not review_change(review):
+            raise ValueError("No change confirmed. Unattended use requires --review-digest.")
+        digest = review["review_digest"]
+        if change.get("delete"):
+            typed = input("Type the entire policy ID to delete all revisions: ")
+    print_json(await client.confirm(change, digest, confirm_delete=typed))
 
 
 async def run(args: argparse.Namespace) -> None:
@@ -181,14 +202,27 @@ async def run(args: argparse.Namespace) -> None:
                 print_json(await client.grants())
             case ("grants", "revisions"):
                 print_json(await client.grant_revisions(args.grant_id))
+            case ("authorization", "activity"):
+                print_json([dict(row, explanation=explain(row.get("authorization"))) for row in await client.recent_events()])
+            case ("authorization", "describe"):
+                print_json(await client.describe())
+            case ("authorization", "validate"):
+                print_json(await client.validate(read_document(args.file)))
+            case ("authorization", "prepare"):
+                print_json(await client.prepare(read_document(args.file)))
+            case ("authorization", "confirm"):
+                await submit(client, args, read_document(args.file))
+            case ("authorization", "simulate"):
+                suite = read_document(args.file)
+                print_json(present_suite(await client.simulate(suite.get("change", {}), suite["scenarios"])))
+            case ("authorization", "export"):
+                policy = await client.export_policy(args.policy_id, args.revision)
+                Path(args.file).write_bytes(policy["source"].encode())
+                print_json(policy)
             case ("grants", "create"):
-                print_json(await client.create_grant(read_document(args.file)))
+                await submit(client, args, {"grant": read_document(args.file)})
             case ("grants", "rebind"):
-                changes = json.loads(Path(args.file).read_text())
-                if not isinstance(changes, list):
-                    raise ValueError("Expected an array of grant revisions and attachments")
-                if review_change({"replace_bindings": changes}):
-                    print_json(await client.rebind_grants(changes))
+                await submit(client, args, {"rebind": json.loads(Path(args.file).read_bytes())})
             case ("grants", "revoke"):
                 await client.revoke(args.grant_id)
             case ("packs", "ls"):
@@ -200,30 +234,13 @@ async def run(args: argparse.Namespace) -> None:
                 print_json(await client.install_pack(pack))
             case ("policies", "ls"):
                 print_json(await client.policies())
-            case ("policies", "put" | "rm"):
-                grants, rules = await asyncio.gather(client.grants(), client.policies())
-                revisions = [p for p in rules if p["policy_id"] == args.policy_id]
-                publish = args.action == "put"
-                deleting_revision = not publish and args.revision is not None
-                if deleting_revision:
-                    revisions = [p for p in revisions if p["policy_revision"] == args.revision]
-                policy = None
-                if publish:
-                    policy = {
-                        "policy_id": args.policy_id, "source": Path(args.file).read_text(),
-                        "enabled": not args.disabled,
-                        **({"policy_revision": args.revision} if args.revision else {}),
-                    }
-                wide = any(p["enabled"] for p in revisions) or (publish and not args.disabled)
-                affected = [g["id"] for g in grants if wide or any(
-                    b["policy_id"] == args.policy_id and (not deleting_revision or b["policy_revision"] == args.revision)
-                    for b in g.get("attachments", []))]
-                if review_change({"existing": revisions, "affected_grants": affected,
-                                  "change": policy or {"delete": args.policy_id, "revision": args.revision}}):
-                    if policy is None:
-                        await client.delete_policy(args.policy_id, args.revision)
-                    else:
-                        print_json(await client.put_policy(policy))
+            case ("policies", "put"):
+                await submit(client, args, {"policy": {
+                    "policy_id": args.policy_id, "source": Path(args.file).read_bytes().decode(),
+                    "policy_revision": args.revision, "enabled": args.wallet_wide,
+                }})
+            case ("policies", "rm"):
+                await submit(client, args, {"delete": args.policy_id})
             case ("listings", "get"):
                 print_json(await client.listings(args.did))
             case ("listings", "set"):
@@ -251,5 +268,7 @@ def main() -> None:
     except (KeyboardInterrupt, EOFError):
         return
     except (OwnerError, OSError, ValueError, httpx.HTTPError) as error:
+        if isinstance(error, OwnerError) and error.details:
+            print(json.dumps(error.details, indent=2), file=sys.stderr)
         print(f"signet-approve: {str(error)!r}", file=sys.stderr)
         raise SystemExit(1) from None

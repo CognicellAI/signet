@@ -21,7 +21,9 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response, Stream
 from starlette.routing import Route
 
 from . import OwnerClient, OwnerError
-from . import pages
+from . import pages, authoring
+from .review import present_suite
+from starlette.responses import JSONResponse
 
 COOKIE = "signet_owner_session"
 SESSION_TTL = 15 * 60
@@ -33,8 +35,7 @@ DESTINATIONS = {
     "inspect": "connect", "confirm": "connect", "oauth": "accounts", "add-account": "accounts",
     "delete-account": "accounts", "install-pack": "packs", "disconnect": "agents",
     "listings": "agents", "revoke": "grants", "approve": "approvals", "narrow": "approvals",
-    "deny": "approvals", "save-policy": "policies", "delete-policy": "policies",
-    "create-grant": "grants", "rebind": "grants", "settings": "policies", "simulate": "policies",
+    "deny": "approvals", "settings": "policies",
 }
 
 
@@ -174,6 +175,41 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
 
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
+    async def studio(request: Request) -> Response:
+        current = get_session(request)
+        if not current:
+            return JSONResponse({"error": "Session expired"}, status_code=401)
+        try:
+            form = await read_form(request)
+            if not same_secret(form.get("csrf", [""])[0], current.csrf):
+                return JSONResponse({"error": "Invalid form token"}, status_code=403)
+            body = json_object(form.get("body", ["{}"])[0])
+            match request.path_params["method"]:
+                case "load":
+                    description, agents, accounts, grants, policies = await asyncio.gather(
+                        client.describe(), client.agents(), client.accounts(), client.grants(), client.policies())
+                    return JSONResponse(dict(description, agents=agents, accounts=accounts, grants=grants, policies=policies))
+                case "cutoff":
+                    return JSONResponse(authoring.cutoff(body["local"], body["zone"]))
+                case "amount":
+                    return JSONResponse({"amount": authoring.minor_units(body["value"], body["digits"])})
+                case "validate":
+                    return JSONResponse(await client.validate(body))
+                case "prepare":
+                    return JSONResponse(await client.prepare(body))
+                case "simulate":
+                    return JSONResponse(present_suite(await client.simulate(body["change"], body["scenarios"])))
+                case "confirm":
+                    return JSONResponse(await client.confirm(body["change"], body["review_digest"],
+                                                             confirm_delete=body.get("confirm_delete")))
+                case _:
+                    return JSONResponse({"error": "Unknown action"}, status_code=404)
+        except OwnerError as exc:
+            return JSONResponse(exc.details or {"error": str(exc)}, status_code=exc.status)
+        except (ValueError, TypeError, KeyError, httpx.HTTPError) as exc:
+            return JSONResponse({"error": str(exc) if isinstance(exc, ValueError) else "Unable to read request"},
+                                status_code=400)
+
     async def action(request: Request) -> Response:
         current = get_session(request)
         if current is None:
@@ -187,18 +223,12 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
         def get(key: str, default: str = "") -> str:
             return data.get(key, [default])[0]
 
-        def policy_fields() -> dict[str, Any]:
-            fields = {"policy_id": get("policy_id"), "source": get("source"), "enabled": "enabled" in data}
-            if get("policy_revision"):
-                fields["policy_revision"] = get("policy_revision")
-            return fields
-
         try:
             data = await read_form(request)
             if not same_secret(get("csrf"), current.csrf):
                 return Response("Invalid form token", status_code=403)
             identifier = get("identifier")
-            if name in {"disconnect", "revoke", "delete-account", "delete-policy", "revoke-network"}:
+            if name in {"disconnect", "revoke", "delete-account", "revoke-network"}:
                 if not identifier or get("confirmation") != identifier:
                     raise ValueError("Confirmation must match the identifier exactly.")
             match name:
@@ -274,13 +304,6 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                 case "listings":
                     await client.put_listings(identifier, data.get("operation", []))
                     return RedirectResponse(f"/agents?did={quote(identifier, safe='')}", status_code=303)
-                case "create-grant":
-                    await client.create_grant(json_object(get("grant")))
-                case "rebind":
-                    changes = json.loads(get("changes"))
-                    if not isinstance(changes, list):
-                        raise ValueError("Expected an array of grant changes")
-                    await client.rebind_grants(changes)
                 case "revoke":
                     await client.revoke(identifier)
                 case "approve" | "narrow":
@@ -295,13 +318,6 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                     await client.approve(identifier, approval)
                 case "deny":
                     await client.deny(identifier)
-                case "save-policy":
-                    await client.put_policy(policy_fields())
-                case "delete-policy":
-                    policy_id, _, revision = identifier.partition("@")
-                    if not policy_id or not revision or "@" in revision:
-                        raise ValueError("Specify a single policy revision.")
-                    await client.delete_policy(policy_id, revision)
                 case "settings":
                     settings = {key: json_object(get(key)) for key in ("wallet_labels", "agent_labels")}
                     settings["pdp_mode"] = get("pdp_mode")
@@ -311,20 +327,10 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                         })
                         settings["pdp_credential_handle"] = get("pdp_credential_handle")
                     await client.update_settings(settings)
-                case "simulate":
-                    sample = get("input")
-                    draft = policy_fields()
-                    document = json_object(sample)
-                    document["draft"] = {k: draft[k] for k in ("policy_id", "policy_revision") if draft.get(k)}
-                    result = await client.simulate_policy(document, draft["source"] or None)
-                    body = f'<pre>{pages.e(json.dumps(result, indent=2))}</pre>' + pages.policy_editor(current.csrf, draft, sample)
-                    return HTMLResponse(pages.page("Policy simulation", body, "policies"))
             return RedirectResponse(f"/{destination}", status_code=303)
         except (ValueError, OwnerError, httpx.HTTPError) as error:
             message = "The owner API is unavailable." if isinstance(error, httpx.HTTPError) else str(error)
             body = f'<p role="alert">{pages.e(message)}</p><p><a href="/{destination}">Return to {pages.PAGES[destination]}</a></p>'
-            if name in {"save-policy", "simulate"} and data:
-                body += pages.policy_editor(current.csrf, policy_fields(), get("input"))
             status = 503 if isinstance(error, httpx.HTTPError) else 400
             return HTMLResponse(pages.page("Action failed", body, destination), status_code=status)
 
@@ -335,6 +341,7 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
 
     app = Starlette(routes=[
         Route("/login", login, methods=["GET", "POST"]), Route("/style.css", assets), Route("/app.js", assets),
+        Route("/studio.js", assets), Route("/studio/{method}", studio, methods=["POST"]),
         Route("/events", event_feed), Route("/actions/{name}", action, methods=["POST"]),
         Route("/", view), *(Route(f"/{key}", view) for key in pages.RENDER),
     ], lifespan=lifespan)
