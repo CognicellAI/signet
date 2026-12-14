@@ -14,8 +14,16 @@ args = parser.parse_args()
 if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:[-.][A-Za-z0-9.-]+)?", args.tag):
     parser.error("Expected a release tag such as v1.2.3")
 template = (Path(__file__).parent / "Formula/signet.rb").read_text()
-start = template.index("  # The v0.2.0")
-end = template.index("  license ", start)
+# Replace the source stanza, including any development pin comments.
+stanza = re.compile(
+    r'^  homepage "[^"]+"\n'
+    r'(?P<pin>(?:  #.*\n)*  url "[^"]+"\n  version "[^"]+"\n  sha256 "[0-9a-f]{64}"\n)',
+    re.MULTILINE,
+)
+match = stanza.search(template)
+if match is None:
+    parser.error("Expected a Homebrew source URL, version and checksum after homepage")
+start, end = match.span("pin")
 source = f"https://codeload.github.com/CognicellAI/signet/tar.gz/refs/tags/{args.tag}"
 digest = hashlib.sha256(args.archive.read_bytes()).hexdigest()
 args.out.write_text(
