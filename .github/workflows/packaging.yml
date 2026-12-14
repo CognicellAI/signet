@@ -16,6 +16,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - run: python3 packaging/tests/release-formula.py
       - run: |
           brew tap-new signet/local
           cp packaging/homebrew/Formula/signet.rb "$(brew --repository signet/local)/Formula/"
