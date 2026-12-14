@@ -1,7 +1,7 @@
 [package]
 name = "signet-core"
 default-run = "signet"
-version = "0.2.0"
+version = "0.3.0-rc.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Owner-controlled A2A 1.0 Wallet Agent and portable did:webvh credential vault"

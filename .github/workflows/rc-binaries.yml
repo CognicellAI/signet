@@ -1,0 +1,105 @@
+name: Wallet release binaries
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['docs/manual/wallet-owners/quickstart.md', 'website/static/examples/one-file.py', 'docs/releases/*.md', 'scripts/time-release-quickstart.py', '.github/workflows/rc-binaries.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64, platform: macos-arm64 }
+          - { runner: ubuntu-24.04, arch: x86_64, platform: linux-x86_64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and verify release identity
+        env:
+          ARCH: ${{ matrix.arch }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          cargo build --release --locked --bin signet
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then test "v$version" = "$GITHUB_REF_NAME"; fi
+          test "$(target/release/signet --version | awk '{print $NF}')" = "$version"
+          tar -C target/release -czf "signet-$PLATFORM.tar.gz" signet
+          shasum -a 256 "signet-$PLATFORM.tar.gz" > "$PLATFORM.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            signet-*.tar.gz
+            *.sha256
+  staged-quickstart:
+    needs: build
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, platform: macos-arm64 }
+          - { runner: ubuntu-24.04, platform: linux-x86_64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist
+      - name: Exercise the release guide with the candidate archive
+        run: |
+          cat dist/*.sha256 > dist/SHA256SUMS
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          guide=docs/manual/wallet-owners/quickstart.md
+          grep -Fq "base=https://github.com/CognicellAI/signet/releases/download/v$version" "$guide"
+          python3 scripts/time-release-quickstart.py "$guide" --staged dist --demo-script website/static/examples/one-file.py
+  publish:
+    if: github.event_name == 'push'
+    needs: staged-quickstart
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish verified release archives
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat *.sha256 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags=(--prerelease --latest=false); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" --title "Signet $GITHUB_REF_NAME" --notes-file "../docs/releases/$GITHUB_REF_NAME.md" *.tar.gz SHA256SUMS
+  quickstart:
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || github.event_name == 'pull_request') }}
+    needs: publish
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            docs/releases
+            scripts
+      - name: Fetch the public quickstart for the package version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/quickstart.md"
+      - name: Time public download and wallet restart in a fresh home
+        run: python3 scripts/time-release-quickstart.py "$RUNNER_TEMP/quickstart.md"
