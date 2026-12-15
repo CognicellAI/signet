@@ -16,10 +16,12 @@ cargo build --release --locked --bin signet
 export PATH="$PWD/target/release:$PATH"
 ```
 
-Or install a prebuilt release binary for Apple silicon Mac or Ubuntu 24.04 x86-64:
+**RC3 requires a fresh test directory for wallets created with incompatible schemas.** Keep the old wallet intact.
+
+Alternatively, install a prebuilt release binary for Apple silicon Mac or Ubuntu 24.04 x86-64:
 
 <details>
-<summary>Download prebuilt v0.3.0-rc.1 binary (Mac or Linux)</summary>
+<summary>Download prebuilt v0.3.0-rc.3 binary (Mac or Linux)</summary>
 
 ```sh
 (
@@ -32,7 +34,7 @@ Or install a prebuilt release binary for Apple silicon Mac or Ubuntu 24.04 x86-6
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   cd "$tmp"
-  base=https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.1
+  base=https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.3
   curl -fsSLO "$base/$asset"
   curl -fsSLO "$base/SHA256SUMS"
   awk -v file="$asset" '$2 == file { print; found++ } END { exit found != 1 }' SHA256SUMS > selected.sha256
@@ -44,7 +46,7 @@ Or install a prebuilt release binary for Apple silicon Mac or Ubuntu 24.04 x86-6
 )
 ```
 
-Add `~/.local/bin` to your `PATH` if it isn’t already. [Apple silicon](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.1/signet-macos-arm64.tar.gz) · [Linux x86-64](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.1/signet-linux-x86_64.tar.gz) · [Checksums](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.1/SHA256SUMS). The Mac build is not Apple-notarized.
+Add `~/.local/bin` to your `PATH` if it isn’t already. [Apple silicon](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.3/signet-macos-arm64.tar.gz) · [Linux x86-64](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.3/signet-linux-x86_64.tar.gz) · [Checksums](https://github.com/CognicellAI/signet/releases/download/v0.3.0-rc.3/SHA256SUMS). The Mac build is not Apple-notarized.
 
 </details>
 
