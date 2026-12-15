@@ -630,8 +630,8 @@ impl SqlitePolicyStore {
                 .await?;
         } else {
             ensure!(
-                version == 19,
-                "incompatible policy database (expected schema 19). Wallet data left intact"
+                version == 20,
+                "incompatible policy database (expected schema 20). Wallet data left intact"
             );
             sqlx::query("SELECT permit_source,permit_digest,usage_version,attachments,budget_unit FROM grant_revisions LIMIT 0").execute(&mut *tx).await?;
         }

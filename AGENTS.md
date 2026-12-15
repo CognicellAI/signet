@@ -11,6 +11,10 @@ Read the [Signet North Star Narrative](docs/narrative/north-star.md) first (*"Gi
 - **Lightweight single-binary operation.** Can an owner still run Signet as one lightweight Rust binary (best-effort minimal footprint; avoid unnecessary bloat) with SQLite and local custody (cloud VM, Raspberry Pi, laptop, or hardware companion) with zero external daemons, zero LLMs, and zero heavy protocol SDKs? Keep optional integrations independently selectable. When a change adds a default dependency, daemon, or network round trip, name the requirement it serves.
 - **True `did:webvh` portability.** `did:webvh` (anchored by its immutable `SCID` with `portable: true` and `nextKeyHashes` pre-rotation) is the sole persistent root of trust—never a host domain, never a static shared secret. For each persisted field or credential type, define what exports, what rotates or reconnects, and how restoration works. Test both **Service Host Move** (same DID) and **Portable Domain Rename** (`did:webvh` rename with dead-host recovery) with active and revoked grants; verify the destination enforces both and the source can no longer issue authority.
 
+## Compatibility before 1.0
+
+Until Signet releases v1.0.0, do not maintain backwards compatibility. Replace superseded contracts and remove obsolete code, aliases and fallback paths. Update the affected documentation, examples and tests together. Document breaking changes and safe upgrade steps. Never silently reset owner data or broaden existing authority.
+
 ## Working in this repository
 
 - Creating, curating, or verifying a manifest pack: load [skills/pack-authoring/SKILL.md](skills/pack-authoring/SKILL.md) and follow its pipeline.

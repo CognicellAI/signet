@@ -35,6 +35,9 @@ pub fn slug(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
+pub(super) fn relative_path(value: &str) -> bool {
+    value.len() <= 4096 && value.split('/').all(slug)
+}
 impl Schema {
     pub fn check(&self) -> Result<()> {
         ensure!(
@@ -89,7 +92,9 @@ impl Schema {
             _ => bail!("unsupported schema type"),
         }
         ensure!(
-            self.ascii_class.as_deref().is_none_or(|s| s == "slug"),
+            self.ascii_class
+                .as_deref()
+                .is_none_or(|s| matches!(s, "slug" | "relativePath")),
             "unsupported ASCII class"
         );
         ensure!(
@@ -105,44 +110,6 @@ impl Schema {
             }
         }
         Ok(())
-    }
-    // Keep order and multiplicity in the original dispatch record. Cedar
-    // receives the count, distinct typed field values and nonempty maxima.
-    pub(super) fn policy_record(&self, input: &Value) -> Result<Value> {
-        let mut out = serde_json::Map::new();
-        for (name, value) in input.as_object().context("invalid input record")? {
-            let field = self.properties.get(name).context("unknown policy field")?;
-            match field.kind.as_str() {
-                "object" => {
-                    out.insert(name.clone(), field.policy_record(value)?);
-                }
-                "array" => {
-                    let rows = value.as_array().context("expected collection")?;
-                    out.insert(format!("{name}_count"), Value::from(rows.len()));
-                    for (k, ty) in &field
-                        .items
-                        .as_ref()
-                        .context("invalid collection")?
-                        .properties
-                    {
-                        let values = rows.iter().map(|row| row[k].clone()).collect::<Vec<_>>();
-                        if ty.kind == "integer" && field.min_items.unwrap_or(0) > 0 {
-                            let max = values
-                                .iter()
-                                .filter_map(Value::as_i64)
-                                .max()
-                                .context("missing maximum")?;
-                            out.insert(format!("{name}_max_{k}"), Value::from(max));
-                        }
-                        out.insert(format!("{name}_{k}_values"), Value::Array(values));
-                    }
-                }
-                _ => {
-                    out.insert(name.clone(), value.clone());
-                }
-            }
-        }
-        Ok(Value::Object(out))
     }
     pub fn validate(&self, v: &Value) -> Result<()> {
         if let Some(opts) = &self.choices {
@@ -167,7 +134,12 @@ impl Schema {
                 ensure!(
                     (self.min_length.unwrap_or(0)..=self.max_length.unwrap_or(65536))
                         .contains(&s.chars().count())
-                        && (self.ascii_class.is_none() || slug(s)),
+                        && match self.ascii_class.as_deref() {
+                            None => true,
+                            Some("slug") => slug(s),
+                            Some("relativePath") => relative_path(s),
+                            _ => false,
+                        },
                     "invalid string"
                 );
             }

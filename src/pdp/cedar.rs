@@ -94,6 +94,63 @@ fn literal(v: &Value) -> Result<Expr> {
     })
 }
 
+// Project exactly one complete record at a time. Never zip sets, truncate
+// a batch or hold all Cedar requests in memory. The schema enforces one axis.
+struct Arguments<'a> {
+    base: &'a Value,
+    rows: Option<(&'a str, &'a [Value])>,
+}
+
+impl<'a> Arguments<'a> {
+    fn new(shape: &'a Value, op: &'a OperationFacts) -> Result<Self> {
+        let base = op
+            .policy_arguments
+            .as_ref()
+            .unwrap_or(&op.normalized_arguments);
+        let mut rows = None;
+        for (name, field) in shape["properties"]
+            .as_object()
+            .context("expected operation fields")?
+        {
+            if field["type"] == "array" {
+                let values = op.normalized_arguments[name]
+                    .as_array()
+                    .context("missing collection")?;
+                ensure!(
+                    rows.is_none() && !values.is_empty() && values.len() <= 1024,
+                    "invalid collection"
+                );
+                rows = Some((name.as_str(), values.as_slice()));
+            }
+        }
+        Ok(Self { base, rows })
+    }
+
+    fn len(&self) -> usize {
+        self.rows.map_or(1, |(_, values)| values.len())
+    }
+
+    fn at(&self, index: usize) -> Result<Expr> {
+        let Some((name, values)) = self.rows else {
+            return literal(self.base);
+        };
+        let mut fields = self
+            .base
+            .as_object()
+            .context("expected operation record")?
+            .iter()
+            .filter(|(k, _)| k.as_str() != name)
+            .map(|(k, v)| Ok((k.clone(), literal(v)?)))
+            .collect::<Result<Vec<_>>>()?;
+        fields.extend([
+            (format!("{name}_count"), Expr::new_long(values.len() as i64)),
+            (format!("{name}_index"), Expr::new_long(index as i64)),
+            (format!("{name}_item"), literal(&values[index])?),
+        ]);
+        Ok(Expr::new_record(fields)?)
+    }
+}
+
 #[derive(PartialEq)]
 struct Sources {
     permit: Option<String>,
@@ -297,56 +354,6 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
         let remaining = interval - f.now.rem_euclid(interval);
         out.valid_until = out.valid_until.min(f.now.saturating_add(remaining));
     }
-    let ctx = CedarContext::from_pairs([
-        ("wallet_scid".into(), Expr::new_string(w.wallet_scid.into())),
-        ("caller_kid".into(), Expr::new_string(f.caller_kid.into())),
-        (
-            "app_origin".into(),
-            Expr::new_string(f.app_origin.unwrap_or("").into()),
-        ),
-        ("now".into(), Expr::new_datetime(format_utc(f.now))),
-        ("hour_utc".into(), Expr::new_long(now.hour().into())),
-        (
-            "weekday_utc".into(),
-            Expr::new_long(now.weekday().num_days_from_monday().into()),
-        ),
-        (
-            "args".into(),
-            literal(
-                f.operation
-                    .policy_arguments
-                    .as_ref()
-                    .unwrap_or(&f.operation.normalized_arguments),
-            )?,
-        ),
-        ("phase".into(), Expr::new_string(f.phase.into())),
-        (
-            "cost".into(),
-            Expr::new_record([
-                (
-                    "unit".into(),
-                    Expr::new_string(f.operation.budget_unit.clone()),
-                ),
-                ("amount".into(), Expr::new_long(f.operation.budget_amount)),
-            ])?,
-        ),
-        (
-            "manifest_sha256".into(),
-            Expr::new_string(f.adapter.manifest_digest().unwrap_or("").into()),
-        ),
-        (
-            "approved_step_ups".into(),
-            Expr::new_set(f.approved_step_ups.iter().cloned().map(Expr::new_string)),
-        ),
-        (
-            "wallet_labels".into(),
-            labels(Some(&w.settings.wallet_labels)),
-        ),
-        (
-            "agent_labels".into(),
-            labels(w.settings.agent_labels.get(f.agent_did)),
-        ),
-    ])?;
     let shape = if review {
         f.adapter.grant_target_schema()
     } else {
@@ -354,13 +361,58 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
     };
     let schema = schema::action_schema(op, &shape)?;
     let resource = EntityUid::from_type_name_and_id("Grant".parse()?, g.id.parse()?);
-    let request = Request::new(
-        EntityUid::from_type_name_and_id("Agent".parse()?, f.agent_did.parse()?),
-        EntityUid::from_type_name_and_id("Action".parse()?, op.parse()?),
-        resource.clone(),
-        ctx,
-        Some(&schema),
-    )?;
+    let arguments = Arguments::new(&shape, f.operation)?;
+    let request_at = |index| -> Result<Request> {
+        let ctx = CedarContext::from_pairs([
+            ("wallet_scid".into(), Expr::new_string(w.wallet_scid.into())),
+            ("caller_kid".into(), Expr::new_string(f.caller_kid.into())),
+            (
+                "app_origin".into(),
+                Expr::new_string(f.app_origin.unwrap_or("").into()),
+            ),
+            ("now".into(), Expr::new_datetime(format_utc(f.now))),
+            ("hour_utc".into(), Expr::new_long(now.hour().into())),
+            (
+                "weekday_utc".into(),
+                Expr::new_long(now.weekday().num_days_from_monday().into()),
+            ),
+            ("args".into(), arguments.at(index)?),
+            ("phase".into(), Expr::new_string(f.phase.into())),
+            (
+                "cost".into(),
+                Expr::new_record([
+                    (
+                        "unit".into(),
+                        Expr::new_string(f.operation.budget_unit.clone()),
+                    ),
+                    ("amount".into(), Expr::new_long(f.operation.budget_amount)),
+                ])?,
+            ),
+            (
+                "manifest_sha256".into(),
+                Expr::new_string(f.adapter.manifest_digest().unwrap_or("").into()),
+            ),
+            (
+                "approved_step_ups".into(),
+                Expr::new_set(f.approved_step_ups.iter().cloned().map(Expr::new_string)),
+            ),
+            (
+                "wallet_labels".into(),
+                labels(Some(&w.settings.wallet_labels)),
+            ),
+            (
+                "agent_labels".into(),
+                labels(w.settings.agent_labels.get(f.agent_did)),
+            ),
+        ])?;
+        Ok(Request::new(
+            EntityUid::from_type_name_and_id("Agent".parse()?, f.agent_did.parse()?),
+            EntityUid::from_type_name_and_id("Action".parse()?, op.parse()?),
+            resource.clone(),
+            ctx,
+            Some(&schema),
+        )?)
+    };
     let attrs = [
         ("revoked".into(), Expr::new_bool(g.revoked)),
         ("used_calls".into(), Expr::new_long(g.used_calls)),
@@ -377,7 +429,11 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
         ),
     ];
     let entities = Entities::from_entities(
-        [Entity::new(resource, attrs.into(), Default::default())?],
+        [Entity::new(
+            resource.clone(),
+            attrs.into(),
+            Default::default(),
+        )?],
         Some(&schema),
     )?;
     let auth = Authorizer::new();
@@ -390,35 +446,41 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
         );
     };
     record(main, &mut out.evaluated_policy_revisions);
-    // A concrete Deny's reasons omit satisfied permits. Obtain that evidence
-    // from the same evaluation before converting the response to diagnostics.
-    let pass = auth.is_authorized_partial(&request, main, &entities);
-    ensure!(
-        pass.decision().is_some() && pass.nontrivial_residuals().next().is_none(),
-        "incomplete Cedar evaluation"
-    );
-    let permit = pass
-        .definitely_satisfied()
-        .any(|p| p.effect() == Effect::Permit && p.id().to_string() == "grant");
-    let result = pass.concretize();
-    ensure!(
-        result.diagnostics().errors().next().is_none(),
-        "Cedar evaluation failed"
-    );
     let mut hard = BTreeMap::new();
     let mut review_reasons = BTreeMap::new();
-    for id in result.diagnostics().reason() {
-        let key = id.to_string();
-        out.firing_policy_ids.insert(key.clone());
-        let rule = main.policy(id).context("unknown matching rule")?;
-        if rule.effect() == Effect::Forbid {
-            if rule.annotation("effect") == Some("step_up") {
-                if let Some(reason) = rule.annotation("reason") {
-                    review_reasons.insert(key.clone(), reason);
+    let mut permit = true;
+    let mut denied = false;
+    for index in 0..arguments.len() {
+        let request = request_at(index)?;
+        // A concrete Deny's reasons omit satisfied permits. Obtain that evidence
+        // from the same evaluation before converting the response to diagnostics.
+        let pass = auth.is_authorized_partial(&request, main, &entities);
+        ensure!(
+            pass.decision().is_some() && pass.nontrivial_residuals().next().is_none(),
+            "incomplete Cedar evaluation"
+        );
+        permit &= pass
+            .definitely_satisfied()
+            .any(|p| p.effect() == Effect::Permit && p.id().to_string() == "grant");
+        let result = pass.concretize();
+        ensure!(
+            result.diagnostics().errors().next().is_none(),
+            "Cedar evaluation failed"
+        );
+        denied |= result.decision() == Decision::Deny;
+        for id in result.diagnostics().reason() {
+            let key = id.to_string();
+            out.firing_policy_ids.insert(key.clone());
+            let rule = main.policy(id).context("unknown matching rule")?;
+            if rule.effect() == Effect::Forbid {
+                if rule.annotation("effect") == Some("step_up") {
+                    if let Some(reason) = rule.annotation("reason") {
+                        review_reasons.insert(key.clone(), reason);
+                    }
+                    out.step_up_policy_ids.insert(key);
+                } else {
+                    hard.insert(key, rule.annotation("reason").unwrap_or("policy_denied"));
                 }
-                out.step_up_policy_ids.insert(key);
-            } else {
-                hard.insert(key, rule.annotation("reason").unwrap_or("policy_denied"));
             }
         }
     }
@@ -458,7 +520,7 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
         return Ok(());
     }
     ensure!(permit, "missing grant permit");
-    if result.decision() == Decision::Deny {
+    if denied {
         ensure!(
             !out.step_up_policy_ids.is_empty(),
             "unexplained Cedar denial"
@@ -473,40 +535,45 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
         return Ok(());
     }
     record(obligations, &mut out.evaluated_policy_revisions);
-    let second = auth.is_authorized(&request, obligations, &entities);
-    ensure!(
-        second.diagnostics().errors().next().is_none(),
-        "Cedar obligation error"
-    );
     let bounds = &mut out.mandatory_bounds;
-    for id in second.diagnostics().reason() {
-        out.firing_policy_ids.insert(id.to_string());
-        for (k, v) in obligations
-            .policy(id)
-            .context("unknown obligation")?
-            .annotations()
-        {
-            if k == "reason" {
-                continue;
-            }
+    if !obligations.is_empty() {
+        for index in 0..arguments.len() {
+            let request = request_at(index)?;
+            let second = auth.is_authorized(&request, obligations, &entities);
             ensure!(
-                f.adapter.supported_obligations().contains(&k),
-                "unsupported obligation"
+                second.diagnostics().errors().next().is_none(),
+                "Cedar obligation error"
             );
-            match k {
-                "max_response_bytes" => {
-                    bounds.max_response_bytes = Some(
-                        v.parse::<usize>()?
-                            .min(bounds.max_response_bytes.unwrap_or(usize::MAX)),
-                    )
+            for id in second.diagnostics().reason() {
+                out.firing_policy_ids.insert(id.to_string());
+                for (k, v) in obligations
+                    .policy(id)
+                    .context("unknown obligation")?
+                    .annotations()
+                {
+                    if k == "reason" {
+                        continue;
+                    }
+                    ensure!(
+                        f.adapter.supported_obligations().contains(&k),
+                        "unsupported obligation"
+                    );
+                    match k {
+                        "max_response_bytes" => {
+                            bounds.max_response_bytes = Some(
+                                v.parse::<usize>()?
+                                    .min(bounds.max_response_bytes.unwrap_or(usize::MAX)),
+                            )
+                        }
+                        "max_artifact_ttl" => {
+                            bounds.max_artifact_ttl = Some(
+                                v.parse::<u64>()?
+                                    .min(bounds.max_artifact_ttl.unwrap_or(u64::MAX)),
+                            )
+                        }
+                        _ => anyhow::bail!("unsupported obligation"),
+                    }
                 }
-                "max_artifact_ttl" => {
-                    bounds.max_artifact_ttl = Some(
-                        v.parse::<u64>()?
-                            .min(bounds.max_artifact_ttl.unwrap_or(u64::MAX)),
-                    )
-                }
-                _ => anyhow::bail!("unsupported obligation"),
             }
         }
     }

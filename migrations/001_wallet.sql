@@ -170,4 +170,4 @@ BEGIN
     ON CONFLICT(wallet_scid,agent_did,op) DO UPDATE SET epoch=epoch+1;
 END;
 
-PRAGMA user_version = 19;
+PRAGMA user_version = 20;

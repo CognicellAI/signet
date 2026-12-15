@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use cedar_policy::{PolicySet, Schema, ValidationMode, Validator};
 use serde_json::{Value, json};
 
-fn field_type(field: &Value) -> Result<Value> {
+fn field_type(field: &Value, root: bool) -> Result<Value> {
     Ok(match field["type"].as_str() {
         Some("integer") => json!({"type":"Long"}),
         Some("boolean") => json!({"type":"Boolean"}),
@@ -16,6 +16,7 @@ fn field_type(field: &Value) -> Result<Value> {
             );
             let mut attrs = json!({});
             let required = field["required"].as_array();
+            let mut has_rows = false;
             for (name, child) in field["properties"]
                 .as_object()
                 .context("missing schema fields")?
@@ -37,32 +38,37 @@ fn field_type(field: &Value) -> Result<Value> {
                         item["type"] == "object" && item["additionalProperties"] == false,
                         "unsupported collection shape"
                     );
-                    for (k, v) in item["properties"]
+                    ensure!(
+                        root && !has_rows && mandatory,
+                        "expected one required top-level collection"
+                    );
+                    has_rows = true;
+                    ensure!(
+                        child["minItems"].as_u64().is_some_and(|n| n >= 1)
+                            && child["maxItems"].as_u64().is_some_and(|n| n <= 1024),
+                        "collection requires explicit nonempty bounds up to 1024"
+                    );
+                    let fields = item["properties"]
                         .as_object()
-                        .context("missing collection fields")?
-                    {
+                        .context("missing collection fields")?;
+                    ensure!(!fields.is_empty(), "empty collection record");
+                    for (key, field) in fields {
                         ensure!(
                             item["required"]
                                 .as_array()
-                                .is_some_and(|keys| keys.iter().any(|key| key == k)),
-                            "collection fields must be required"
+                                .is_some_and(|keys| keys.iter().any(|k| k == key))
+                                && matches!(
+                                    field["type"].as_str(),
+                                    Some("string" | "integer" | "boolean")
+                                ),
+                            "collection fields must be required scalars"
                         );
-                        let ty = field_type(v)?;
-                        ensure!(
-                            matches!(ty["type"].as_str(), Some("Long" | "String" | "Boolean")),
-                            "unsupported collection field"
-                        );
-                        add(
-                            format!("{name}_{k}_values"),
-                            json!({"type":"Set","element":ty}),
-                        )?;
-                        if v["type"] == "integer" && child["minItems"].as_u64().unwrap_or(0) > 0 {
-                            add(format!("{name}_max_{k}"), json!({"type":"Long"}))?;
-                        }
                     }
+                    add(format!("{name}_item"), field_type(item, false)?)?;
+                    add(format!("{name}_index"), json!({"type":"Long"}))?;
                     continue;
                 }
-                let mut ty = field_type(child)?;
+                let mut ty = field_type(child, false)?;
                 ty["required"] = json!(required.is_some_and(|keys| keys.iter().any(|k| k == name)));
                 attrs[name] = ty;
             }
@@ -102,7 +108,7 @@ pub(crate) fn description<'a>(
     let strings = json!({"type":"Set","element":{"type":"String"}});
     for (name, input) in specs {
         ensure!(input["type"] == "object", "expected object arguments");
-        let args = field_type(input)?;
+        let args = field_type(input, true)?;
         actions[name] = json!({"appliesTo":{
             "principalTypes":["Agent"],"resourceTypes":["Grant"],
             "context":{"type":"Record","attributes":{
