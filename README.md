@@ -1,7 +1,7 @@
 # Signet
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-APACHE)
-[![Status: Pre-1.0 (0.2.0)](https://img.shields.io/badge/status-pre--1.0%20(0.2.0)-orange.svg)](CHANGELOG.md)
+[![Status: Pre-1.0 (0.3.0)](https://img.shields.io/badge/status-pre--1.0%20(0.3.0)-orange.svg)](CHANGELOG.md)
 
 [Signet](https://cognicellai.github.io/signet/) · [Videos](https://cognicellai.github.io/signet/videos/) · [Run the manual locally](website/README.md) · [Where Signet fits](docs/comparing-approaches.md) · [Core Engine](docs/architecture/core-engine.md) · [v3 A2A Proposal](docs/v3-a2a-wallet-agent-proposal.md) · [A2A 1.0 Wire Contract](docs/contracts/a2a-v1.md) · [Executive Summary](docs/executive-summary.md) · [Stakeholders](docs/stakeholders.md) · [ADRs](docs/decisions/README.md) · [Delegated Use Contract](delegated-use.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
@@ -9,11 +9,13 @@
 
 An owner should be able to say, “This external agent—even one operated by someone else—may perform these exact operations, within these call, spend, and time limits, and ask my device before doing anything sensitive.” The agent can run anywhere. The wallet can run in the cloud, on a home server, on a phone, or backed by dedicated hardware. The owner can narrow limits, approve in one tap, revoke permission instantly, or move the wallet to another host or domain while retaining cryptographic continuity.
 
+**Upgrading from 0.2 or an earlier schema?** Preserve the old wallet and passphrase. Start a fresh wallet, reconnect accounts, review packs and reissue grants. See the [0.3.0 changes](CHANGELOG.md#030---2026-12-14) and [Owner Companion](sdk/owner/README.md).
+
 ## Watch a wallet govern a call
 
 https://github.com/user-attachments/assets/65eafed7-f9b2-4387-844c-28f5cdc3acee
 
-*Anatomy of a bounded call* — one A2A 1.0 invocation followed at the protocol layer: `did:webvh` identities, RFC 9421 content-bound proofs over exact bytes, grant math and fail-closed Rego, reserve-before-dispatch metering, projected responses, idempotent retries, the deterministic 403, and the 5-Ws audit trail. Every fragment verbatim from a recorded wallet trace. A 64-second overview for decision makers lives on the [videos page](https://cognicellai.github.io/signet/videos/).
+*Anatomy of a bounded call* — one A2A 1.0 invocation followed at the protocol layer: `did:webvh` identities, RFC 9421 content-bound proofs over exact bytes, grant checks in the earlier Rego implementation (0.3 uses embedded Cedar), reserve-before-dispatch metering, projected responses, idempotent retries, the deterministic 403, and the 5-Ws audit trail. Every fragment verbatim from a recorded wallet trace. A 64-second overview for decision makers lives on the [videos page](https://cognicellai.github.io/signet/videos/).
 
 Signet v3 pairs **one lightweight deterministic Rust core (`signet`, zero LLM in the trust path, best-effort minimal footprint)** with **one strict A2A 1.0 JSON-RPC surface** (`/.well-known/agent-card.json` + `/a2a`), **content-bound request proofs (`RFC 9421` + `RFC 9530` `Content-Digest` as the primary profile per [ADR-0015](docs/decisions/0015-rfc9421-http-message-signatures.md), plus `request-proof+jwt`)**, **one pluggable `CapabilityAdapter` seam**, and **stateless 5-Ws OpenTelemetry observability ([ADR-0008](docs/decisions/0008-wallet-security-observability.md))**:
 
@@ -78,10 +80,10 @@ Architecture decisions and their tradeoffs are recorded as [ADRs](docs/decisions
 A minimal distroless-style runtime container (`debian:bookworm-slim`, non-root user `65532:65532`) is defined in [`Dockerfile`](Dockerfile) and published to GitHub Container Registry on `main` and release tags:
 
 ```bash
-docker pull ghcr.io/cognicellai/signet:0.2.0
+docker pull ghcr.io/cognicellai/signet:0.3.0
 # Or build locally:
 # docker build -t signet .
-docker run --rm ghcr.io/cognicellai/signet:0.2.0 --help
+docker run --rm ghcr.io/cognicellai/signet:0.3.0 --help
 ```
 
 ## Security & License

@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+### Breaking changes
+- This release uses policy schema 21 and archive format 4. Preserve older wallets, backups and passphrases separately. For incompatible stores, use a fresh wallet directory, reconnect accounts, review provider packs and issue new grants. There is no automatic migration.
+- Embedded Cedar now evaluates grants and restrictions together. Rewrite previous Rego policies in Cedar and simulate them before authorizing access. AuthZEN can veto a local allow.
+- Include `limit_calls`, `expires_at` and `budget_max` on grants. Signed grant requests require `requested_limit`, `requested_ttl_secs` and `requested_budget_max`. Use explicit JSON null for an absent limit or an inapplicable budget. Update clients and owner tools together.
+- Rebuild affected provider packs and inspect their digests. Batch authorization checks each record, including the final row, before dispatch.
+
+### Changed
+- Owners can remove individual limits with separate acknowledgements. Standing access remains revocable and usage stays visible. Grant-only requests never dispatch an operation.
+- Owners can author and simulate Cedar policies, inspect decision evidence and consent separately to unattended reuse.
+- Declarative provider contracts support relative paths, bounded record batches, empty acknowledgements and projected JSON responses.
+- The wallet rechecks authorization before dispatch and limits artifact lifetimes at signing. Owner approval digests use recursively sorted JSON keys.
+
 ### Added
 - Owner Companion (`sdk/owner/`): loopback owner client, local web companion, and `signet-approve` CLI for approvals on any machine.
 - Policy starter kit (`policies/library/`) with a read-only policy simulator and grant-target validation.

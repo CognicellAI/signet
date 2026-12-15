@@ -16,12 +16,12 @@ We aim to acknowledge reports within **48 hours** and provide an initial triage 
 
 ## Supported Versions
 
-Signet is currently pre-1.0 (`0.2.x`). Security fixes are applied to `main` and cut in the latest minor/patch release.
+Signet is currently pre-1.0 (`0.3.x`). Security fixes are applied to `main` and cut in the latest minor/patch release.
 
 | Version | Supported |
 | --- | --- |
-| `0.2.x` (`main`) | Yes |
-| `< 0.2.0` | No |
+| `0.3.x` (`main`) | Yes |
+| `< 0.3.0` | No |
 
 ## Security Boundaries & Threat Model
 
