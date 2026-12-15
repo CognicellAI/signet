@@ -1355,28 +1355,38 @@ async fn incompatible_schema_preserves_existing_rows() -> Result<()> {
     sqlx::raw_sql("CREATE TABLE grants(id TEXT); INSERT INTO grants VALUES('keep-me');")
         .execute(&db)
         .await?;
-    let result =
-        signet_core::policy::SqlitePolicyStore::open(&path, "wallet".into(), "scid".into(), None)
-            .await;
-    assert!(
-        result
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("incompatible policy database")
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT id FROM grants")
-            .fetch_one(&db)
-            .await?,
-        "keep-me"
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("PRAGMA user_version")
-            .fetch_one(&db)
-            .await?,
-        0
-    );
+    for (version, statement) in [
+        (0, "PRAGMA user_version = 0"),
+        (19, "PRAGMA user_version = 19"),
+    ] {
+        sqlx::query(statement).execute(&db).await?;
+        let result = signet_core::policy::SqlitePolicyStore::open(
+            &path,
+            "wallet".into(),
+            "scid".into(),
+            None,
+        )
+        .await;
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("incompatible policy database")
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT id FROM grants")
+                .fetch_one(&db)
+                .await?,
+            "keep-me"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+                .fetch_one(&db)
+                .await?,
+            version
+        );
+    }
     Ok(())
 }
 

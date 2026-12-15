@@ -361,3 +361,125 @@ async fn response_contract_runs_through_wallet_and_fixture_generator() -> Result
     assert_eq!(report.status, "pass", "{}", json!(report));
     Ok(())
 }
+
+fn nested_resource_manifest() -> Value {
+    let mut m = response_manifest();
+    m["operation"] = json!("sample.resources.patch.v1");
+    m["path_template"] = json!("/collections/{collection}/{path}");
+    m["required_scope_fields"] = json!(["collection"]);
+    m["target_ref_template"] = json!("sample:{collection}");
+    m["param_bindings"] = json!({"collection":{"in":"path"},"path":{"in":"path"},"entries":{"in":"json_body","pointer":"/data/entries"}});
+    m["input_schema"] = json!({"type":"object","additionalProperties":false,"required":["collection","path","entries"],"properties":{
+        "collection":{"type":"string","asciiClass":"slug"},
+        "path":{"type":"string","asciiClass":"relativePath"},
+        "entries":{"type":"array","minItems":1,"maxItems":3,"items":{
+            "type":"object","additionalProperties":false,"required":["key","enabled"],
+            "properties":{"key":{"type":"string","asciiClass":"relativePath"},"enabled":{"type":"boolean"}}
+        }}
+    }});
+    m
+}
+
+#[test]
+fn relative_paths_have_only_one_spelling_and_own_the_route_suffix() -> Result<()> {
+    use signet_core::providers::{CapabilityAdapter, declarative::DeclarativeAdapter};
+    let parse = |m: &Value| DeclarativeAdapter::parse(&serde_json::to_vec(m).unwrap());
+    let mut m = nested_resource_manifest();
+    let a = parse(&m)?;
+    let card = a.inspection();
+    assert!(card.summary.contains("relative path") && card.summary.contains("entries_item"));
+    let mut args = json!({"collection":"space","path":".config/local/a_b-1.txt","entries":[{"key":"a/b","enabled":true}]});
+    assert_eq!(a.extract_facts(&args)?.normalized_arguments, args);
+    for bad in [
+        "",
+        "/x",
+        "x/",
+        "a//b",
+        ".",
+        "..",
+        "./x",
+        "a/../b",
+        "a/./b",
+        "a\\b",
+        "%2e%2e",
+        "a%252fb",
+        "a?b",
+        "a#b",
+        "x:y",
+        "x y",
+        "x\0y",
+        "a／b",
+        "café",
+        &"x".repeat(257),
+        &"a/".repeat(2049),
+    ] {
+        for ptr in ["/path", "/entries/0/key"] {
+            let mut v = args.clone();
+            *v.pointer_mut(ptr).unwrap() = json!(bad);
+            assert!(a.extract_facts(&v).is_err(), "{ptr} {bad:?}");
+        }
+    }
+    for bad in [
+        json!([]),
+        json!([{"enabled":true}]),
+        json!([{"enabled":true,"key":"a","extra":1}]),
+        Value::Array(vec![args["entries"][0].clone(); 4]),
+    ] {
+        let mut v = args.clone();
+        v["entries"] = bad;
+        assert!(a.extract_facts(&v).is_err());
+    }
+    args["collection"] = json!("space/a");
+    assert!(a.extract_facts(&args).is_err());
+    for invalid in [
+        "/{path}/{collection}",
+        "/{collection}/prefix{path}",
+        "/{collection}/{path}/{path}",
+    ] {
+        m["path_template"] = json!(invalid);
+        assert!(parse(&m).is_err());
+    }
+    let mut flat = nested_resource_manifest();
+    flat["input_schema"]["properties"]["path"]["asciiClass"] = json!("slug");
+    assert_ne!(
+        parse(&flat)?.inspection().manifest_sha256,
+        card.manifest_sha256
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn signed_batch_preserves_nested_path_and_exact_rows() -> Result<()> {
+    let dir = tempdir()?;
+    let pack = dir.path().join("pack");
+    std::fs::create_dir(&pack)?;
+    std::fs::write(
+        pack.join("sample.resources.patch.v1.json"),
+        serde_json::to_vec(&nested_resource_manifest())?,
+    )?;
+    verify::build_index(&pack, "sample", 1)?;
+    let mut doc = json!(verify::fixtures_document(&pack)?.0);
+    let cases = doc["operations"][0]["cases"].as_array_mut().unwrap();
+    assert!(cases[0]["args"]["entries"][0]["enabled"].is_boolean());
+    let mut nested = cases[0].clone();
+    nested["name"] = json!("preserve duplicates and order");
+    nested["args"]["path"] = json!("v1/active/.settings.json");
+    let rows = json!([{"key":"a/b","enabled":true},{"key":"c/d","enabled":false},{"key":"a/b","enabled":true}]);
+    nested["args"]["entries"] = rows.clone();
+    let space = nested["args"]["collection"].as_str().unwrap().to_string();
+    let expect = &mut nested["requests"][0]["expect"];
+    expect["path"] = json!(format!("/collections/{space}/v1/active/.settings.json"));
+    expect["json_contains"] = json!({"data":{"entries":rows}});
+    cases.push(nested.clone());
+    nested["name"] = json!("invalid last row blocks dispatch");
+    nested["args"]["entries"][2]["key"] = json!("a/../b");
+    nested["requests"] = json!([]);
+    nested["task_state"] = json!("TASK_STATE_REJECTED");
+    nested["output"] = Value::Null;
+    cases.push(nested);
+    let fixtures = dir.path().join("fixtures.json");
+    std::fs::write(&fixtures, serde_json::to_vec(&doc)?)?;
+    let report = verify::verify_pack(&pack, &fixtures).await?;
+    assert_eq!(report.status, "pass", "{}", json!(report));
+    Ok(())
+}

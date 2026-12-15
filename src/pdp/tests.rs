@@ -206,7 +206,7 @@ fn collection_facts_are_closed_and_never_rewrite_dispatch_arguments() -> Result<
         "cart",
         "1",
         r#"forbid(principal,action,resource) when {
-        context.args.items_max_price > 100 || context.args.items_supplier_values.contains("blocked")
+        context.args.items_item.price > 100 || context.args.items_item.supplier == "blocked"
     };"#,
     );
     rules::validate_restriction(
@@ -218,7 +218,7 @@ fn collection_facts_are_closed_and_never_rewrite_dispatch_arguments() -> Result<
     let op = c.adapter.extract_facts(&args)?;
     assert_eq!(c.run(&op).verdict, Allow);
     assert_eq!(op.normalized_arguments, args);
-    assert_eq!(op.policy_arguments.unwrap()["items_count"], 2);
+    assert!(op.policy_arguments.is_none());
     args["items"][1]["price"] = json!(101);
     assert_eq!(c.run(&c.adapter.extract_facts(&args)?).verdict, Deny);
     args["items"][1]["price"] = json!(-1);
@@ -385,6 +385,139 @@ fn time_dependencies_follow_cedar_attributes() -> Result<()> {
         assert_eq!(d.verdict, Allow);
         assert_eq!(d.valid_until - c.now, expected, "{condition}");
         c.policies.pop();
+    }
+    Ok(())
+}
+
+fn batch_manifest() -> Result<Value> {
+    let mut doc: Value =
+        serde_json::from_str(include_str!("../../packs/slack/slack.chat.post.v1.json"))?;
+    doc["operation"] = json!("sample.batch.v1");
+    doc["provider"] = json!("sample");
+    doc["origin"] = json!("https://api.example.org");
+    doc["path_template"] = json!("/stores/{store}");
+    doc["required_scope_fields"] = json!(["store"]);
+    doc["target_ref_template"] = json!("sample:{store}");
+    doc["param_bindings"] =
+        json!({"store":{"in":"path"},"changes":{"in":"json_body","pointer":"/changes"}});
+    doc["input_schema"] = json!({"type":"object","additionalProperties":false,"required":["store","changes"],"properties":{
+        "store":{"type":"string","asciiClass":"slug"},
+        "changes":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","additionalProperties":false,
+            "required":["path","op"],"properties":{
+                "path":{"type":"string","asciiClass":"relativePath"},
+                "op":{"type":"string","enum":["write","delete"]}
+            }}}
+    }});
+    Ok(doc)
+}
+
+#[tokio::test]
+async fn batch_checks_pairs_in_order_and_combines_every_cedar_pass() -> Result<()> {
+    use crate::providers::CapabilityRegistry;
+    let parse = || DeclarativeAdapter::parse(&serde_json::to_vec(&batch_manifest()?)?);
+    let mut c = Case::new(parse()?, json!({"store":"alpha"}))?;
+    let hard = r#"@reason("protected") forbid(principal,action == Action::"sample.batch.v1",resource)
+       when {context.args.changes_item.path like "protected/*" && context.args.changes_item.op == "delete"};"#;
+    let review = r#"@effect("step_up") forbid(principal,action,resource) when {
+        context.args.changes_item.path like "review/*" && !context.approved_step_ups.contains("review@1")
+    };"#;
+    c.policies = vec![
+        rule("protect", "1", hard),
+        rule("review", "1", review),
+        rule(
+            "ceiling",
+            "1",
+            r#"@max_response_bytes("100") permit(principal,action,resource) when {context.args.changes_index == 1 && context.args.changes_count == 2};"#,
+        ),
+        rule(
+            "first",
+            "1",
+            r#"@max_response_bytes("256") permit(principal,action,resource) when {context.args.changes_index == 0};"#,
+        ),
+    ];
+    let schema = schema::action_schema(c.adapter.operation(), &c.adapter.input_schema())?;
+    for policy in &c.policies {
+        rules::validate_restriction(&schema, policy)?;
+    }
+    let mut args = json!({"store":"alpha","changes":[{"path":"protected/a","op":"write"},{"path":"public/b","op":"delete"}]});
+    let run = |c: &Case, v: &Value| -> Result<_> { Ok(c.run(&c.adapter.extract_facts(v)?)) };
+    let d = run(&c, &args)?;
+    assert_eq!(d.verdict, Allow);
+    assert_eq!(d.mandatory_bounds.max_response_bytes, Some(100));
+    assert!(d.firing_policy_ids.contains("first@1") && d.firing_policy_ids.contains("ceiling@1"));
+    c.policies.push(rule("overflow","1", "forbid(principal,action,resource) when {context.args.changes_index + 9223372036854775807 > 0 && false};"));
+    assert_eq!(run(&c, &args)?.reason_code, "policy_evaluation_error");
+    c.policies.pop();
+    // Same sets of paths and operations, different pairings.
+    args["changes"][0]["path"] = json!("public/b");
+    args["changes"][1]["path"] = json!("protected/a");
+    assert_eq!(run(&c, &args)?.reason_code, "protected");
+    let mut registry = CapabilityRegistry::default();
+    registry.register_manifest(parse()?);
+    let settings = PolicySettings::default();
+    let sample = sample_input("wallet", &settings, &c.adapter, Some(args.clone()))?;
+    let simulated = simulate(&registry, &settings, &[], &sample, Some(hard.into())).await?;
+    assert_eq!(simulated.decision.reason_code, "protected");
+    args["changes"][0]["path"] = json!("review/x");
+    assert_eq!(run(&c, &args)?.verdict, Deny);
+    args["changes"][1]["path"] = json!("public/b");
+    c.policies.push(rule(
+        "second",
+        "1",
+        &review
+            .replace("review/*", "public/*")
+            .replace("review@1", "second@1"),
+    ));
+    let step = run(&c, &args)?;
+    assert_eq!(
+        step.step_up_policy_ids,
+        BTreeSet::from(["review@1".into(), "second@1".into()])
+    );
+    c.approved.insert("review@1".into());
+    assert_eq!(run(&c, &args)?.verdict, StepUp);
+    assert_eq!(step.verdict, StepUp);
+    c.approved = step.step_up_policy_ids;
+    assert_eq!(run(&c, &args)?.verdict, Allow);
+    args["changes"][1]["path"] = json!("protected/z");
+    assert_eq!(run(&c, &args)?.verdict, Deny);
+    args["changes"][1]["path"] = json!("../escape");
+    assert!(run(&c, &args).is_err());
+    Ok(())
+}
+
+#[test]
+fn batch_rejects_partial_or_ambiguous_facts() -> Result<()> {
+    for (pointer, value) in [
+        ("/required", json!(["store"])),
+        ("/properties/changes/minItems", json!(0)),
+        ("/properties/changes/maxItems", json!(1025)),
+        ("/properties/changes/items/required", json!(["path"])),
+        (
+            "/properties/changes/items/properties/op/type",
+            json!("object"),
+        ),
+    ] {
+        let mut doc = batch_manifest()?;
+        *doc["input_schema"].pointer_mut(pointer).unwrap() = value;
+        assert!(
+            DeclarativeAdapter::parse(&serde_json::to_vec(&doc)?).is_err(),
+            "{pointer}"
+        );
+    }
+    for name in ["changes_index", "changes_count", "changes_item", "other"] {
+        let mut doc = batch_manifest()?;
+        let input = &mut doc["input_schema"];
+        input["properties"][name] = if name == "other" {
+            input["properties"]["changes"].clone()
+        } else {
+            json!({"type":"integer"})
+        };
+        input["required"].as_array_mut().unwrap().push(json!(name));
+        doc["param_bindings"][name] = json!({"in":"json_body","pointer":format!("/{name}")});
+        assert!(
+            DeclarativeAdapter::parse(&serde_json::to_vec(&doc)?).is_err(),
+            "{name}"
+        );
     }
     Ok(())
 }

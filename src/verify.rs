@@ -621,15 +621,12 @@ async fn mock_handler(
     (status, axum::Json(json)).into_response()
 }
 
-/// Recursive JSON subset test: every member of `needle` must appear in `hay`.
+/// Match selected object fields. Arrays must retain exact order and multiplicity.
 fn json_contains(hay: &Value, needle: &Value) -> bool {
     match (hay, needle) {
         (Value::Object(h), Value::Object(n)) => n
             .iter()
             .all(|(k, v)| h.get(k).is_some_and(|hv| json_contains(hv, v))),
-        (Value::Array(h), Value::Array(n)) => {
-            n.iter().all(|nv| h.iter().any(|hv| json_contains(hv, nv)))
-        }
         _ => hay == needle,
     }
 }
@@ -948,10 +945,7 @@ fn http_exchanges(
         };
         let destination = input.destination.as_str();
         if let Some(pointer) = destination.strip_prefix("json_body:") {
-            let key = pointer.trim_start_matches('/');
-            if !key.is_empty() && !key.contains('/') {
-                json_body.insert(key.to_owned(), value.clone());
-            }
+            set_pointer(&mut json_body, pointer, value.clone());
         } else if let Some(name) = destination.strip_prefix("form:") {
             let rendered = value
                 .as_str()
@@ -1047,6 +1041,22 @@ fn mcp_exchanges(
 }
 
 fn placeholder(name: &str, input: &InspectInput) -> Value {
+    if let Some(schema) = &input.row_schema {
+        let fields = schema["items"]["properties"]
+            .as_object()
+            .expect("validated record");
+        let row = Value::Object(
+            fields
+                .iter()
+                .map(|(key, field)| (key.clone(), placeholder_typed(key, field)))
+                .collect(),
+        );
+        return Value::Array(vec![
+            row;
+            schema["minItems"].as_u64().expect("validated bound")
+                as usize
+        ]);
+    }
     match input.kind.as_str() {
         "integer" => {
             let min = input.minimum.unwrap_or(1).max(1);
@@ -1076,13 +1086,17 @@ fn placeholder(name: &str, input: &InspectInput) -> Value {
 }
 
 fn placeholder_typed(label: &str, schema: &Value) -> Value {
+    if let Some(choice) = schema["enum"].as_array().and_then(|a| a.first()) {
+        return choice.clone();
+    }
     match schema["type"].as_str() {
-        Some("integer") => json!(schema["minimum"].as_i64().unwrap_or(1).max(1)),
+        Some("integer") => json!(
+            1_i64
+                .max(schema["minimum"].as_i64().unwrap_or(i64::MIN))
+                .min(schema["maximum"].as_i64().unwrap_or(i64::MAX))
+        ),
         Some("boolean") => json!(true),
         _ => {
-            if let Some(choice) = schema["enum"].as_array().and_then(|a| a.first()) {
-                return choice.clone();
-            }
             let mut value = format!("{label}-value");
             if let Some(max) = schema["maxLength"].as_u64() {
                 value = value.chars().take(max as usize).collect();

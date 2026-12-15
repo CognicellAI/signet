@@ -49,7 +49,9 @@ For a just-in-time invocation, the approval summary lists the matching step-up r
 
 Use `principal` for the agent, `action` for the operation and `resource` for the grant. Grant attributes include `used_calls`, `limit_calls`, `budget_spent`, `budget_max`, `revoked`, `revision` and `expires_at`. Context includes `args`, `cost.amount`, `cost.unit`, `wallet_scid`, `caller_kid`, `app_origin`, `manifest_sha256`, `phase`, `now`, `hour_utc`, `weekday_utc` (Monday is 0), `approved_step_ups`, and wallet and agent labels as sets of strings such as `context.wallet_labels.contains("incident=active")`. Use `has` before reading optional fields. Costs are signed 64-bit integers. Call-only operations have zero monetary cost.
 
-Closed arrays of records with required scalar fields project to `<array>_count`, `<array>_<field>_values` and, for nonempty integer columns, `<array>_max_<field>`. Unsupported shapes and name conflicts fail at load time. Only validated normalized arguments reach the provider. Collection facts never replace the dispatched array.
+For a record array named `changes`, Cedar evaluates every row with the original scalar arguments and three facts. Use `context.args.changes_item` for the complete current record, `context.args.changes_index` for its zero-based position and `context.args.changes_count` for the total. For example, a forbid condition can use `context.args.changes_item.path like "protected/*" && context.args.changes_item.op == "delete"`. Replace old column sets and maxima with row conditions.
+
+Every row must pass. A hard denial blocks the complete invocation. Approval requirements accumulate and the tightest execution bounds apply. Signet dispatches the ordered batch once. Simulate a prohibited final row and swapped field pairings before publication.
 
 ## Test before you install
 
@@ -75,6 +77,6 @@ Return HTTP 200, echo the exact `X-Request-ID` and send `{"decision":true}` or `
 
 ## Storage and transfer
 
-Schema 19 is a breaking development cutover. Signet refuses incompatible databases and never resets them automatically. Keep older wallets intact. Use a fresh directory for this build. Planned handoff preserves bindings, counters, revocations and settings. Backup recovery revokes restored grants. Both invalidate pending approvals. The destination validates source digests and manifest pins before activation. Historical native grants keep their original adapter for validation after an offline manifest replacement. An active grant must still match the installed adapter.
+Schema 20 is a breaking development cutover. Signet refuses incompatible databases and never resets them automatically. Keep older wallets intact. Use a fresh directory for this build. Planned handoff preserves bindings, counters, revocations and settings. Backup recovery revokes restored grants. Both invalidate pending approvals. The destination validates source digests and manifest pins before activation. Historical native grants keep their original adapter for validation after an offline manifest replacement. An active grant must still match the installed adapter.
 
 When AuthZEN is configured, backup recovery and handoff both check the configured credential and repeat discovery if enabled. Before creating the destination, Signet sends an empty HTTPS `OPTIONS` request to the pinned evaluation endpoint with the configured bearer credential, if any. Allow two seconds for this check. A successful status is accepted unless `Allow` excludes POST. A POST-only route can return 405 with `Allow: POST`. A failed check leaves the destination uncreated. Correct the route or credentials and retry with the same bundle. The probe verifies reachability. Each locally allowed invocation still requires a successful AuthZEN decision.

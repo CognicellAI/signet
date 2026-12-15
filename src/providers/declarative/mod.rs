@@ -233,6 +233,18 @@ pub fn plain_summary(inspection: &Inspection) -> String {
             }
             _ => String::new(),
         };
+        let bounds = if let Some(schema) = &input.row_schema {
+            format!(
+                "{} to {} records, Cedar checks every {}_item",
+                schema["minItems"], schema["maxItems"], input.name
+            )
+        } else if input.ascii_class.as_deref() == Some("relativePath") {
+            format!("relative path of slash-separated slugs {bounds}")
+                .trim_end()
+                .to_string()
+        } else {
+            bounds
+        };
         (
             input.name.clone(),
             bounds,
@@ -457,6 +469,10 @@ pub struct InspectInput {
     pub required: bool,
     pub destination: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ascii_class: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_schema: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min_length: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_length: Option<usize>,
@@ -512,10 +528,30 @@ fn template(pattern: &str, mut value: impl FnMut(&str) -> Result<String>) -> Res
     result.push_str(rest);
     Ok(result)
 }
-fn path(pattern: &str, mut arg: impl FnMut(&str) -> Result<String>) -> Result<String> {
+// A multi-segment binding owns the complete suffix. Never let a value
+// change the interpretation of adjacent route parameters.
+fn path(
+    pattern: &str,
+    input: Option<&Schema>,
+    mut arg: impl FnMut(&str) -> Result<String>,
+) -> Result<String> {
     let p = template(pattern, |key| {
         let s = arg(key)?;
-        ensure!(slug(&s), "invalid path argument");
+        if input
+            .and_then(|schema| schema.properties.get(key))
+            .and_then(|field| field.ascii_class.as_deref())
+            == Some("relativePath")
+        {
+            let suffix = format!("/{{{key}}}");
+            ensure!(
+                pattern.ends_with(&suffix)
+                    && pattern.matches(&format!("{{{key}}}")).count() == 1
+                    && schema::relative_path(&s),
+                "invalid relative path binding"
+            );
+        } else {
+            ensure!(slug(&s), "invalid path argument");
+        }
         Ok(s)
     })?;
     ensure!(
@@ -527,7 +563,7 @@ fn path(pattern: &str, mut arg: impl FnMut(&str) -> Result<String>) -> Result<St
 /// Check the same route shape the executor will construct, before an author adds policy.
 #[cfg(feature = "import")]
 pub fn source_path_shape(pattern: &str) -> Result<String> {
-    path(pattern, |_| Ok("segment".into()))?;
+    path(pattern, None, |_| Ok("segment".into()))?;
     template(pattern, |_| Ok("{}".into()))
 }
 // Preflight caps constrain upstream state plus the proposed increment. Their
@@ -675,7 +711,7 @@ impl DeclarativeAdapter {
             http_auth::header(h)?;
         }
         let mut bound = BTreeSet::new();
-        path(&m.path_template, |k| {
+        path(&m.path_template, Some(&input), |k| {
             bound.insert(k.to_string());
             Ok("value".into())
         })?;
@@ -721,6 +757,10 @@ impl DeclarativeAdapter {
                 ensure!(
                     input.properties.contains_key(k) && (b.location == "path") == bound.contains(k),
                     "binding mismatch"
+                );
+                ensure!(
+                    input.properties[k].kind != "array" || b.location == "json_body",
+                    "record collection requires a JSON body binding"
                 );
                 let name = b.name.as_deref().unwrap_or(k);
                 ensure!(
@@ -819,7 +859,7 @@ impl DeclarativeAdapter {
                 f.method == "GET" && !f.assertions.is_empty(),
                 "invalid read-only preflight"
             );
-            path(&f.path, |k| {
+            path(&f.path, Some(&input), |k| {
                 ensure!(
                     input.properties.contains_key(k),
                     "unknown preflight binding"
@@ -888,6 +928,9 @@ impl DeclarativeAdapter {
                     None => "unused".to_owned(),
                 }
             },
+            ascii_class: s.ascii_class.clone(),
+            row_schema: (s.kind == "array")
+                .then(|| self.m.input_schema["properties"][name].clone()),
             min_length: s.min_length,
             max_length: s.max_length,
             minimum: s.minimum,
@@ -981,10 +1024,12 @@ impl DeclarativeAdapter {
         inspection
     }
     fn url(&self, pattern: &str, args: &Value) -> Result<Url> {
-        let p = path(pattern, |k| {
+        let p = path(pattern, Some(&self.input), |k| {
             scalar(args.get(k).context("missing path argument")?)
         })?;
-        Ok(http_auth::origin(&self.m.origin)?.join(&p)?)
+        let url = http_auth::origin(&self.m.origin)?.join(&p)?;
+        ensure!(url.path() == p, "path changed during URL construction");
+        Ok(url)
     }
     fn project(&self, raw: &Value) -> Result<Value> {
         let mut out = Map::new();
@@ -1134,17 +1179,6 @@ impl CapabilityAdapter for DeclarativeAdapter {
             supports_idempotency_key: self.m.supports_idempotency_key,
             budget_field: self.m.budget_field.clone(),
         }
-    }
-    fn policy_arguments(&self, args: &Value) -> Result<Option<Value>> {
-        if self
-            .input
-            .properties
-            .values()
-            .all(|field| !matches!(field.kind.as_str(), "object" | "array"))
-        {
-            return Ok(None);
-        }
-        Ok(Some(self.input.policy_record(args)?))
     }
     fn validate_args(&self, v: &Value) -> Result<()> {
         self.input.validate(v)
