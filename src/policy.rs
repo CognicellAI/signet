@@ -510,7 +510,7 @@ impl TaskApproval {
     ) -> Result<Self> {
         self.consent = None;
         let decision = task.decision.as_ref().context("missing pending decision")?;
-        let material = serde_json::json!([
+        let mut material = serde_json::json!([
             task.id,
             task.canonical_request_digest,
             decision.decision_id,
@@ -518,6 +518,9 @@ impl TaskApproval {
             acknowledgements,
             self
         ]);
+        // The owner API hashes recursively sorted keys, even when a dependency
+        // enables serde_json's preserve_order feature. Array order is significant.
+        material.sort_all_objects();
         let review_digest = identity::sha256_hex(&serde_json::to_vec(&material)?);
         self.consent = Some(TaskConsent {
             reviewed_at,

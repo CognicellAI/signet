@@ -2086,7 +2086,28 @@ async fn standing_mixed_limits_cannot_widen_or_renew() -> Result<()> {
         .reviewed(&task, reviewed, vec![])
     };
     assert!(w.service.approve_task(id, approve(121)?).await.is_err());
-    let result = w.service.approve_task(id, approve(60)?).await?;
+    let approval = approve(60)?;
+    let listing = w
+        .owner_request(reqwest::Method::GET, "/tasks")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    // Match the SDK's compact JSON, independent of Rust struct field order.
+    let material = json!([
+        id,
+        task.canonical_request_digest,
+        listing["tasks"][0]["decision"]["decision_id"],
+        reviewed,
+        [],
+        {"credential_handle":"s3","expires_in":60,"limit_calls":1}
+    ]);
+    assert_eq!(
+        approval.consent.as_ref().unwrap().review_digest,
+        identity::sha256_hex(&serde_json::to_vec(&material)?)
+    );
+    let result = w.service.approve_task(id, approval).await?;
     assert_eq!(result.state, STATE_COMPLETED);
     let grant = &w.service.list_grants().await?[0];
     assert_eq!(

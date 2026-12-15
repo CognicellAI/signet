@@ -12,7 +12,7 @@ import socket
 import tempfile
 from uuid import uuid4
 
-from quickstart import local_wallet, pair
+from quickstart import local_wallet, pair, reviewed_approval
 from signet_client import DirectA2aTransport
 from signet_client.client import RpcError
 
@@ -55,14 +55,19 @@ async def main():
                 assert (await http.get(base + '/api/v1/wallet')).status_code == 404
                 client.transport = ProxyTransport(http, signer, base + '/a2a')
                 request_id = str(uuid4())
-                pending = await client.invoke(operation['op'], {'id': 7}, request_id=request_id, jit_grant={'reason':'proxy test','requested_limit':2,'requested_ttl_secs':300})
+                pending = await client.invoke(operation['op'], {'id': 7}, request_id=request_id, jit_grant={
+                    'reason': 'proxy test', 'requested_limit': 2,
+                    'requested_ttl_secs': 300, 'requested_budget_max': None,
+                })
                 assert pending.state == 'TASK_STATE_AUTH_REQUIRED'
                 async with aclosing(client.subscribe(pending.task_id)) as events:
                     first = await asyncio.wait_for(anext(events), 10)
                     assert first['task']['status']['state'] == 'TASK_STATE_AUTH_REQUIRED'
-                    (await owner.post(f'tasks/{pending.task_id}/approve', json={
-                        'credential_handle': 'demo', 'limit_calls': 2, 'step_up': False
-                    })).raise_for_status()
+                    approval = await reviewed_approval(owner, pending.task_id, {
+                        'credential_handle': 'demo', 'limit_calls': 2,
+                        'expires_in': 300, 'step_up': False,
+                    })
+                    (await owner.post(f'tasks/{pending.task_id}/approve', json=approval)).raise_for_status()
                     async with asyncio.timeout(10):
                         updates = [event async for event in events]
                     assert updates[-1]['statusUpdate']['status']['state'] == 'TASK_STATE_COMPLETED'
