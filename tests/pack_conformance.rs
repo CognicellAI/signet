@@ -231,3 +231,133 @@ fn unsupported_mcp_revisions_fail_closed() -> Result<()> {
     }
     Ok(())
 }
+
+fn response_manifest() -> Value {
+    let mut manifest: Value = serde_json::from_str(include_str!(
+        "fixtures/packs/github/github.issue.comment.v1.json"
+    ))
+    .unwrap();
+    let fields = manifest.as_object_mut().unwrap();
+    for key in ["output_schema", "output_projection", "success_status"] {
+        fields.remove(key);
+    }
+    manifest["operation"] = json!("sample.ticket.close.v1");
+    manifest["provider"] = json!("sample");
+    manifest["origin"] = json!("https://api.example.com");
+    manifest["response"] = json!({"body":"empty","success_status":[200,204]});
+    manifest
+}
+
+#[test]
+fn response_contract_is_pinned_and_unambiguous() -> Result<()> {
+    use signet_core::providers::declarative::DeclarativeAdapter;
+    let parse = |m: &Value| DeclarativeAdapter::parse(&serde_json::to_vec(m).unwrap());
+    let base = response_manifest();
+    let card = parse(&base)?.inspection();
+    assert!(card.summary.contains("empty body"));
+    assert!(card.summary.contains("200") && card.summary.contains("204"));
+    assert_eq!(json!(card)["upstream"]["response"], base["response"]);
+    let mut changed = base.clone();
+    changed["response"]["success_status"] = json!([200]);
+    assert_ne!(
+        card.manifest_sha256,
+        parse(&changed)?.inspection().manifest_sha256
+    );
+    for invalid in [
+        json!(null),
+        json!({"body":"empty"}),
+        json!({"body":{"empty":null},"success_status":[200]}),
+        json!({"body":"skip","success_status":[200]}),
+        json!({"body":"empty","success_status":[]}),
+        json!({"body":"empty","success_status":[200,200]}),
+        json!({"body":"empty","success_status":[302]}),
+        json!({"body":"empty","success_status":[200],"projection":{}}),
+        json!({"body":"empty","success_status":[204],"other":true}),
+    ] {
+        let mut m = base.clone();
+        m["response"] = invalid;
+        assert!(parse(&m).is_err(), "{m}");
+    }
+    for (key, value) in [
+        ("success_status", json!(200)),
+        ("output_schema", json!(null)),
+        ("output_projection", json!({})),
+        ("transport", json!("mcp_http")),
+    ] {
+        let mut m = base.clone();
+        m[key] = value;
+        assert!(parse(&m).is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn response_contract_runs_through_wallet_and_fixture_generator() -> Result<()> {
+    let dir = tempdir()?;
+    let pack = dir.path().join("pack");
+    std::fs::create_dir(&pack)?;
+    let empty = response_manifest();
+    let mut projected = empty.clone();
+    projected["operation"] = json!("sample.ticket.create.v1");
+    projected["response"] =
+        json!({"body":"json","success_status":[201,200],"projection":{"id":"/id"}});
+    projected["output_schema"] = json!({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"integer"}}});
+    for status in [204, 205] {
+        let mut invalid = projected.clone();
+        invalid["response"]["success_status"] = json!([status]);
+        assert!(
+            signet_core::providers::declarative::DeclarativeAdapter::parse(&serde_json::to_vec(
+                &invalid
+            )?)
+            .is_err()
+        );
+    }
+    for m in [&empty, &projected] {
+        std::fs::write(
+            pack.join(format!("{}.json", m["operation"].as_str().unwrap())),
+            serde_json::to_vec(m)?,
+        )?;
+    }
+    verify::build_index(&pack, "sample", 1)?;
+    let mut doc = json!(verify::fixtures_document(&pack)?.0);
+    let cases = doc["operations"][0]["cases"].as_array_mut().unwrap();
+    let happy = cases[0].clone();
+    assert_eq!(happy["output"], json!({"acknowledged":true,"status":200}));
+    assert_eq!(happy["requests"][0]["respond"]["empty"], true);
+    for (name, reply) in [
+        ("no content", json!({"status":204,"empty":true})),
+        ("unexpected status", json!({"status":201,"empty":true})),
+        (
+            "unexpected JSON",
+            json!({"status":200,"json":{"private":"never disclose"}}),
+        ),
+        ("JSON null is a body", json!({"status":200,"json":null})),
+        ("provider failure", json!({"status":500,"empty":true})),
+    ] {
+        let mut case = happy.clone();
+        case["name"] = json!(name);
+        case["requests"][0]["respond"] = reply;
+        if name == "no content" {
+            case["output"]["status"] = json!(204);
+        } else {
+            case["task_state"] = json!("TASK_STATE_FAILED");
+            case["output"] = Value::Null;
+        }
+        cases.push(case);
+    }
+    let cases = doc["operations"][1]["cases"].as_array_mut().unwrap();
+    let mut second = cases[0].clone();
+    second["name"] = json!("alternate declared JSON status");
+    second["requests"][0]["respond"]["status"] = json!(200);
+    cases.push(second.clone());
+    second["name"] = json!("missing JSON body");
+    second["requests"][0]["respond"] = json!({"status":200,"empty":true});
+    second["task_state"] = json!("TASK_STATE_FAILED");
+    second["output"] = Value::Null;
+    cases.push(second);
+    let fixtures = dir.path().join("fixtures.json");
+    std::fs::write(&fixtures, serde_json::to_vec(&doc)?)?;
+    let report = verify::verify_pack(&pack, &fixtures).await?;
+    assert_eq!(report.status, "pass", "{}", json!(report));
+    Ok(())
+}

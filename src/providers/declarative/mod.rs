@@ -2,6 +2,7 @@ pub(crate) mod document;
 mod mcp;
 #[cfg(feature = "import")]
 pub use mcp::{open_session, rpc_result};
+mod response;
 mod schema;
 use super::{
     AdapterMeta, BeforeDispatch, CapabilityAdapter, DispatchBounds, DispatchResult, EgressClient,
@@ -10,6 +11,7 @@ use super::{
 use crate::{custody::CustodyBackend, http_auth, identity};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
+pub use response::{ResponseBody, ResponseContract};
 use schema::{Schema, slug};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -154,6 +156,7 @@ struct Assertion {
 
 pub struct DeclarativeAdapter {
     m: Manifest,
+    response: Option<ResponseContract>,
     input: Schema,
     target: Schema,
     scope_schema: Value,
@@ -333,10 +336,24 @@ pub fn plain_summary(inspection: &Inspection) -> String {
             )),
         }
     }
-    lines.push(format!(
+    if let Some(contract) = &upstream.response {
+        let statuses = contract
+            .success_status
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        match contract.body {
+            ResponseBody::Empty => lines.push(format!("HTTP {statuses} requires an empty body. Signet returns only acknowledged and status. Verify the resulting state separately.")),
+            ResponseBody::Json => lines.push(format!("HTTP {statuses} requires JSON.")),
+        }
+    }
+    if !outputs.is_empty() {
+        lines.push(format!(
         "The provider response is filtered to only: {} — every other response field is discarded.",
         outputs.join(", ")
     ));
+    }
     lines.push(format!(
         "This summary is computed from manifest digest {}; changing anything in the manifest changes the digest and requires new authorization.",
         inspection.manifest_sha256
@@ -400,6 +417,8 @@ pub struct InspectUpstream {
     pub idempotency_header: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub success_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<ResponseContract>,
 }
 
 #[derive(Serialize)]
@@ -599,8 +618,9 @@ fn set_pointer(root: &mut Map<String, Value>, pointer: &str, v: Value) -> Result
 impl DeclarativeAdapter {
     pub fn parse(raw: &[u8]) -> Result<Self> {
         ensure!(raw.len() <= 128 * 1024, "manifest too large");
-        let document::Document(doc) = serde_json::from_slice(raw)?;
+        let document::Document(mut doc) = serde_json::from_slice(raw)?;
         let digest = identity::sha256_hex(&serde_json_canonicalizer::to_vec(&doc)?);
+        let response = ResponseContract::extract(&mut doc)?;
         let m: Manifest = serde_json::from_value(doc)?;
         ensure!(
             m.description
@@ -781,13 +801,18 @@ impl DeclarativeAdapter {
                 && !m.target_ref_template.chars().any(char::is_control),
             "invalid target reference"
         );
-        ensure!(
-            !m.output_projection.is_empty()
-                && m.output_projection.keys().eq(output.properties.keys()),
-            "projection does not cover output schema"
-        );
-        for (field, projection) in &m.output_projection {
-            projection.check(&output.properties[field])?;
+        if !response
+            .as_ref()
+            .is_some_and(|r| r.body == ResponseBody::Empty)
+        {
+            ensure!(
+                !m.output_projection.is_empty()
+                    && m.output_projection.keys().eq(output.properties.keys()),
+                "projection does not cover output schema"
+            );
+            for (field, projection) in &m.output_projection {
+                projection.check(&output.properties[field])?;
+            }
         }
         if let Some(f) = &m.preflight {
             ensure!(
@@ -820,6 +845,7 @@ impl DeclarativeAdapter {
             }
         }
         Ok(Self {
+            response,
             m,
             input,
             scope_schema,
@@ -896,6 +922,7 @@ impl DeclarativeAdapter {
                 .then_some(self.m.initialize_session),
             idempotency_header: self.m.idempotency_header.clone(),
             success_status: self.m.success_status,
+            response: self.response.clone(),
         };
         let preflight = self.m.preflight.as_ref().map(|p| InspectPreflight {
             method: p.method.clone(),
@@ -982,14 +1009,6 @@ impl DeclarativeAdapter {
             .await?;
         Ok(req)
     }
-    async fn fetch(e: &EgressClient, req: reqwest::Request, limit: usize) -> Result<(u16, Value)> {
-        let resp = e.send(req).await?;
-        let status = resp.status().as_u16();
-        if !resp.status().is_success() {
-            return Err(ProviderStatus(status).into());
-        };
-        Ok((status, bounded_json_with_limit(resp, limit).await?))
-    }
     async fn prepare(
         &self,
         c: &dyn CustodyBackend,
@@ -1004,7 +1023,7 @@ impl DeclarativeAdapter {
             let lookup = self
                 .authenticated_request(e.client().get(self.url(&f.path, args)?), c, e, h)
                 .await?;
-            let (_, doc) = Self::fetch(e, lookup, RESPONSE_LIMIT).await?;
+            let (_, doc) = response::read(e.send(lookup).await?, RESPONSE_LIMIT, None).await?;
             for a in &f.assertions {
                 let observed = doc.pointer(&a.pointer).context("missing preflight field")?;
                 let limit = a
@@ -1209,7 +1228,12 @@ impl CapabilityAdapter for DeclarativeAdapter {
             self.call_with_session(c, e, h, req, &id, bounds.max_response_bytes)
                 .await?
         } else {
-            Self::fetch(e, req, bounds.max_response_bytes).await?
+            response::read(
+                e.send(req).await?,
+                bounds.max_response_bytes,
+                self.response.as_ref(),
+            )
+            .await?
         };
         ensure!(
             self.m.success_status.is_none_or(|s| s == status),
@@ -1253,7 +1277,16 @@ impl CapabilityAdapter for DeclarativeAdapter {
             upstream.validate(&raw)?;
         }
         Ok(DispatchResult {
-            payload: self.project(&raw)?,
+            payload: if self
+                .response
+                .as_ref()
+                .is_some_and(|r| r.body == ResponseBody::Empty)
+            {
+                self.output.validate(&raw)?;
+                raw
+            } else {
+                self.project(&raw)?
+            },
             provider_status: Some(status),
             artifact_expires_at: None,
         })

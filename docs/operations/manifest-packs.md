@@ -73,6 +73,18 @@ jq -n --slurpfile index packs/linear/pack.json \
 
 The pack route accepts up to 1 MiB and 32 operations. A wallet accepts up to 128 installed manifest operations. The owner can list an eligible operation for a paired agent after installation. A signed invocation still goes through grant and wallet-policy checks. A successful live install emits `pack.installed` with the pack ID, publisher DID when signed, and index digest.
 
+## Declare an empty HTTP response
+
+For an operation documented to return an empty HTTP 200, remove top-level `success_status`, `output_projection` and `output_schema`. Add this member to the manifest.
+
+```json
+{"response":{"success_status":[200],"body":"empty"}}
+```
+
+List only statuses the provider documents for this operation. Signet accepts zero body bytes and returns `{"acknowledged":true,"status":200}` with the observed status. Verify the intended change independently. If Signet reports `outcome_unknown`, reconcile the provider state before attempting the operation again.
+
+Rebuild the pack, regenerate and review fixtures, and inspect the new digest before granting access. Generated fixtures use `"empty":true` on the mock response. For JSON replies see the [response contract examples](../proposals/declarative-provider-contracts.md). Existing JSON manifests can keep their original fields.
+
 ## Project a list result
 
 A projection entry can select an upstream array and allowlist fields for each returned object.

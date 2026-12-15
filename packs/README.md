@@ -79,7 +79,7 @@ Before a pack enters `packs/`, answer all three questions for every operation an
 
 1. **Inputs** — closed `input_schema` from the provider's published contract; caller-chosen inputs bounded by length/range wherever the API allows.
 2. **Delegation bounds** — `required_scope_fields` covering every boundable dimension; `budget_field` and `budget_unit` for anything priced; a 1-hop read-only `preflight` wherever provider state must be verified first.
-3. **Output** — minimal `output_projection`; no credentials, PII, or unreviewed fields; `upstream_output_schema` pinned for MCP tools.
+3. **Output** — Review the minimal JSON projection or [declare an empty HTTP response](../docs/operations/manifest-packs.md#declare-an-empty-http-response). Exclude credentials, PII and unreviewed fields. Pin `upstream_output_schema` for MCP tools.
 4. **Evidence** — `verify-pack` pass on the pack directory, first-time live install on a stock running wallet (no native-operation ID collisions), and dated live sandbox evidence per operation that claims `live-verified`.
 
 Onboarding a new provider follows the [onboarding trial protocol](../docs/operations/onboarding-trial.md), which records measured stage timings and per-digest evidence.

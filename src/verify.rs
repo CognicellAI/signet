@@ -16,7 +16,9 @@ use crate::{
     packs,
     providers::{
         CapabilityAdapter, EgressClient,
-        declarative::{DeclarativeAdapter, InspectInput, InspectOutput, InspectPreflight},
+        declarative::{
+            DeclarativeAdapter, InspectInput, InspectOutput, InspectPreflight, ResponseBody,
+        },
     },
     runtime::{self, RuntimeConfig, WalletService},
     transfer,
@@ -123,8 +125,11 @@ pub struct MockExpect {
 pub struct MockReply {
     #[serde(default = "default_status")]
     pub status: u16,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     pub json: Value,
+    /// Deliver zero bytes instead of serializing a JSON value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty: bool,
     /// Echo the JSON-RPC request `id` into the response body.
     #[serde(default)]
     pub echo_id: bool,
@@ -448,7 +453,8 @@ async fn run_case_inner(
         match &record {
             Some(r) if r.state == *expected => {}
             Some(r) => failures.push(format!("task state {}: expected {expected}", r.state)),
-            None => {}
+            None if expected == "TASK_STATE_REJECTED" => {}
+            None => failures.push(format!("no task returned: expected {expected}")),
         }
     } else {
         let Some(record) = record else {
@@ -592,6 +598,17 @@ async fn mock_handler(
     }
     if failures.len() > 1 {
         shapes.lock().expect("shape lock").extend(failures);
+    }
+    if exchange.respond.empty {
+        if exchange.respond.echo_id || !exchange.respond.json.is_null() {
+            shapes
+                .lock()
+                .expect("shape lock")
+                .push("empty reply cannot carry JSON".into());
+        }
+        return StatusCode::from_u16(exchange.respond.status)
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+            .into_response();
     }
     let mut json = exchange.respond.json.clone();
     if exchange.respond.echo_id
@@ -756,7 +773,16 @@ pub fn fixtures_document(pack_dir: &Path) -> Result<(Fixtures, Vec<String>)> {
         }
         respond.insert("decoy_unlisted_field".into(), json!("must be stripped"));
         let respond = Value::Object(respond);
-        let success_status = inspection.upstream.success_status.unwrap_or(200);
+        let contract = inspection.upstream.response.as_ref();
+        let success_status = contract
+            .map(|r| r.success_status[0])
+            .or(inspection.upstream.success_status)
+            .unwrap_or(200);
+        let empty = contract.is_some_and(|r| r.body == ResponseBody::Empty);
+        if empty {
+            expected.insert("acknowledged".into(), json!(true));
+            expected.insert("status".into(), json!(success_status));
+        }
         let expected_output = Value::Object(expected);
         let transport = inspection.upstream.transport.clone();
         let method = inspection.upstream.method.clone().unwrap_or_default();
@@ -772,8 +798,12 @@ pub fn fixtures_document(pack_dir: &Path) -> Result<(Fixtures, Vec<String>)> {
                 &path,
                 &inspection,
                 &Value::Object(args.clone()),
-                &respond,
-                success_status,
+                MockReply {
+                    status: success_status,
+                    json: if empty { Value::Null } else { respond },
+                    empty,
+                    echo_id: false,
+                },
             )
         };
         // A declared preflight GET must be answered before the call exchange.
@@ -788,7 +818,8 @@ pub fn fixtures_document(pack_dir: &Path) -> Result<(Fixtures, Vec<String>)> {
                         form_contains: None,
                     },
                     respond: MockReply {
-                        status: success_status,
+                        empty: false,
+                        status: 200,
                         json: preflight_response(preflight, &Value::Object(args.clone()), &target),
                         echo_id: false,
                     },
@@ -890,8 +921,7 @@ fn http_exchanges(
     path: &str,
     inspection: &crate::providers::declarative::Inspection,
     args: &Value,
-    respond: &Value,
-    success_status: u16,
+    respond: MockReply,
 ) -> Vec<MockExchange> {
     let mut expect = MockExpect {
         method: method.to_owned(),
@@ -936,14 +966,7 @@ fn http_exchanges(
     if !form.is_empty() {
         expect.form_contains = Some(form);
     }
-    vec![MockExchange {
-        expect,
-        respond: MockReply {
-            status: success_status,
-            json: respond.clone(),
-            echo_id: false,
-        },
-    }]
+    vec![MockExchange { expect, respond }]
 }
 
 fn mcp_exchanges(
@@ -965,6 +988,7 @@ fn mcp_exchanges(
             form_contains: None,
         },
         respond: MockReply {
+            empty: false,
             status: 200,
             json: json!({"jsonrpc":"2.0","result":{"protocolVersion": inspection.upstream.protocol_version.clone().unwrap_or_default(), "capabilities":{"tools":{}}}}),
             echo_id: true,
@@ -983,6 +1007,7 @@ fn mcp_exchanges(
             form_contains: None,
         },
         respond: MockReply {
+            empty: false,
             status: 202,
             json: json!({}),
             echo_id: false,
@@ -1012,6 +1037,7 @@ fn mcp_exchanges(
             form_contains: None,
         },
         respond: MockReply {
+            empty: false,
             status: 200,
             json: json!({"jsonrpc":"2.0","result":{"content":[{"type":"text","text": text}]}}),
             echo_id: true,
