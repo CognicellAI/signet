@@ -700,6 +700,14 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
     write_mirror(&mirror, &bob.did, &bob.history)?;
     let http = include_bytes!("../../tests/fixtures/packs/stripe/stripe.refund.create.v1.json");
     install(&wd, &wallet, http).await?;
+    const ACK: &str = "stripe.refund.ack.v1";
+    let mut ack: Value = serde_json::from_slice(http)?;
+    ack["operation"] = json!(ACK);
+    for key in ["output_schema", "output_projection", "success_status"] {
+        ack.as_object_mut().unwrap().remove(key);
+    }
+    ack["response"] = json!({"body":"empty","success_status":[200]});
+    install(&wd, &wallet, &serde_json::to_vec(&ack)?).await?;
     const MCP_REFUND: &str = "stripe.refund.tool.v1";
     let mut mcp: Value = serde_json::from_slice(http)?;
     for (k, v) in [
@@ -744,6 +752,9 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
         .route("/v1/refunds", post(move |Form(form): Form<HashMap<String,String>>| async move {
             http_calls.fetch_add(1, Ordering::SeqCst);
             match form["charge"].as_str() {
+                "ch_ack" | "ch_legacyempty" => (StatusCode::OK, String::new()),
+                "ch_whitespace" => (StatusCode::OK, " ".to_owned()),
+                "ch_unexpected" => (StatusCode::ACCEPTED, String::new()),
                 "ch_http" => (StatusCode::UNPROCESSABLE_ENTITY, "upstream-private".to_owned()),
                 "ch_json" => (StatusCode::OK, "invalid JSON".to_owned()),
                 "ch_timeout" => std::future::pending().await,
@@ -800,6 +811,10 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
         (STRIPE_REFUND, "ch_json", Some("outcome_unknown"), 1),
         (MCP_REFUND, "ch_tool", Some("outcome_unknown"), 1),
         (STRIPE_REFUND, "ch_ok", None, 1),
+        (STRIPE_REFUND, "ch_legacyempty", Some("outcome_unknown"), 1),
+        (ACK, "ch_ack", None, 1),
+        (ACK, "ch_whitespace", Some("outcome_unknown"), 1),
+        (ACK, "ch_unexpected", Some("outcome_unknown"), 1),
     ] {
         let credential_handle = if op == OAUTH_REFUND {
             "alice-oauth"
@@ -870,6 +885,12 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
                 .execute(&db)
                 .await?;
             db.close().await;
+        }
+        if op == ACK {
+            let expected = reason
+                .is_none()
+                .then(|| json!({"status":200,"acknowledged":true}));
+            assert_eq!(decided.artifact, expected);
         }
         assert_eq!(decided.error.as_deref(), reason);
         assert_eq!(
