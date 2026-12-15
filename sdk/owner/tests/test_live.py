@@ -127,7 +127,7 @@ class WalletFixture:
         if grant_id is not None:
             payload["grant_id"] = grant_id
         else:
-            payload["jit_grant"] = {"reason": "Read fixture report", "requested_limit": calls, "requested_ttl_secs": 600}
+            payload["jit_grant"] = {"reason": "Read fixture report", "requested_budget_max": None, "requested_limit": calls, "requested_ttl_secs": 600}
         body = json.dumps({
             "id": nonce, "jsonrpc": "2.0", "method": "SendMessage",
             "params": {"message": {"role": "ROLE_USER", "messageId": nonce, "parts": [{"data": payload}]}},
@@ -191,7 +191,7 @@ def test_live_sdk_routes_and_restart(wallet):
             assert await owner.listings(wallet.agent_did) == [OPERATION]
             grant = await reviewed(owner, grant={
                 "agent_did": wallet.agent_did, "credential_handle": "fixture", "op": OPERATION,
-                "target": TARGET, "limit_calls": 2, "expires_at": int(time.time()) + 300,
+                "target": TARGET, "limit_calls": 2, "budget_max": None, "step_up": False, "expires_at": int(time.time()) + 300,
             })
             assert (await owner.grants())[0]["id"] == grant["id"]
             binding = {"policy_id": "cap", "policy_revision": "1"}
@@ -278,7 +278,9 @@ def test_playwright_pair_list_approve_revoke(wallet):
             task = wallet.invoke().json()["result"]["task"]
             assert task["status"]["state"] == "TASK_STATE_AUTH_REQUIRED"
             playwright.expect(page.get_by_text("https://requester.example.test")).to_be_visible()
-            playwright.expect(page.get_by_text("report.csv", exact=True)).to_be_visible()
+            # Review the immediate invocation and future grant scope separately.
+            playwright.expect(page.get_by_text("report.csv", exact=True)).to_have_count(2)
+            playwright.expect(page.get_by_text("Future access.key", exact=True)).to_be_visible()
             page.get_by_text("Narrow request").click()
             decision = page.locator("details").filter(has_text="Narrow request")
             decision.get_by_label("Provider credential").select_option("fixture")
@@ -309,6 +311,9 @@ def test_playwright_pair_list_approve_revoke(wallet):
             page.locator("#account").select_option("verify")
             page.locator('#target [data-name="channel"]').fill("C-incident")
             playwright.expect(page.locator("#freedom")).to_contain_text("text")
+            playwright.expect(page.locator("#calls")).to_have_value("1")
+            playwright.expect(page.locator("#always")).to_be_checked()
+            page.locator("#always").uncheck()
             page.locator("#calls").fill("2")
             page.locator("#zone").fill("America/Chicago")
             page.locator("#deadline").fill("2030-12-19T00:00")
@@ -335,6 +340,14 @@ def test_playwright_pair_list_approve_revoke(wallet):
             playwright.expect(page.locator("#outcomes")).to_contain_text("Allowed locally")
             page.locator("#prepare").click()
             playwright.expect(page.locator("#commit")).to_be_enabled()
+            page.locator("#unlimited-calls").check()
+            page.locator("#unlimited-time").check()
+            page.locator("#prepare").click()
+            playwright.expect(page.locator("#commit")).to_be_enabled()
+            page.locator("#commit").click()
+            playwright.expect(page.locator("#problem")).to_contain_text("Confirm each uncapped limit")
+            page.locator('input[data-consent][value="no_call_limit"]').check()
+            page.locator('input[data-consent][value="no_expiry"]').check()
             page.locator("#commit").click()
             playwright.expect(page.locator("#receipt")).to_contain_text("0 calls used")
             page.get_by_role("link", name="Give access").click()
@@ -343,6 +356,7 @@ def test_playwright_pair_list_approve_revoke(wallet):
             page.locator("#account").select_option("metered")
             page.locator('#target [data-name="max_amount_cents"]').fill("200000")
             page.locator('#target [data-name="currency"]').fill("usd")
+            page.locator("#always").uncheck()
             page.locator("#budget").fill("2000.00")
             page.locator("#calls").fill("2")
             page.locator("#deadline").fill("2030-12-19T00:00")
@@ -465,6 +479,8 @@ def test_terminal_approve_narrow_deny_and_revoke(wallet):
         terminal.sendline("a")
         terminal.expect("Credential handle >")
         terminal.sendline("fixture")
+        terminal.expect("Allow future calls")
+        terminal.sendline("n")
         terminal.expect("Approved")
 
         # A unique active grant is selected before scope, even for a JIT
@@ -488,6 +504,8 @@ def test_terminal_approve_narrow_deny_and_revoke(wallet):
         terminal.sendline("")
         terminal.expect("Duration in seconds")
         terminal.sendline("")
+        terminal.expect("Allow future calls")
+        terminal.sendline("n")
         terminal.expect("Approved")
 
         third = wallet.invoke(key="second.csv").json()["result"]["task"]["id"]
@@ -600,7 +618,7 @@ def test_private_network_review_dispatch_and_handoff(wallet, tls_provider, tmp_p
             await owner.connect(wallet.envelope())
             grant = await reviewed(owner, grant={
                 "agent_did": wallet.agent_did, "credential_handle": "git", "op": manifest["operation"],
-                "target": target, "limit_calls": 5, "expires_at": int(time.time()) + 600,
+                "target": target, "limit_calls": 5, "budget_max": None, "step_up": False, "expires_at": int(time.time()) + 600,
             })
 
             def invoke():
@@ -656,7 +674,7 @@ def test_private_network_review_dispatch_and_handoff(wallet, tls_provider, tmp_p
             assert (await owner.grants())[0]["used_calls"] == 2
             mcp_grant = await reviewed(owner, grant={
                 "agent_did": wallet.agent_did, "credential_handle": "git", "op": mcp["operation"],
-                "target": target, "limit_calls": 1, "expires_at": int(time.time()) + 600,
+                "target": target, "limit_calls": 1, "budget_max": None, "step_up": False, "expires_at": int(time.time()) + 600,
             })
             result = wallet.invoke(operation=mcp["operation"], grant_id=mcp_grant["id"],
                                    args=target | {"body": "hello"}).json()
@@ -697,7 +715,7 @@ def test_external_pack_owner_contract(wallet):
                     await client.add_account(account["handle"], account["credential"])
                     handles.add(account["handle"])
                 grant = {"agent_did":wallet.agent_did, "op":operation, "credential_handle":account["handle"],
-                         "limit_calls":2, "expires_at":int(time.time())+600, "target":fixture["grant"]["target"]}
+                         "limit_calls":2, "budget_max": None, "step_up": False, "expires_at":int(time.time())+600, "target":fixture["grant"]["target"]}
                 grant["attachments"] = [{"policy_id":f"review{n}","policy_revision":"1"}]
                 policy = dict(grant["attachments"][0], source=f'@effect("step_up") forbid(principal,action == Action::"{operation}",resource) when {{ !context.approved_step_ups.contains("review{n}@1") }};')
                 change = {"policy":policy,"grant":grant}
@@ -709,7 +727,8 @@ def test_external_pack_owner_contract(wallet):
                 assert candidate["if_approved"]["verdict"] == "allow"
                 plan = await client.prepare(change)
                 assert plan["review_digest"] == preview["review_digest"]
-                g = (await client.confirm(change, plan["review_digest"]))["issued"]
+                acks = {"0": ["no_budget_limit"]} if spec["meta"]["budget_field"] else {}
+                g = (await client.confirm(change, plan["review_digest"], acknowledgements=acks))["issued"]
                 assert g["manifest_sha256"] == spec["manifest_sha256"]
                 case["grant_id"] = g["id"]
                 live = (await client.simulate({}, [case]))["results"][0]["current"]

@@ -357,7 +357,21 @@ async fn validate(
 ) -> Response {
     answer(policy.validate(&st.service.registry()).map(|p| json!(p)))
 }
-async fn prepare(State(st): State<OwnerState>, Json(change): Json<authoring::Change>) -> Response {
+// Untagged simulations and nested consent maps otherwise collapse duplicate keys.
+struct ReviewedJson<T>(T);
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for ReviewedJson<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let parsed = crate::providers::declarative::document::Document::<false>::deserialize(d)?;
+        serde_json::from_value(parsed.0)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+async fn prepare(
+    State(st): State<OwnerState>,
+    Json(ReviewedJson(change)): Json<ReviewedJson<authoring::Change>>,
+) -> Response {
     let _guard = st.service.authoring_lock.lock().await;
     let ctx = authoring::ContextData {
         registry: &st.service.registry(),
@@ -368,7 +382,7 @@ async fn prepare(State(st): State<OwnerState>, Json(change): Json<authoring::Cha
 async fn confirm(
     State(st): State<OwnerState>,
     axum::Extension(trace): axum::Extension<TraceContext>,
-    Json(req): Json<authoring::Confirmation>,
+    Json(ReviewedJson(req)): Json<ReviewedJson<authoring::Confirmation>>,
 ) -> Response {
     let _guard = st.service.authoring_lock.lock().await;
     let ctx = authoring::ContextData {
@@ -452,7 +466,10 @@ struct WalletSimulation {
 // around a 64 KiB input and 16 KiB draft. The evaluator enforces both field caps.
 const MAX_SIMULATION_BODY_BYTES: usize = 512 * 1024;
 
-async fn simulate_policy(State(st): State<OwnerState>, Json(sim): Json<Simulation>) -> Response {
+async fn simulate_policy(
+    State(st): State<OwnerState>,
+    Json(ReviewedJson(sim)): Json<ReviewedJson<Simulation>>,
+) -> Response {
     let req = match sim {
         Simulation::Synthetic(req) => req,
         Simulation::Wallet(req) => {
@@ -769,6 +786,10 @@ async fn revoke_grant(
 
 #[derive(Serialize)]
 struct OwnerTask {
+    proposed_target: Option<Value>,
+    required_acknowledgements: Vec<String>,
+    metered: bool,
+    artifact_ttl_cap: Option<u64>,
     approval_current: bool,
     decision: Option<crate::pdp::LocalDecision>,
     #[serde(flatten)]
@@ -795,7 +816,50 @@ async fn list_tasks(State(st): State<OwnerState>, Query(filter): Query<TaskFilte
                 } else {
                     None
                 };
+                let meta = task
+                    .op
+                    .as_deref()
+                    .and_then(|op| registry.get(op).ok())
+                    .map(|a| a.meta());
+                let metered = meta.as_ref().is_some_and(|m| m.budget_field.is_some());
+                let artifact_ttl_cap = meta.and_then(|m| match m.boundary {
+                    crate::providers::EnforcementBoundary::TargetEnforced { max_ttl_secs } => {
+                        Some(max_ttl_secs)
+                    }
+                    _ => None,
+                });
+                let required_acknowledgements = task
+                    .jit_grant
+                    .as_ref()
+                    .filter(|_| pending && task.grant_id.is_none())
+                    .map(|j| {
+                        crate::policy::required_acknowledgements(
+                            j.requested_limit,
+                            j.requested_ttl_secs,
+                            j.requested_budget_max,
+                            metered,
+                        )
+                    })
+                    .unwrap_or_default();
+                let proposed_target = if pending && task.grant_id.is_none() {
+                    if task.action == "request_grant" {
+                        task.payload.get("args").cloned()
+                    } else {
+                        task.op
+                            .as_deref()
+                            .and_then(|op| registry.get(op).ok())
+                            .and_then(|adapter| {
+                                adapter.invocation_target(&task.payload["args"]).ok()
+                            })
+                    }
+                } else {
+                    None
+                };
                 rows.push(OwnerTask {
+                    proposed_target,
+                    required_acknowledgements,
+                    metered,
+                    artifact_ttl_cap,
                     approval_current,
                     approval_summary,
                     decision: task.decision.clone(),
@@ -812,7 +876,7 @@ async fn approve_task(
     State(st): State<OwnerState>,
     axum::Extension(trace): axum::Extension<TraceContext>,
     Path(id): Path<String>,
-    Json(approval): Json<TaskApproval>,
+    Json(ReviewedJson(approval)): Json<ReviewedJson<TaskApproval>>,
 ) -> Response {
     match st.service.approve_task_traced(&id, approval, &trace).await {
         Ok(task) => Json(task).into_response(),

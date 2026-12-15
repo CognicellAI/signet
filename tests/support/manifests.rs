@@ -80,7 +80,7 @@ async fn signed_bridge_approval_budget_preflight_digest_and_transfer() -> Result
     let target = json!({"owner":"acme","repo":"app","issue":42});
     svc.store.publish_policy("units",Some("rev1"),r#"@effect("step_up")
         forbid(principal,action,resource) when { context.cost.amount > 3 && !context.approved_step_ups.contains("units@rev1") };"#,true).await?;
-    let grant=svc.create_grant(&serde_json::from_value(json!({"agent_did":b.did,"credential_handle":"alice","op":COMMENT,"target":target,"limit_calls":10,"budget_max":8,"expires_at":identity::now()+600}))?).await?;
+    let grant=svc.create_grant(&serde_json::from_value(json!({"agent_did":b.did,"credential_handle":"alice","op":COMMENT,"target":target,"limit_calls":10,"budget_max":8,"step_up":false,"expires_at":identity::now()+600}))?).await?;
     assert_eq!(grant.manifest_sha256.as_deref(), Some(digest.as_str()));
     let base = format!("http://{}", spawn_public_a2a(svc.clone()).await?);
     let client = reqwest::Client::new();
@@ -833,10 +833,10 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
                     json!({"max_amount_cents":25,"currency":"usd"})
                 },
                 step_up: true,
-                limit_calls: 1,
+                limit_calls: Some(1),
                 budget_max: Some(25),
                 approval_ttl: 300,
-                expires_at: identity::now() + 600,
+                expires_at: Some(identity::now() + 600),
                 pinned_kid: None,
             })
             .await?;
@@ -1323,7 +1323,7 @@ async fn authenticated_catalog_is_wallet_caller_and_request_bound() -> Result<()
         let mut data = json!({"wallet_did":alice.did,"request_id":identity::nonce(),"action":"invoke",
             "op":operation["op"],"args":args});
         if jit {
-            data["jit_grant"] = json!({"reason":"Read the requested issue","requested_limit":2});
+            data["jit_grant"] = json!({"reason":"Read the requested issue","requested_limit":2,"requested_budget_max":null,"requested_ttl_secs":600});
         }
         json!({"jsonrpc":"2.0","id":identity::nonce(),"method":"SendMessage","params":{"message":{
             "role":"ROLE_USER","messageId":identity::nonce(),"parts":[{"data":data}]}}})
@@ -1345,7 +1345,17 @@ async fn authenticated_catalog_is_wallet_caller_and_request_bound() -> Result<()
     let approval: TaskApproval =
         serde_json::from_value(json!({"credential_handle":"alice","target":args,"step_up":false}))?;
     let completed = a
-        .approve_task(task["id"].as_str().unwrap(), approval)
+        .approve_task(
+            task["id"].as_str().unwrap(),
+            approval.reviewed(
+                &a.store
+                    .get_task(task["id"].as_str().unwrap())
+                    .await?
+                    .unwrap(),
+                identity::now(),
+                vec![],
+            )?,
+        )
         .await?;
     assert_eq!(completed.state, STATE_COMPLETED, "{:?}", completed.error);
     let get = json!({"jsonrpc":"2.0","id":"collect","method":"GetTask","params":{"id":task["id"]}});
@@ -1429,9 +1439,9 @@ async fn replacement_manifest_keeps_native_grant_history_portable() -> Result<()
                 op: COMMENT.into(),
                 target: json!({"owner":"example","repo":"demo","issue":7}),
                 pinned_kid: None,
-                limit_calls: 2,
+                limit_calls: Some(2),
                 budget_max: None,
-                expires_at: identity::now() + 3600,
+                expires_at: Some(identity::now() + 3600),
                 step_up: false,
                 approval_ttl: 300,
                 attachments: vec![],

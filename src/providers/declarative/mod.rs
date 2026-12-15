@@ -654,7 +654,7 @@ fn set_pointer(root: &mut Map<String, Value>, pointer: &str, v: Value) -> Result
 impl DeclarativeAdapter {
     pub fn parse(raw: &[u8]) -> Result<Self> {
         ensure!(raw.len() <= 128 * 1024, "manifest too large");
-        let document::Document(mut doc) = serde_json::from_slice(raw)?;
+        let document::Document(mut doc) = serde_json::from_slice::<document::Document>(raw)?;
         let digest = identity::sha256_hex(&serde_json_canonicalizer::to_vec(&doc)?);
         let response = ResponseContract::extract(&mut doc)?;
         let m: Manifest = serde_json::from_value(doc)?;
@@ -1068,7 +1068,8 @@ impl DeclarativeAdapter {
             let lookup = self
                 .authenticated_request(e.client().get(self.url(&f.path, args)?), c, e, h)
                 .await?;
-            let (_, doc) = response::read(e.send(lookup).await?, RESPONSE_LIMIT, None).await?;
+            let (_, doc) =
+                response::read(e.send_preflight(lookup).await?, RESPONSE_LIMIT, None).await?;
             for a in &f.assertions {
                 let observed = doc.pointer(&a.pointer).context("missing preflight field")?;
                 let limit = a

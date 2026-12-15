@@ -10,7 +10,8 @@ from signet_owner.review import PENDING, review_task
 
 def pending(**changes):
     return {
-        "id": "task", "state": PENDING, "op": "github.issue.comment.v1", "iss": "did:example:agent",
+        "jit_grant": {"reason":"post","requested_limit":1,"requested_budget_max":None,"requested_ttl_secs":600},
+        "required_acknowledgements": [], "id": "task", "state": PENDING, "op": "github.issue.comment.v1", "iss": "did:example:agent",
         "action": "invoke", "payload": {"args": {"body": "Post this comment"}}, "expires_utc": "decision deadline",
     } | changes
 
@@ -53,6 +54,7 @@ def test_standing_grant_review_uses_matched_scope_and_limits():
 def test_terminal_retries_local_input_and_reconciles_stale_decisions(monkeypatch, capsys):
     client = AsyncMock()
     task = pending()
+    monkeypatch.setattr(cli.time, "time", lambda: 123)
     async def events():
         yield {"kind": "reconcile", "tasks": [task], "recent_events": []}
     client.events = events
@@ -63,7 +65,7 @@ def test_terminal_retries_local_input_and_reconciles_stale_decisions(monkeypatch
     replies = iter(["a", "invalid", "n", "fixture", "nonnumeric", "a", "fixture", "d"])
     monkeypatch.setattr(cli, "prompt", lambda _: next(replies))
     asyncio.run(cli.watch(client))
-    client.approve.assert_awaited_once_with("task", {"credential_handle": "fixture"})
+    client.approve.assert_awaited_once_with("task", {"credential_handle": "fixture"}, acknowledgements=[], reviewed_at=123)
     client.tasks.assert_awaited_once_with(state=PENDING)
     client.deny.assert_awaited_once_with("next")
     output = capsys.readouterr()
@@ -81,7 +83,7 @@ def test_terminal_step_up_offers_only_supported_actions(monkeypatch):
         return next(replies)
 
     monkeypatch.setattr(cli, "prompt", answer)
-    outcome = asyncio.run(cli.prompt_decision(client, pending(grant_id="grant"), [], grant_available=True))
+    outcome = asyncio.run(cli.prompt_decision(client, pending(grant_id="grant"), [], grant_available=True, reviewed_at=123))
     assert outcome == "Approved"
     assert all("narrow" not in prompt for prompt in prompts)
     client.approve.assert_awaited_once_with("task", {})
@@ -95,7 +97,7 @@ def test_review_identifies_all_step_up_revisions_before_consent():
 def test_cli_no_implicit_review(monkeypatch):
     client = AsyncMock()
     client.__aenter__.return_value = client
-    client.prepare.return_value = {"review_digest": "digest", "references": []}
+    client.prepare.return_value = {"review_digest": "digest", "references": [], "required_acknowledgements": {}}
     monkeypatch.setattr(cli, "OwnerClient", lambda **kwargs: client)
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
     args = cli.command_parser().parse_args(["policies", "rm", "review"])
@@ -106,7 +108,7 @@ def test_cli_no_implicit_review(monkeypatch):
                                             "--confirm-delete", "review"])
     client.confirm.return_value = {}
     asyncio.run(cli.run(args))
-    client.confirm.assert_awaited_once_with({"delete":"review"}, "digest", confirm_delete="review")
+    client.confirm.assert_awaited_once_with({"delete":"review"}, "digest", confirm_delete="review", acknowledgements={})
 
 
 def test_checked_amounts_and_cutoffs():
@@ -147,3 +149,56 @@ def test_explanation_uses_recorded_units_and_skipped_revisions():
     assert rows["Evaluated revisions"] == "ask@1"
     assert "SECONDS" in rows["Budget"] and "BYTES" in rows["Budget"]
     assert "Cost" not in rows and "Total limit" not in rows
+
+
+def test_duplicate_grant_keys_cannot_be_collapsed_by_the_companion():
+    from signet_owner.authoring import read_json
+    with pytest.raises(ValueError, match="Duplicate"):
+        read_json('{"grant":{"limit_calls":1,"limit_calls":null}}')
+
+
+def test_terminal_standing_consent_requires_each_dimension(monkeypatch):
+    client = AsyncMock()
+    task = pending(jit_grant={"reason":"watch","requested_limit":None,"requested_budget_max":None,
+                              "requested_ttl_secs":None}, required_acknowledgements=["no_call_limit","no_expiry"])
+    for answers, expected in [(["n","y","n"],"Skipped"),(["n","y","y"],"Approved")]:
+        replies = iter(["a", "fixture", *answers])
+        monkeypatch.setattr(cli, "prompt", lambda _: next(replies))
+        assert asyncio.run(cli.prompt_decision(client, task, ["fixture"], grant_available=False, reviewed_at=123)) == expected
+    client.approve.assert_awaited_once_with("task", {"credential_handle":"fixture"},
+                                          acknowledgements=["no_call_limit","no_expiry"], reviewed_at=123)
+
+
+@pytest.mark.parametrize("metered", [False, True])
+def test_standing_explanations_keep_metering_and_usage(metered):
+    from signet_owner.review import explain
+    facts = {"limit_calls":None, "used_calls":9, "budget_max":None, "budget_spent":81 if metered else 0,
+             "cost":9 if metered else 0, "metered":metered, "unit":"units", "grant_unit":"units",
+             "expires_at":None, "evaluated_at":123}
+    rows = dict(explain({"verdict":"allow", "evidence":facts}))
+    assert rows["Deadline"] == "Until revoked"
+    assert rows["Calls remaining at evaluation"] == "No call limit"
+    if metered:
+        assert "81" in rows["Budget"] and "No budget limit" in rows["Budget"]
+    else:
+        assert rows["Budget"] == "Not metered"
+
+
+def test_delayed_terminal_confirmation_keeps_the_review_deadline(monkeypatch):
+    client = AsyncMock()
+    task = pending()
+    async def events():
+        yield {"kind":"reconcile", "tasks":[task], "recent_events":[]}
+    client.events = events
+    client.accounts.return_value = [{"handle":"fixture", "operations":[task["op"]]}]
+    client.agents.return_value = client.grants.return_value = []
+    answers = iter(["a", "fixture"])
+    clock = [100]
+    monkeypatch.setattr(cli.time, "time", lambda: clock[0])
+    def answer(_):
+        clock[0] += 20
+        return next(answers)
+    monkeypatch.setattr(cli, "prompt", answer)
+    asyncio.run(cli.watch(client))
+    assert clock[0] == 140
+    assert client.approve.await_args.kwargs["reviewed_at"] == 100

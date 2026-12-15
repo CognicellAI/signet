@@ -349,6 +349,28 @@ export class GatewayTransport implements A2aTransport {
   }
 }
 type Obj = Record<string, any>;
+
+export interface GrantRequest {
+  reason: string;
+  requested_limit: number | null;
+  requested_budget_max: number | null;
+  requested_ttl_secs: number | null;
+  step_up?: boolean;
+}
+// JSON.stringify converts non-finite numbers to null. Never turn invalid
+// input into a signed request for an uncapped grant.
+function checkedGrant(request: GrantRequest): GrantRequest {
+  if (typeof request?.reason !== "string" || !request.reason.trim())
+    throw new Error("Grant reason required");
+  for (const key of ["requested_limit", "requested_ttl_secs", "requested_budget_max"] as const) {
+    const value = request[key];
+    if (value !== null && (!Number.isSafeInteger(value) || value < 1 ||
+        (key === "requested_limit" && value > 100000)))
+      throw new Error("Invalid grant ceiling " + key);
+  }
+  return request;
+}
+
 export interface CardVerifier {
   inspect(wallet: string, endpoint: string): Promise<string>;
   wallet(
@@ -612,7 +634,7 @@ export class SignetClient {
     op: string,
     args: Obj,
     requestId: string,
-    options: { grantId?: string; jitGrant?: Obj } = {},
+    options: { grantId?: string; jitGrant?: GrantRequest } = {},
   ): AsyncGenerator<Obj> {
     if (!requestId) throw new Error("requestId required");
     const data: Obj = {
@@ -623,7 +645,7 @@ export class SignetClient {
       args,
     };
     if (options.grantId !== undefined) data.grant_id = options.grantId;
-    if (options.jitGrant !== undefined) data.jit_grant = options.jitGrant;
+    if (options.jitGrant !== undefined) data.jit_grant = checkedGrant(options.jitGrant);
     yield* this.streamRpc("SendStreamingMessage", {
       message: { messageId: requestId, role: "ROLE_USER", parts: [{ data }] },
     });
@@ -665,11 +687,22 @@ export class SignetClient {
     }
     return entries;
   }
+  async requestGrant(
+    op: string, target: Obj, requestId: string, jitGrant: GrantRequest,
+  ): Promise<Obj> {
+    if (!requestId) throw new Error("requestId required");
+    const data = { wallet_did: this.walletDid, request_id: requestId,
+      action: "request_grant", op, args: target, jit_grant: checkedGrant(jitGrant) };
+    const [result] = await this.rpc("SendMessage", {
+      message: { messageId: requestId, role: "ROLE_USER", parts: [{ data }] },
+    });
+    return result.task;
+  }
   async invoke(
     op: string,
     args: Obj,
     requestId: string,
-    options: { grantId?: string; jitGrant?: Obj } = {},
+    options: { grantId?: string; jitGrant?: GrantRequest } = {},
   ): Promise<Obj> {
     if (!requestId) throw new Error("requestId required");
     const data: Obj = {
@@ -680,7 +713,7 @@ export class SignetClient {
       args,
     };
     if (options.grantId !== undefined) data.grant_id = options.grantId;
-    if (options.jitGrant !== undefined) data.jit_grant = options.jitGrant;
+    if (options.jitGrant !== undefined) data.jit_grant = checkedGrant(options.jitGrant);
     const [result] = await this.rpc("SendMessage", {
       message: { messageId: requestId, role: "ROLE_USER", parts: [{ data }] },
     });

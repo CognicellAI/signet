@@ -32,6 +32,10 @@ when {
 #[derive(Default)]
 pub(super) struct Mock {
     purchases: AtomicUsize,
+    pause: AtomicBool,
+    first_effect: AtomicBool,
+    prepared: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
     revised: AtomicBool,
     removed: AtomicBool,
 }
@@ -120,7 +124,7 @@ impl CapabilityAdapter for Mock {
     async fn execute(
         &self,
         _: &dyn CustodyBackend,
-        _: &EgressClient,
+        egress: &EgressClient,
         _: &str,
         _: Option<&str>,
         target: &Value,
@@ -129,6 +133,15 @@ impl CapabilityAdapter for Mock {
     ) -> Result<DispatchResult> {
         self.validate_grant_target(target)?;
         self.validate_args(args)?;
+        if self.pause.swap(false, SeqCst) {
+            if self.first_effect.swap(false, SeqCst) {
+                egress.clone().begin_dispatch().await?;
+                self.purchases.fetch_add(1, SeqCst);
+            }
+            self.prepared.notify_one();
+            self.resume.notified().await;
+        }
+        egress.begin_dispatch().await?;
         self.purchases.fetch_add(1, SeqCst);
         Ok(DispatchResult {
             payload: json!({"receipt":"fixture"}),
@@ -338,7 +351,35 @@ async fn exercise(mock: Arc<Mock>) -> Result<()> {
         registry: &service.registry(),
         accounts: &service.custody.accounts().await,
     };
-    let grant = json!({"op":OP,"credential_handle":"personal","target":{"traveler":"owner"},"agent_did":agent.did,"limit_calls":2,"budget_max":200000,"expires_at":END});
+    let grant = json!({"op":OP,"credential_handle":"personal","target":{"traveler":"owner"},"agent_did":agent.did,"limit_calls":2,"budget_max":200000,"step_up":false,"expires_at":END});
+    for mask in 0..8 {
+        let mut draft = grant.clone();
+        let mut required = Vec::new();
+        for (bit, key, ack) in [
+            (1, "budget_max", "no_budget_limit"),
+            (2, "limit_calls", "no_call_limit"),
+            (4, "expires_at", "no_expiry"),
+        ] {
+            if mask & bit != 0 {
+                draft[key] = Value::Null;
+                required.push(ack);
+            }
+        }
+        let change = serde_json::from_value(json!({"grant":draft}))?;
+        let review = service.store.prepare(&ctx, &change).await?;
+        assert_eq!(review["errors"], json!([]));
+        let expected = if mask == 0 {
+            json!({})
+        } else {
+            json!({"0":required})
+        };
+        assert_eq!(review["required_acknowledgements"], expected);
+        let cases = serde_json::from_value::<Vec<Scenario>>(
+            json!([{"grant_id":"$new","args":quote("economy",5000)}]),
+        )?;
+        let simulation = service.store.preview(&ctx, &change, &cases).await?;
+        assert_eq!(simulation["results"][0]["candidate"]["verdict"], "allow");
+    }
     let pin = json!({"policy_id":"business-review","policy_revision":"1"});
     let mut pinned = grant.clone();
     pinned["attachments"] = json!([pin]);
@@ -522,7 +563,50 @@ async fn exercise(mock: Arc<Mock>) -> Result<()> {
             ["verdict"],
         "deny"
     );
-    publish(&service, freeze).await?;
+    // Pause between credential preparation and the irreversible effect.
+    // Release the reservation only if no effect has already been attempted.
+    for reason in ["deadline", "revocation", "partial", "policy"] {
+        let gid = new().await?;
+        mock.pause.store(true, SeqCst);
+        mock.first_effect.store(reason == "partial", SeqCst);
+        let interrupt = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), mock.prepared.notified())
+                .await
+                .unwrap();
+            match reason {
+                "deadline" => TEST_TIME.with(|t| t.set(t.get() + 3)),
+                "revocation" | "partial" => service.revoke_grant(&gid).await.unwrap(),
+                _ => {
+                    publish(&service, freeze.clone()).await.unwrap();
+                }
+            }
+            mock.resume.notify_one();
+        };
+        let (outcome, ()) = tokio::join!(buy(&gid, economy.clone()), interrupt);
+        assert_eq!(outcome?.state, crate::policy::STATE_FAILED, "{reason}");
+        assert_eq!(
+            mock.purchases.load(SeqCst),
+            if matches!(reason, "partial" | "policy") {
+                5
+            } else {
+                4
+            }
+        );
+        let row = service
+            .list_grants()
+            .await?
+            .into_iter()
+            .find(|g| g.id == gid)
+            .unwrap();
+        assert_eq!(
+            (row.used_calls, row.budget_spent),
+            if reason == "partial" {
+                (1, 5000)
+            } else {
+                (0, 0)
+            }
+        );
+    }
     assert!(buy(id, business.clone()).await.is_err());
     publish(&service,json!({"policy":{"policy_id":"freeze","enabled":false,"source":"forbid(principal,action,resource);"}})).await?;
     let bound: Publication = serde_json::from_value(
@@ -558,6 +642,6 @@ async fn exercise(mock: Arc<Mock>) -> Result<()> {
     assert!(buy(id, business.clone()).await.is_err());
     TEST_TIME.with(|t| t.set(END));
     assert!(invoke(&next, &agent, Some(id), economy).await.is_err());
-    assert_eq!(mock.purchases.load(SeqCst), 4);
+    assert_eq!(mock.purchases.load(SeqCst), 5);
     Ok(())
 }

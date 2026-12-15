@@ -10,7 +10,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import pytest
-from quickstart import local_wallet, pair
+from quickstart import reviewed_approval, local_wallet, pair
 from signet_client import RpcError
 
 
@@ -42,8 +42,8 @@ async def test_approval_idempotency_stream_and_strict_integers():
         (key,) = operation["input_schema"]["required"]
         jit = {
             "reason": "Bounded read",
-            "requested_limit": 2.0,
-            "requested_ttl_secs": 300.0,
+            "requested_budget_max": None, "requested_limit": 2,
+            "requested_ttl_secs": 300,
         }
         rid = str(uuid4())
         pending = await client.invoke(op, {key: 7.0}, request_id=rid, jit_grant=jit)
@@ -60,11 +60,11 @@ async def test_approval_idempotency_stream_and_strict_integers():
             (
                 await owner.post(
                     f"tasks/{pending.task_id}/approve",
-                    json={
+                    json=await reviewed_approval(owner, pending.task_id, {
                         "credential_handle": "demo",
                         "limit_calls": 2,
                         "step_up": False,
-                    },
+                    }),
                 )
             ).raise_for_status()
             updates = await asyncio.wait_for(_collect(events), 5)
@@ -78,7 +78,7 @@ async def test_approval_idempotency_stream_and_strict_integers():
             request_id=rid,
             jit_grant={
                 "reason": "Bounded read",
-                "requested_limit": 2,
+                "requested_budget_max": None, "requested_limit": 2,
                 "requested_ttl_secs": 300,
             },
         )
@@ -90,6 +90,19 @@ async def test_approval_idempotency_stream_and_strict_integers():
 
         second = await client.invoke(op, {key: 7}, request_id=str(uuid4()))
         assert second.artifact == {"reads": 2, "status": "available"}
+
+        grant_id = str(uuid4())
+        request = {"reason":"Watch a separate resource", "requested_limit":None,
+                   "requested_ttl_secs":None, "requested_budget_max":None}
+        pending_grant = await client.request_grant(op, {key: 9}, request_id=grant_id, jit_grant=request)
+        assert pending_grant.state == "TASK_STATE_AUTH_REQUIRED"
+        tasks = (await owner.get("tasks")).raise_for_status().json()["tasks"]
+        review = next(t for t in tasks if t["id"] == pending_grant.task_id)
+        assert review["required_acknowledgements"] == ["no_call_limit", "no_expiry"]
+        (await owner.post(f"tasks/{pending_grant.task_id}/deny")).raise_for_status()
+        replay_grant = await client.request_grant(op, {key: 9}, request_id=grant_id, jit_grant=request)
+        assert replay_grant.task_id == pending_grant.task_id
+        assert replay_grant.state == "TASK_STATE_REJECTED"
 
         disconnect = "agents/" + quote(signer.agent_did, safe="") + "/disconnect"
         (await owner.post(disconnect)).raise_for_status()
@@ -114,15 +127,15 @@ async def test_provider_outcome_and_expired_artifact():
         (operation,) = await client.discover(history)
         (key,) = operation["input_schema"]["required"]
         op, rid = operation["op"], str(uuid4())
-        jit = {"reason": "Read resource 8"}
+        jit = {"reason": "Read resource 8","requested_limit":1,"requested_ttl_secs":300,"requested_budget_max":None}
         pending = await client.invoke(op, {key: 8}, request_id=rid, jit_grant=jit)
         (
             await owner.post(
                 f"tasks/{pending.task_id}/approve",
-                json={
+                json=await reviewed_approval(owner, pending.task_id, {
                     "credential_handle": "demo",
                     "limit_calls": 1,
-                },
+                }),
             )
         ).raise_for_status()
         failed = await client.get_task(pending.task_id)
@@ -138,7 +151,7 @@ async def test_provider_outcome_and_expired_artifact():
             "credential_handle": "fixture-s3",
             "op": op,
             "target": args,
-            "limit_calls": 1,
+            "limit_calls": 1, "budget_max": None,
             "step_up": False,
             "expires_at": expires_at,
         }}

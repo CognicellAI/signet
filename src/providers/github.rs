@@ -206,6 +206,7 @@ impl CapabilityAdapter for GithubCommentAdapter {
         .await
         .context(super::BeforeDispatch("pre_dispatch_failure"))?;
 
+        egress.begin_dispatch().await?;
         let reply = egress
             .client()
             .execute(req)

@@ -75,6 +75,8 @@ class WalletOperation(LongRunningFunctionTool):
             jit = {
                 "reason": "Run the selected operation",
                 "requested_limit": self.jit_limit,
+                "requested_budget_max": None,
+                "requested_ttl_secs": 900,
             }
         try:
             task = await client.invoke(

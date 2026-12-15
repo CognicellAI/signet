@@ -20,7 +20,7 @@ from google.adk.agents import LlmAgent
 from google.adk.models import LlmResponse
 from google.adk.runners import InMemoryRunner
 from google.genai import types
-from quickstart import local_wallet, pair, parser
+from quickstart import reviewed_approval, local_wallet, pair, parser
 from signet_adk import SignetToolset, WalletBinding, result_for_tool
 from signet_client import SignetClient
 from signet_client.client import RpcError
@@ -119,7 +119,7 @@ async def exercise(client, history, owner, checks):
     async def approve():
         response = await owner.post(
             f"tasks/{task_id}/approve",
-            json={"credential_handle": "demo", "limit_calls": 2, "step_up": False},
+            json=await reviewed_approval(owner, task_id, {"credential_handle": "demo", "limit_calls": 2, "step_up": False}),
         )
         response.raise_for_status()
 

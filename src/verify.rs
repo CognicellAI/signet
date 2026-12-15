@@ -363,18 +363,30 @@ async fn run_case_inner(
         .connect_account(op.account.handle.clone(), credential)
         .await?;
     pair_agent(&service, &agent).await?;
-    let grant = service
-        .create_grant(&serde_json::from_value(serde_json::json!({
-            "agent_did": agent.did,
-            "credential_handle": op.account.handle,
-            "op": adapter.operation(),
-            "target": op.grant.target,
-            "limit_calls": op.grant.limit_calls,
-            "budget_max": op.grant.budget_max,
-            "expires_at": identity::now() + op.grant.expires_in_secs,
-            "step_up": case.step_up.unwrap_or(op.grant.step_up),
-        }))?)
+    // The fixture describes authority for this isolated, disposable wallet.
+    let ctx = crate::policy::authoring::ContextData {
+        registry: &service.registry(),
+        accounts: &service.custody.accounts().await,
+    };
+    let draft = serde_json::json!({"grant":{
+        "agent_did": agent.did,
+        "credential_handle": op.account.handle,
+        "op": adapter.operation(),
+        "target": op.grant.target,
+        "limit_calls": op.grant.limit_calls,
+        "budget_max": op.grant.budget_max,
+        "expires_at": identity::now() + op.grant.expires_in_secs,
+        "step_up": case.step_up.unwrap_or(op.grant.step_up),
+    }});
+    let review = service
+        .store
+        .prepare(&ctx, &serde_json::from_value(draft.clone())?)
         .await?;
+    let (committed,result)=service.store.confirm(&ctx,&serde_json::from_value(serde_json::json!({
+        "change":draft,"review_digest":review["review_digest"],"acknowledgements":review["required_acknowledgements"]
+    }))?).await?;
+    ensure!(committed, "invalid fixture grant: {}", result["errors"]);
+    let grant: crate::policy::GrantSummary = serde_json::from_value(result["issued"].clone())?;
     ensure!(
         grant.manifest_sha256.as_deref() == adapter.manifest_digest(),
         "grant did not pin the expected manifest digest"

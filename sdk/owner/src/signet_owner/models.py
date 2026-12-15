@@ -130,9 +130,9 @@ class NewGrant(TypedDict):
     credential_handle: str
     op: str
     target: Document
-    limit_calls: int
-    expires_at: int
-    budget_max: NotRequired[int]
+    limit_calls: int | None
+    expires_at: int | None
+    budget_max: int | None
     pinned_kid: NotRequired[str]
     step_up: NotRequired[bool]
     approval_ttl: NotRequired[int]
@@ -147,18 +147,23 @@ class Grant(NewGrant):
     used_calls: int
     budget_spent: int
     revoked: bool
-    expires_utc: str
+    expires_utc: str | None
     version: int
 
 
 class JitRequest(TypedDict):
     reason: str
-    requested_limit: int
-    requested_budget_max: NotRequired[int]
-    requested_ttl_secs: int
+    requested_limit: int | None
+    requested_budget_max: int | None
+    requested_ttl_secs: int | None
 
 
 class Task(TypedDict):
+    proposed_target: Document | None
+    canonical_request_digest: str
+    required_acknowledgements: list[str]
+    metered: bool
+    artifact_ttl_cap: int | None
     approval_current: NotRequired[bool]
     decision: NotRequired[Document | None]
     id: str
@@ -178,6 +183,8 @@ class Task(TypedDict):
 
 
 class Approval(TypedDict, total=False):
+    attachments: list[Binding]
+    consent: Document
     credential_handle: str
     target: Document
     limit_calls: int

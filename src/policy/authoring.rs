@@ -160,6 +160,8 @@ pub struct Confirmation {
     pub change: Change,
     pub review_digest: String,
     pub confirm_delete: Option<String>,
+    #[serde(default)]
+    pub acknowledgements: BTreeMap<String, Vec<String>>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -243,7 +245,12 @@ impl AuthoringStore for SqlitePolicyStore {
             return Ok(false);
         }
         let mut tx = self.pool.begin().await?;
-        if previous.wallet_policy_epoch != pdp_store::policy_revision(&mut tx).await? {
+        let agent = Self::connected_agent(&mut tx, &task.iss).await?;
+        let kid = task.caller_kid.as_deref().context("missing caller key")?;
+        if !agent.projection.auth_keys.contains_key(kid)
+            || task.agent_version != agent.summary.version_id
+            || previous.wallet_policy_epoch != pdp_store::policy_revision(&mut tx).await?
+        {
             return Ok(false);
         }
         if let Some(id) = &task.grant_id {
@@ -255,11 +262,6 @@ impl AuthoringStore for SqlitePolicyStore {
                 || previous.selected_grant_id.as_ref() != Some(id)
                 || grant.manifest_sha256.as_deref() != adapter.manifest_digest()
             {
-                return Ok(false);
-            }
-            let agent = Self::connected_agent(&mut tx, &task.iss).await?;
-            let kid = task.caller_kid.as_deref().context("missing caller key")?;
-            if !agent.projection.auth_keys.contains_key(kid) {
                 return Ok(false);
             }
             let epoch = self.grant_epoch(&mut tx, &task.iss, op).await?;
@@ -307,6 +309,10 @@ impl AuthoringStore for SqlitePolicyStore {
             return Ok((false, plan.review));
         }
         ensure!(
+            json!(req.acknowledgements) == plan.review["required_acknowledgements"],
+            "confirm each unlimited grant dimension"
+        );
+        ensure!(
             req.change.delete == req.confirm_delete,
             "type the exact policy ID to delete"
         );
@@ -346,11 +352,11 @@ impl AuthoringStore for SqlitePolicyStore {
             pdp_store::bump_policy_revision(&mut tx).await?;
         }
         if let Some(g) = plan.issued {
-            ensure!(g.expires_at > now, "expired grant");
+            ensure!(g.expires_at.is_none_or(|e| e > now), "expired grant");
             g.insert(&mut tx, now).await?;
         }
         for g in plan.changed {
-            let rows=sqlx::query("UPDATE grants SET version=?,attachments=?,permit_source=?,permit_digest=?,updated_at=? WHERE wallet_scid=? AND id=? AND version=? AND expires_at>? AND revoked=0")
+            let rows=sqlx::query("UPDATE grants SET version=?,attachments=?,permit_source=?,permit_digest=?,updated_at=? WHERE wallet_scid=? AND id=? AND version=? AND (expires_at IS NULL OR expires_at>?) AND revoked=0")
                 .bind(g.version).bind(serde_json::to_string(&g.attachments)?).bind(&g.permit_source).bind(&g.permit_digest).bind(now).bind(&self.wallet_scid).bind(&g.id).bind(g.version-1).bind(now).execute(&mut *tx).await?;
             ensure!(rows.rows_affected() == 1, "stale grant");
         }
@@ -478,7 +484,10 @@ impl SqlitePolicyStore {
                 .iter_mut()
                 .find(|g| g.id == row.grant_id)
                 .context("unknown grant")?;
-            if grant.version != row.grant_revision || grant.revoked || grant.expires_at <= now {
+            if grant.version != row.grant_revision
+                || grant.revoked
+                || grant.expires_at.is_some_and(|e| e <= now)
+            {
                 errors.push(
                     "Grant revision changed, expired or revoked. Select active grants again.",
                 );
@@ -544,7 +553,7 @@ impl SqlitePolicyStore {
                 prior.agent_did == g.agent_did
                     && prior.op == g.op
                     && !prior.revoked
-                    && prior.expires_at > now
+                    && prior.expires_at.is_none_or(|e| e > now)
             }) {
                 warnings.push("Overlapping grants. The caller must select a grant ID. Balances cannot be combined.");
             }
@@ -567,7 +576,7 @@ impl SqlitePolicyStore {
             .iter()
             .filter(|g| {
                 !g.revoked
-                    && g.expires_at > now
+                    && g.expires_at.is_none_or(|e| e > now)
                     && (wide_changed
                         || changed.iter().any(|r| r.id == g.id)
                         || issued.as_ref().is_some_and(|i| i.id == g.id))
@@ -589,13 +598,32 @@ impl SqlitePolicyStore {
             .collect::<Vec<_>>();
         let inactive = current
             .iter()
-            .filter(|g| g.revoked || g.expires_at <= now)
+            .filter(|g| g.revoked || g.expires_at.is_some_and(|e| e <= now))
             .map(|g| &g.id)
             .collect::<Vec<_>>();
         let identities=sqlx::query_as::<_,(String,String,bool,bool,Option<String>,Option<String>)>(
             "SELECT did,projection_json,connected,deactivated,app_origin,account_label FROM agents ORDER BY did"
         ).fetch_all(&mut **tx).await?;
+        let mut required = BTreeMap::new();
+        let mut limits = Vec::new();
+        for (position, g) in issued.iter().chain(changed.iter()).enumerate() {
+            let meta = registry.get(&g.op)?.meta();
+            let metered = meta.budget_field.is_some();
+            let acks =
+                required_acknowledgements(g.limit_calls, g.expires_at, g.budget_max, metered);
+            if !acks.is_empty() {
+                required.insert(position.to_string(), acks);
+            }
+            limits.push(json!({"position":position,"grant_id":g.id,"calls":g.limit_calls.map_or(json!("No call limit"),|v|json!(v)),
+                "expiry":g.expires_utc.as_ref().map_or(json!("Until revoked"),|v|json!(v)),
+                "budget":g.budget_max.map_or(if metered{json!("No budget limit")}else{json!("Not metered")},|v|json!(v)),
+                "boundary":meta.boundary}));
+        }
+        if !required.is_empty() {
+            warnings.push("Uncapped access can repeat until another limit intervenes or you revoke it. Revocation cannot undo writes or recall issued artifacts.");
+        }
         let mut review = json!({
+            "required_acknowledgements":required,"limit_review":limits,
             "change":change, "agent":agent,
             "before":{"policies":before.policies,"grants":current},
             "after":{"policies":after,"grants":candidate},

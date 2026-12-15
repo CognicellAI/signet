@@ -69,7 +69,7 @@ try {
   const pending = await client.invoke(op.op, { id: 7 }, randomUUID(), {
     jitGrant: {
       reason: "Gateway simulator",
-      requested_limit: 2,
+      requested_budget_max: null, requested_limit: 2,
       requested_ttl_secs: 300,
     },
   });

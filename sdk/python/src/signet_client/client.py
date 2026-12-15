@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass
 from uuid import uuid4
+from typing import TypedDict, NotRequired
 
 import httpx
 
@@ -16,6 +17,14 @@ from .verifier import (
     discovery_extension,
     validate_catalog,
 )
+
+
+class GrantRequest(TypedDict):
+    reason: str
+    requested_limit: int | None
+    requested_budget_max: int | None
+    requested_ttl_secs: int | None
+    step_up: NotRequired[bool]
 
 
 class RpcError(Exception):
@@ -164,13 +173,20 @@ class SignetClient:
         args: dict,
         *,
         request_id: str,
-        jit_grant: dict | None = None,
+        jit_grant: GrantRequest | None = None,
         grant_id: str | None = None,
     ) -> TaskOutcome:
+        return await self._send("invoke", op, args, request_id, jit_grant, grant_id)
+
+    async def request_grant(self, op: str, target: dict, *, request_id: str,
+                            jit_grant: GrantRequest) -> TaskOutcome:
+        return await self._send("request_grant", op, target, request_id, jit_grant, None)
+
+    async def _send(self, action, op, args, request_id, jit_grant, grant_id):
         data = {
             "wallet_did": self.wallet_did,
             "request_id": request_id,
-            "action": "invoke",
+            "action": action,
             "op": op,
             "args": args,
         }

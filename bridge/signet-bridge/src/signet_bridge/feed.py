@@ -52,6 +52,7 @@ def render(
     """Use the wallet's summary, never fall back to raw request arguments."""
     safe_task = dict(task)
     safe_task["payload"] = {}
+    safe_task.pop("proposed_target", None)
     if task.get("jit_grant"):
         safe_task["jit_grant"] = {
             k: v for k, v in task["jit_grant"].items() if k != "reason"

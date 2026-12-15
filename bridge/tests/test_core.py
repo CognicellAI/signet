@@ -203,3 +203,24 @@ def test_budget_narrowing_requires_an_existing_requested_budget(tmp_path):
         assert not wallet.calls
         bridge.close()
     asyncio.run(run())
+
+
+def test_bridge_requires_narrowing_or_owner_review_for_uncapped_dimensions(tmp_path):
+    async def run():
+        wallet = Wallet()
+        wallet.task.update(
+            jit_grant={"reason": "read", "requested_limit": None, "requested_budget_max": None,
+                       "requested_ttl_secs": None},
+            required_acknowledgements=["no_call_limit", "no_expiry"],
+        )
+        bridge = Bridge(wallet, tmp_path / "state", "full")
+        bridge.bind("slack", "channel", "owner", wallet.task["iss"], "account")
+        with pytest.raises(BridgeError, match="Narrow all"):
+            await bridge.issue("slack", "channel", "owner", "task", "approve_one")
+        first, *_ = await bridge.issue("slack", "channel", "owner", "task", "request_narrow")
+        second, *_ = await bridge.confirm(first, "slack", "channel", "owner",
+                                         {"limit_calls": 1, "expires_in": 60})
+        await bridge.decide(second, "slack", "channel", "owner")
+        assert wallet.calls == [("task", {"credential_handle":"account", "limit_calls":1, "expires_in":60})]
+        bridge.close()
+    asyncio.run(run())

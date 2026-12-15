@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from quickstart import local_wallet, pair
+from quickstart import reviewed_approval, local_wallet, pair
 from signet_client.signer import b64
 
 
@@ -90,7 +90,7 @@ async def test_mcp_and_typescript_share_grant_and_recover_same_task():
             rid = str(uuid4())
             jit = {
                 "reason": "Read status twice",
-                "requested_limit": 3,
+                "requested_budget_max": None, "requested_limit": 3,
                 "requested_ttl_secs": 300,
             }
             args = {"args": {"id": 7}, "request_id": rid, "jit_grant": jit}
@@ -100,11 +100,11 @@ async def test_mcp_and_typescript_share_grant_and_recover_same_task():
             (
                 await owner.post(
                     f"tasks/{task}/approve",
-                    json={
+                    json=await reviewed_approval(owner, task, {
                         "credential_handle": "demo",
                         "limit_calls": 3,
                         "step_up": False,
-                    },
+                    }),
                 )
             ).raise_for_status()
             completed = (
@@ -234,7 +234,7 @@ async def test_mcp_task_approval_resume_against_wallet():
                         "args": {"id": 7},
                         "jit_grant": {
                             "reason": "Fixture task approval",
-                            "requested_limit": 1,
+                            "requested_budget_max": None, "requested_limit": 1,
                             "requested_ttl_secs": 300,
                         },
                     },
@@ -265,11 +265,11 @@ async def test_mcp_task_approval_resume_against_wallet():
             (
                 await owner.post(
                     f"tasks/{wid}/approve",
-                    json={
+                    json=await reviewed_approval(owner, wid, {
                         "credential_handle": "demo",
                         "limit_calls": 1,
                         "step_up": False,
-                    },
+                    }),
                 )
             ).raise_for_status()
             result = await request(5, "tasks/result", {"taskId": task_id})
@@ -358,7 +358,7 @@ async def test_claude_registration_config_drives_real_mcp_call():
                     "args": {"id": 7},
                     "jit_grant": {
                         "reason": "Claude registration probe",
-                        "requested_limit": 1,
+                        "requested_budget_max": None, "requested_limit": 1,
                         "requested_ttl_secs": 300,
                     },
                 }
@@ -367,11 +367,11 @@ async def test_claude_registration_config_drives_real_mcp_call():
                 (
                     await owner.post(
                         f"tasks/{pending['task_id']}/approve",
-                        json={
+                        json=await reviewed_approval(owner, pending['task_id'], {
                             "credential_handle": "demo",
                             "limit_calls": 1,
                             "step_up": False,
-                        },
+                        }),
                     )
                 ).raise_for_status()
                 result = (

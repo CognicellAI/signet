@@ -116,7 +116,7 @@ pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: boo
     let wallet_did = key.did.clone();
     let wallet_scid = scid.clone();
     let bundle = Bundle {
-        version: 3,
+        version: 4,
         kind: if handoff { "handoff" } else { "backup" }.into(),
         wallet: key.did.clone(),
         wallet_scid: scid,
@@ -171,7 +171,7 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     .await??;
     let b: Bundle = serde_json::from_slice(&plain)?;
     ensure!(
-        b.version == 3 && matches!(b.kind.as_str(), "backup" | "handoff"),
+        b.version == 4 && matches!(b.kind.as_str(), "backup" | "handoff"),
         "unsupported transfer format"
     );
     ensure!(

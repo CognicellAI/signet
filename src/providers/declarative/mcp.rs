@@ -142,7 +142,7 @@ pub async fn open_session<F: std::future::Future<Output = Result<Request>> + Sen
     let init = post().json(&json!({"jsonrpc":"2.0","id":id,"method":"initialize",
             "params":{"protocolVersion":version,"capabilities":{},"clientInfo":{
                 "name":"signet","version":env!("CARGO_PKG_VERSION")}}}));
-    let response = e.send(authenticate(init).await?).await?;
+    let response = e.send_preflight(authenticate(init).await?).await?;
     let mut session = response.headers().get(SESSION).cloned();
     let reply = rpc_result(response, &id).await?;
     ensure!(
@@ -161,7 +161,7 @@ pub async fn open_session<F: std::future::Future<Output = Result<Request>> + Sen
         value.set_sensitive(true);
         note = note.header(SESSION, value.clone());
     }
-    let ack = e.send(authenticate(note).await?).await?;
+    let ack = e.send_preflight(authenticate(note).await?).await?;
     ensure!(
         ack.status() == reqwest::StatusCode::ACCEPTED,
         "MCP initialization failed"

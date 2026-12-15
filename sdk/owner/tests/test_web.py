@@ -107,7 +107,7 @@ def test_steps_with_existing_grants_discovery_listings_and_revocation_notice():
         assert "Unknown" in inbox and "999" not in inbox and "2 / 3" not in inbox
         csrf = re.search(r'name="csrf" value="([^"]+)"', inbox)[1]
         response = browser.post("/actions/narrow", headers=headers,
-                                data={"csrf": csrf, "identifier": task["id"], "limit_calls": "1"})
+                                data={"csrf": csrf, "identifier": task["id"], "limit_calls": "1", "reviewed_at": "1"})
         assert response.status_code == 400 and "Standing grants" in response.text
         picker = browser.get("/agents", params={"did": agent["did"]}).text
         assert "stripe.refund.create.v1" in picker and "ineligible.op" not in picker

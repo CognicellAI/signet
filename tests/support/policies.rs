@@ -67,9 +67,9 @@ impl PolicyWallet {
                 credential_handle: "s3".into(),
                 op: PRESIGN_GET.into(),
                 target: json!({"bucket":"test-bucket","key":key}),
-                limit_calls: 20,
+                limit_calls: Some(20),
                 budget_max: None,
-                expires_at: identity::now() + 600,
+                expires_at: Some(identity::now() + 600),
                 step_up,
                 approval_ttl: 300,
             })
@@ -504,9 +504,9 @@ async fn authzen_v1_conformance_fail_closed_narrowing_and_concurrent_reservation
             credential_handle: "stripe".into(),
             op: STRIPE_REFUND.into(),
             target: json!({"charge":"ch_fixture","currency":"usd","max_amount_cents":1000}),
-            limit_calls: 2,
+            limit_calls: Some(2),
             budget_max: Some(1000),
-            expires_at: identity::now() + 600,
+            expires_at: Some(identity::now() + 600),
             step_up: false,
             approval_ttl: 300,
         })
@@ -1157,9 +1157,9 @@ async fn tuned_amount_policy_simulation_matches_live_decision() -> Result<()> {
             credential_handle: "stripe".into(),
             op: STRIPE_REFUND.into(),
             target: json!({"charge":"ch_fixture","currency":"usd","max_amount_cents":1000}),
-            limit_calls: 2,
+            limit_calls: Some(2),
             budget_max: Some(1000),
-            expires_at: identity::now() + 600,
+            expires_at: Some(identity::now() + 600),
             step_up: false,
             approval_ttl: 300,
         })
@@ -1357,9 +1357,11 @@ async fn incompatible_schema_preserves_existing_rows() -> Result<()> {
         .await?;
     for (version, statement) in [
         (0, "PRAGMA user_version = 0"),
-        (19, "PRAGMA user_version = 19"),
+        (20, "PRAGMA user_version = 20"),
+        (21, "PRAGMA user_version = 21"),
     ] {
         sqlx::query(statement).execute(&db).await?;
+        let untouched = std::fs::read(&path)?;
         let result = signet_core::policy::SqlitePolicyStore::open(
             &path,
             "wallet".into(),
@@ -1374,6 +1376,12 @@ async fn incompatible_schema_preserves_existing_rows() -> Result<()> {
                 .to_string()
                 .contains("incompatible policy database")
         );
+        assert!(
+            signet_core::policy::SqlitePolicyStore::read_registry(&path)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path)?, untouched);
         assert_eq!(
             sqlx::query_scalar::<_, String>("SELECT id FROM grants")
                 .fetch_one(&db)
@@ -1392,11 +1400,14 @@ async fn incompatible_schema_preserves_existing_rows() -> Result<()> {
 
 impl PolicyWallet {
     async fn proposed(&self, id: &str, action: &str) -> Result<Value> {
+        self.propose_limits(id,action,json!({"reason":"review","requested_budget_max":null,"requested_limit":3,"requested_ttl_secs":600})).await
+    }
+    async fn propose_limits(&self, id: &str, action: &str, limits: Value) -> Result<Value> {
         let (_, body)=self.rpc("SendMessage",id,json!({"message":{
             "messageId":id,"role":"ROLE_USER","parts":[{"data":{
                 "wallet_did":self.service.store.wallet_did(),"request_id":id,"action":action,
                 "op":PRESIGN_GET,"args":{"bucket":"test-bucket","key":"status"},
-                "jit_grant":{"reason":"review","requested_limit":3,"requested_ttl_secs":600}
+                "jit_grant":limits
             }}]
         }})).await?;
         Ok(body)
@@ -1407,7 +1418,7 @@ impl PolicyWallet {
 async fn jit_reviews_matching_invocation_rules_before_consent() -> Result<()> {
     let w = PolicyWallet::open(EgressClient::hardened()?).await?;
     w.publish("review",r#"@effect("step_up") forbid(principal,action,resource)
-        when { context.phase == "invoke" && resource.limit_calls > 1 && !context.approved_step_ups.contains("review@1") };"#).await?;
+        when { context.phase == "invoke" && resource has limit_calls && resource.limit_calls > 1 && !context.approved_step_ups.contains("review@1") };"#).await?;
     let body = w.proposed("jit-review", "invoke").await?;
     let task = &body["result"]["task"];
     assert_eq!(task["status"]["state"], STATE_AUTH_REQUIRED, "{body}");
@@ -1431,7 +1442,12 @@ async fn jit_reviews_matching_invocation_rules_before_consent() -> Result<()> {
             TaskApproval {
                 credential_handle: Some("s3".into()),
                 ..Default::default()
-            },
+            }
+            .reviewed(
+                &w.service.store.get_task(id).await?.unwrap(),
+                identity::now(),
+                vec![],
+            )?,
         )
         .await?;
     assert_eq!(approved.state, STATE_COMPLETED);
@@ -1445,7 +1461,7 @@ async fn issuance_checks_requested_and_owner_selected_grant_entities() -> Result
     w.publish(
         "limits",
         r#"@reason("invalid_limit") forbid(principal,action,resource)
-        when {resource.limit_calls == 2 || resource.limit_calls > 3};"#,
+        when {resource has limit_calls && (resource.limit_calls == 2 || resource.limit_calls > 3)};"#,
     )
     .await?;
     w.publish(
@@ -1463,7 +1479,18 @@ async fn issuance_checks_requested_and_owner_selected_grant_entities() -> Result
         ..Default::default()
     };
     let id = task["id"].as_str().unwrap();
-    let err = w.service.approve_task(id, approval(2)).await.unwrap_err();
+    let err = w
+        .service
+        .approve_task(
+            id,
+            approval(2).reviewed(
+                &w.service.store.get_task(id).await?.unwrap(),
+                identity::now(),
+                vec![],
+            )?,
+        )
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("invalid_limit"), "{err}");
     assert!(w.service.list_grants().await?.is_empty());
     let stored = w.service.store.get_task(id).await?.unwrap();
@@ -1477,7 +1504,18 @@ async fn issuance_checks_requested_and_owner_selected_grant_entities() -> Result
     let body = w.proposed("narrow", "request_grant").await?;
     let approved = w
         .service
-        .approve_task(body["result"]["task"]["id"].as_str().unwrap(), approval(1))
+        .approve_task(
+            body["result"]["task"]["id"].as_str().unwrap(),
+            approval(1).reviewed(
+                &w.service
+                    .store
+                    .get_task(body["result"]["task"]["id"].as_str().unwrap())
+                    .await?
+                    .unwrap(),
+                identity::now(),
+                vec![],
+            )?,
+        )
         .await?;
     assert_eq!(approved.state, STATE_COMPLETED);
     let grant = approved.grant_id.as_ref().unwrap();
@@ -1497,7 +1535,7 @@ async fn new_step_up_on_narrowing_requires_fresh_consent() -> Result<()> {
     w.publish(
         "narrow",
         r#"@effect("step_up") forbid(principal,action,resource)
-        when {resource.limit_calls == 1 && !context.approved_step_ups.contains("narrow@1")};"#,
+        when {resource has limit_calls && resource.limit_calls == 1 && !context.approved_step_ups.contains("narrow@1")};"#,
     )
     .await?;
     let body = w.proposed("before-narrow", "invoke").await?;
@@ -1510,7 +1548,12 @@ async fn new_step_up_on_narrowing_requires_fresh_consent() -> Result<()> {
                 credential_handle: Some("s3".into()),
                 limit_calls: Some(1),
                 ..Default::default()
-            },
+            }
+            .reviewed(
+                &w.service.store.get_task(id).await?.unwrap(),
+                identity::now(),
+                vec![],
+            )?,
         )
         .await;
     assert!(result.is_err());
@@ -1656,7 +1699,12 @@ async fn admin_mutations_require_live_writer_lease() -> Result<()> {
     assert!(store.set_policy("new", DENY, true).await.is_err());
     assert!(store.delete_policy("keep").await.is_err());
     assert!(store.revoke_grant(&id).await.is_err());
-    assert!(store.revoke_grants_for_credential("s3").await.is_err());
+    assert!(
+        store
+            .revoke_grants_for_credential("s3", &[PRESIGN_GET.into()])
+            .await
+            .is_err()
+    );
     assert!(w.grant("other", false).await.is_err());
     assert!(
         store
@@ -1803,7 +1851,7 @@ async fn reviewed_publication_matches_scope_and_rejects_stale_or_repeated_confir
         StatusCode::CONFLICT
     );
     let inline = json!({"grant":{"op":PRESIGN_GET,"credential_handle":"s3","agent_did":w.agent.did,
-        "target":{"bucket":"test-bucket","key":"second"},"limit_calls":2,"expires_at":identity::now()+120,
+        "target":{"bucket":"test-bucket","key":"second"},"limit_calls":2,"budget_max":null,"expires_at":identity::now()+120,
         "attachments":[{"policy_id":"rollback","policy_revision":"1"}]},
         "policy":{"policy_id":"rollback","policy_revision":"1","source":DENY}});
     let plan = prepare(inline.clone())
@@ -1834,5 +1882,313 @@ async fn reviewed_publication_matches_scope_and_rejects_stale_or_repeated_confir
             .all(|p| p.policy_id != "rollback")
     );
     assert_eq!(w.service.list_grants().await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn standing_owner_consent_usage_and_revocation() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let mut change = json!({"grant":{"op":PRESIGN_GET,"agent_did":w.agent.did,"credential_handle":"s3","target":{"bucket":"test-bucket","key":"status"},"budget_max":null,"limit_calls":null,"expires_at":null,"step_up":false}});
+    let post = |path: &str| w.owner_request(reqwest::Method::POST, path);
+    for key in ["budget_max", "limit_calls", "expires_at"] {
+        let mut missing = change.clone();
+        missing["grant"].as_object_mut().unwrap().remove(key);
+        assert!(
+            !post("/authorization/prepare")
+                .json(&missing)
+                .send()
+                .await?
+                .status()
+                .is_success(),
+            "{key}"
+        );
+    }
+    let duplicate = change.to_string().replace(
+        "\"limit_calls\":null",
+        "\"limit_calls\":2,\"limit_calls\":null",
+    );
+    assert!(
+        !post("/authorization/prepare")
+            .header("content-type", "application/json")
+            .body(duplicate)
+            .send()
+            .await?
+            .status()
+            .is_success()
+    );
+    let mut review = Value::Null;
+    for calls in [Some(1), None] {
+        for expiry in [Some(identity::now() + 3600), None] {
+            change["grant"]["limit_calls"] = json!(calls);
+            change["grant"]["expires_at"] = json!(expiry);
+            review = post("/authorization/prepare")
+                .json(&change)
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await?;
+            assert_eq!(review["errors"], json!([]), "{review}");
+            assert_eq!(
+                review["required_acknowledgements"]["0"]
+                    .as_array()
+                    .map_or(0, Vec::len),
+                usize::from(calls.is_none()) + usize::from(expiry.is_none())
+            );
+        }
+    }
+    let mut confirmation = json!({"change":change,"review_digest":review["review_digest"]});
+    for invalid in [
+        json!({}),
+        json!({"1":["no_call_limit","no_expiry"]}),
+        json!({"0":["no_call_limit","no_call_limit","no_expiry"]}),
+        json!({"0":["no_budget_limit","no_call_limit","no_expiry"]}),
+    ] {
+        confirmation["acknowledgements"] = invalid;
+        assert!(
+            !post("/authorization/confirm")
+                .json(&confirmation)
+                .send()
+                .await?
+                .status()
+                .is_success()
+        );
+    }
+    assert!(w.service.list_grants().await?.is_empty());
+    confirmation["acknowledgements"] = json!({"0":["no_call_limit","no_expiry"]});
+    post("/authorization/confirm")
+        .json(&confirmation)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert!(
+        !post("/authorization/confirm")
+            .json(&confirmation)
+            .send()
+            .await?
+            .status()
+            .is_success()
+    );
+    let gid = w.service.list_grants().await?[0].id.clone();
+    let rebind = json!({"policy":{"policy_id":"lifetime","policy_revision":"1","enabled":false,
+        "source":r#"@max_artifact_ttl("37") permit(principal,action == Action::"s3.presign.get.v1",resource);"#},
+        "rebind":[{"grant_id":gid,"grant_revision":1,"attachments":[{"policy_id":"lifetime","policy_revision":"1"}]}]});
+    let prepare_rebind = || async {
+        post("/authorization/prepare")
+            .json(&rebind)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await
+    };
+    let first = prepare_rebind().await?;
+    assert_eq!(
+        first["required_acknowledgements"],
+        confirmation["acknowledgements"]
+    );
+    for i in 0..9 {
+        let (_, body) = w.invoke(&format!("standing-{i}"), &gid, "status").await?;
+        assert_eq!(
+            body["result"]["task"]["status"]["state"], STATE_COMPLETED,
+            "{body}"
+        );
+        assert!(body.to_string().contains("X-Amz-Expires="));
+    }
+    assert_eq!(w.counts(&gid).await?, 9);
+    confirmation["change"] = rebind.clone();
+    confirmation["review_digest"] = first["review_digest"].clone();
+    assert!(
+        !post("/authorization/confirm")
+            .json(&confirmation)
+            .send()
+            .await?
+            .status()
+            .is_success()
+    );
+    confirmation["review_digest"] = prepare_rebind().await?["review_digest"].clone();
+    post("/authorization/confirm")
+        .json(&confirmation)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(w.counts(&gid).await?, 9);
+    let (_, bounded) = w.invoke("standing-bounded", &gid, "status").await?;
+    assert!(
+        bounded.to_string().contains("X-Amz-Expires=37"),
+        "{bounded}"
+    );
+    w.service.revoke_grant(&gid).await?;
+    let (_, body) = w.invoke("standing-after", &gid, "status").await?;
+    assert!(!body.to_string().contains("X-Amz-Expires="));
+    assert_eq!(w.counts(&gid).await?, 10);
+    Ok(())
+}
+
+#[tokio::test]
+async fn standing_signed_requests_bind_consent_and_replay() -> Result<()> {
+    for action in ["request_grant", "invoke"] {
+        let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+        let limits = json!({"reason":"review","requested_budget_max":null,"requested_limit":null,"requested_ttl_secs":null});
+        let body = w.propose_limits("standing", action, limits.clone()).await?;
+        let id = body["result"]["task"]["id"].as_str().unwrap();
+        let task = w.service.store.get_task(id).await?.unwrap();
+        let choices = TaskApproval {
+            credential_handle: Some("s3".into()),
+            ..Default::default()
+        };
+        assert!(w.service.approve_task(id, choices.clone()).await.is_err());
+        let partial = choices
+            .clone()
+            .reviewed(&task, identity::now(), vec!["no_expiry".into()])?;
+        assert!(w.service.approve_task(id, partial).await.is_err());
+        let approved = choices.reviewed(
+            &task,
+            identity::now(),
+            vec!["no_call_limit".into(), "no_expiry".into()],
+        )?;
+        let mut tampered = approved.clone();
+        tampered.step_up = Some(false);
+        assert!(w.service.approve_task(id, tampered).await.is_err());
+        let result = w.service.approve_task(id, approved).await?;
+        assert_eq!(result.state, STATE_COMPLETED);
+        let replay = w.propose_limits("standing", action, limits).await?;
+        assert_eq!(replay["result"]["task"]["id"], id);
+        let grants = w.service.list_grants().await?;
+        assert_eq!(grants.len(), 1);
+        assert!(
+            grants[0].step_up && grants[0].expires_at.is_none() && grants[0].limit_calls.is_none()
+        );
+        assert_eq!(grants[0].used_calls, i64::from(action == "invoke"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn standing_mixed_limits_cannot_widen_or_renew() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let mixed = json!({"reason":"one file","requested_limit":null,"requested_ttl_secs":120,"requested_budget_max":null});
+    for (index,bad) in [json!({}),json!(null),json!({"reason":"missing","requested_limit":1,"requested_ttl_secs":60}),json!({"reason":"float","requested_limit":1.0,"requested_ttl_secs":60,"requested_budget_max":null})].into_iter().enumerate() {
+        let body=w.propose_limits(&format!("bad-{index}"),"invoke",bad).await?;
+        assert!(body["result"]["task"].is_null(),"{body}");
+    }
+    let body = w.propose_limits("mixed", "invoke", mixed.clone()).await?;
+    let id = body["result"]["task"]["id"].as_str().unwrap();
+    let task = w.service.store.get_task(id).await?.unwrap();
+    let reviewed = identity::now();
+    let approve = |ttl| {
+        TaskApproval {
+            credential_handle: Some("s3".into()),
+            limit_calls: Some(1),
+            expires_in: Some(ttl),
+            ..Default::default()
+        }
+        .reviewed(&task, reviewed, vec![])
+    };
+    assert!(w.service.approve_task(id, approve(121)?).await.is_err());
+    let result = w.service.approve_task(id, approve(60)?).await?;
+    assert_eq!(result.state, STATE_COMPLETED);
+    let grant = &w.service.list_grants().await?[0];
+    assert_eq!(
+        (grant.limit_calls, grant.used_calls, grant.expires_at),
+        (Some(1), 1, Some(reviewed + 60))
+    );
+    let retry = w.propose_limits("mixed-retry", "invoke", mixed).await?;
+    assert!(!retry.to_string().contains(STATE_AUTH_REQUIRED));
+    assert_eq!(w.service.list_grants().await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn approval_cannot_substitute_a_different_valid_scope() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    for action in ["request_grant", "invoke"] {
+        let body = w.proposed(action, action).await?;
+        let id = body["result"]["task"]["id"].as_str().unwrap();
+        let task = w.service.store.get_task(id).await?.unwrap();
+        let choice = TaskApproval {
+            credential_handle: Some("s3".into()),
+            target: Some(json!({"bucket":"test-bucket","key":"other"})),
+            ..Default::default()
+        }
+        .reviewed(&task, identity::now(), vec![])?;
+        assert!(
+            w.service
+                .approve_task(id, choice)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("cannot replace")
+        );
+        assert!(w.service.list_grants().await?.is_empty());
+    }
+    let registry = w.service.registry();
+    let adapter = registry.get(STRIPE_REFUND)?;
+    let target = json!({"charge":"ch_123","currency":"usd","max_amount_cents":500});
+    adapter.validate_approval_target(&target, &target)?;
+    for wide in [
+        json!({"currency":"usd","max_amount_cents":500}),
+        json!({"charge":"ch_123","currency":"usd","max_amount_cents":501}),
+    ] {
+        adapter.validate_grant_target(&wide)?;
+        assert!(adapter.validate_approval_target(&target, &wide).is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn replaced_credential_invalidates_unissued_approval() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let body = w.proposed("credential-review", "request_grant").await?;
+    let id = body["result"]["task"]["id"].as_str().unwrap();
+    let task = w.service.store.get_task(id).await?.unwrap();
+    let choice = TaskApproval {
+        credential_handle: Some("s3".into()),
+        ..Default::default()
+    }
+    .reviewed(&task, identity::now(), vec![])?;
+    w.service.disconnect_account("s3").await?;
+    w.service
+        .connect_account(
+            "s3".into(),
+            Credential::S3 {
+                region: "us-east-1".into(),
+                endpoint: "https://s3.us-east-1.amazonaws.com".into(),
+                access_key: "AKIAOTHER".into(),
+                secret_key: zeroize::Zeroizing::new("replacement-test-key".into()),
+            },
+        )
+        .await?;
+    assert!(w.service.approve_task(id, choice).await.is_err());
+    assert!(w.service.list_grants().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_consent_rejects_changed_identity_even_with_same_key_id() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let body = w.proposed("identity-review", "invoke").await?;
+    let id = body["result"]["task"]["id"].as_str().unwrap();
+    let task = w.service.store.get_task(id).await?.unwrap();
+    let choice = TaskApproval {
+        credential_handle: Some("s3".into()),
+        ..Default::default()
+    }
+    .reviewed(&task, identity::now(), vec![])?;
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(w._dir.path().join("wallet/policy.sqlite")),
+    )
+    .await?;
+    sqlx::query("UPDATE agents SET projection_json=json_set(projection_json,'$.version_id','rotated') WHERE did=?")
+        .bind(&w.agent.did).execute(&db).await?;
+    assert!(
+        !w.service
+            .store
+            .approval_current(&task, &w.service.registry())
+            .await?
+    );
+    assert!(w.service.approve_task(id, choice).await.is_err());
+    assert!(w.service.list_grants().await?.is_empty());
     Ok(())
 }

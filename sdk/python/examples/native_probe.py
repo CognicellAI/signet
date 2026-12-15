@@ -76,7 +76,7 @@ async def run(args):
                                     "args": {key: 7},
                                     "jit_grant": {
                                         "reason": "Read through native A2A",
-                                        "requested_limit": 1,
+                                        "requested_limit": 1, "requested_budget_max": None,
                                         "requested_ttl_secs": 300,
                                     },
                                 }

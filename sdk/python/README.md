@@ -69,3 +69,7 @@ Run the Google ADK control with `python scripts/gateway-check.py` from the
 repository root after building the fixture and installing the SDK and ADK
 adapter. Add `--gateway <route> --configure` for a gateway run. See the
 Affinidi Docker test and results.
+
+## Requesting authority
+
+Use `request_grant` with a reason and explicit `requested_limit`, `requested_ttl_secs` and `requested_budget_max`. Supply positive integers or null for each absent ceiling. An unmetered budget must be null. Requests confer no authority until owner review. An invocation fallback cannot replace an exhausted or denied grant. See the [wire contract](../../docs/contracts/a2a-v1.md).

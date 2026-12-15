@@ -4,11 +4,13 @@ import argparse
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 
 import httpx
 
 from . import OwnerClient, OwnerError
+from .authoring import read_json
 from .models import Approval, Document, Task
 from .review import PENDING, review_task, present_suite, explain
 
@@ -49,6 +51,7 @@ def command_parser() -> argparse.ArgumentParser:
             if resource == "accounts" and action == "trust-network":
                 sub.add_argument("--review-id", required=True, help="ID returned by review-network")
             if resource == "tasks" and action == "approve":
+                sub.add_argument("--acknowledge", action="append", default=[], metavar="DIMENSION")
                 sub.add_argument("--approval", help="Path to approval overrides in JSON")
             if resource == "tasks" and action == "ls":
                 sub.add_argument("--state")
@@ -59,6 +62,7 @@ def command_parser() -> argparse.ArgumentParser:
             if action in ("create", "rebind", "put", "confirm") or (resource == "policies" and action == "rm"):
                 sub.add_argument("--review-digest", required=action == "confirm")
                 sub.add_argument("--confirm-delete")
+                sub.add_argument("--acknowledge", action="append", default=[], metavar="POSITION:DIMENSION")
             if resource == "policies" and action == "put":
                 sub.add_argument("--wallet-wide", action="store_true", help="Apply to all current and future grants")
                 sub.add_argument("--revision", help="Immutable revision used by step-up guards")
@@ -66,7 +70,7 @@ def command_parser() -> argparse.ArgumentParser:
 
 
 def read_document(path: str) -> Document:
-    value = json.loads(Path(path).read_text())
+    value = read_json(Path(path).read_text())
     if not isinstance(value, dict):
         raise ValueError("Expected a JSON object")
     return value
@@ -81,7 +85,7 @@ def prompt(value: str) -> str:
 
 
 async def prompt_decision(
-    client: OwnerClient, task: Task, handles: list[str], *, grant_available: bool,
+    client: OwnerClient, task: Task, handles: list[str], *, grant_available: bool, reviewed_at: int,
 ) -> str:
     standing = bool(task.get("grant_id"))
     choices = "[a] approve as asked  [n] narrow  " if not standing else "[a] approve under standing grant  "
@@ -120,7 +124,21 @@ async def prompt_decision(
         except ValueError as error:
             print(f"Invalid input: {str(error)!r}", file=sys.stderr)
             continue
-        await client.approve(task["id"], approval)
+        if not standing and approval.get("limit_calls", task["jit_grant"]["requested_limit"]) != 1:
+            if prompt("Allow future calls without routine approval? [y/N] ").lower() == "y":
+                approval["step_up"] = False
+        acknowledgements = []
+        for key in task["required_acknowledgements"]:
+            field = {"no_call_limit":"limit_calls","no_expiry":"expires_in","no_budget_limit":"budget_max"}[key]
+            if field not in approval:
+                if prompt(f"Accept {key} despite repeated-use risk? [y/N] ").lower() != "y":
+                    return "Skipped"
+                acknowledgements.append(key)
+        if standing:
+            await client.approve(task["id"], approval)
+        else:
+            await client.approve(task["id"], approval, acknowledgements=acknowledgements,
+                                 reviewed_at=reviewed_at)
         return "Approved"
 
 
@@ -143,13 +161,16 @@ async def watch(client: OwnerClient) -> None:
                     grant = next((row for row in grants if row["id"] == task.get("grant_id")), None)
                     audit = next((row for row in reversed(timeline) if row.get("task_id") == task_id and row.get("target_ref")), None)
                     summary = live if live and live.get("task_id") == task_id else None
+                    reviewed_at = int(time.time())
                     print(f"\nAUTH REQUIRED  {task_id!r}")
                     for label, value in review_task(task, agent, grant, audit, summary):
                         print(f"  {label}  {value!r}")
+                    if not task.get("grant_id") and (ttl := task["jit_grant"]["requested_ttl_secs"]) is not None:
+                        print(f"  Requested expiry (Unix seconds)  {reviewed_at + ttl}")
                     if task.get("decision"):
                         print_json(task["decision"])
                     handles = [acc["handle"] for acc in accounts if task.get("op") in acc["operations"]]
-                    outcome = await prompt_decision(client, task, handles, grant_available=grant is not None)
+                    outcome = await prompt_decision(client, task, handles, grant_available=grant is not None, reviewed_at=reviewed_at)
                     if outcome == "skip":
                         skipped.add(task_id)
                     else:
@@ -174,14 +195,23 @@ def review_change(change: object) -> bool:
 async def submit(client: OwnerClient, args: argparse.Namespace, change: Document) -> None:
     digest = args.review_digest
     typed = args.confirm_delete
+    acks: dict[str, list[str]] = {}
+    for item in args.acknowledge:
+        position, dimension = item.split(":", 1)
+        acks.setdefault(position, []).append(dimension)
     if not digest:
         review = await client.prepare(change)
         if not review_change(review):
             raise ValueError("No change confirmed. Unattended use requires --review-digest.")
         digest = review["review_digest"]
+        for position, dimensions in review["required_acknowledgements"].items():
+            for dimension in dimensions:
+                if prompt(f"Accept {dimension} for grant {position}? [y/N] ").lower() != "y":
+                    raise ValueError("Unlimited access declined")
+                acks.setdefault(position, []).append(dimension)
         if change.get("delete"):
             typed = input("Type the entire policy ID to delete all revisions: ")
-    print_json(await client.confirm(change, digest, confirm_delete=typed))
+    print_json(await client.confirm(change, digest, confirm_delete=typed, acknowledgements=acks))
 
 
 async def run(args: argparse.Namespace) -> None:
@@ -195,7 +225,8 @@ async def run(args: argparse.Namespace) -> None:
             case ("tasks", "ls"):
                 print_json(await client.tasks(state=args.state, iss=args.iss))
             case ("tasks", "approve"):
-                print_json(await client.approve(args.task_id, read_document(args.approval) if args.approval else None))
+                print_json(await client.approve(args.task_id, read_document(args.approval) if args.approval else None,
+                                                acknowledgements=args.acknowledge))
             case ("tasks", "deny"):
                 print_json(await client.deny(args.task_id))
             case ("grants", "ls"):
@@ -222,7 +253,7 @@ async def run(args: argparse.Namespace) -> None:
             case ("grants", "create"):
                 await submit(client, args, {"grant": read_document(args.file)})
             case ("grants", "rebind"):
-                await submit(client, args, {"rebind": json.loads(Path(args.file).read_bytes())})
+                await submit(client, args, {"rebind": read_json(Path(args.file).read_bytes())})
             case ("grants", "revoke"):
                 await client.revoke(args.grant_id)
             case ("packs", "ls"):

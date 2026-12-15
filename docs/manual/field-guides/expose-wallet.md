@@ -195,7 +195,7 @@ To test an approved invocation without a provider account, use the dummy S3 hand
 ~~~sh
 field invoke --op s3.presign.get.v1 --request-id tunnel-demo-1 \
   --args '{"bucket":"field-guide-example","key":"hello.txt"}' \
-  --jit '{"reason":"Verify remote approval","requested_limit":1,"requested_ttl_secs":300}'
+  --jit '{"reason":"Verify remote approval","requested_budget_max":null,"requested_limit":1,"requested_ttl_secs":300}'
 ~~~
 
 Expect `TASK_STATE_AUTH_REQUIRED`. On the owner machine, read the pending task and approve after checking the DID, bucket, key and expiry. Replace the task ID with the value from the caller.
@@ -203,8 +203,8 @@ Expect `TASK_STATE_AUTH_REQUIRED`. On the owner machine, read the pending task a
 ~~~sh
 owner "$owner_api/tasks?state=TASK_STATE_AUTH_REQUIRED"
 task_id='paste the pending task ID'
-owner -X POST -d '{"credential_handle":"tunnel-demo","limit_calls":1}' \
-  "$owner_api/tasks/$task_id/approve" | jq '{state,id}'
+printf '%s\n' '{"credential_handle":"tunnel-demo","limit_calls":1}' > "$work/approval.json"
+signet-approve --dir "$wallet" tasks approve "$task_id" --approval "$work/approval.json" | jq '{state,id}'
 ~~~
 
 On the caller machine run `field task "$task_id" | jq 'del(.artifact.presigned_url)'`. Expect `TASK_STATE_COMPLETED`, `method: GET` and a TTL no greater than 60 seconds. The URL demonstrates signing only. Continue with [GitHub](github-issues.md), [Linear](linear-issues.md), or [Stripe Test Mode](stripe-refunds.md) to exercise a provider.

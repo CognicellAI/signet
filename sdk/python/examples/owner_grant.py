@@ -3,7 +3,7 @@
 import asyncio
 from uuid import uuid4
 
-from quickstart import local_wallet, pair, parser
+from quickstart import reviewed_approval, local_wallet, pair, parser
 from signet_client import RpcError
 
 
@@ -15,7 +15,7 @@ async def run(args):
         args_for_read = {"id": 7}
         pending = await client.invoke(
             op, args_for_read, request_id=str(uuid4()),
-            jit_grant={"reason": "Read resource 7 twice", "requested_limit": 2, "requested_ttl_secs": 300},
+            jit_grant={"reason": "Read resource 7 twice", "requested_budget_max": None, "requested_limit": 2, "requested_ttl_secs": 300},
         )
         assert pending.state == "TASK_STATE_AUTH_REQUIRED"
         print(f"Agent: {signer.agent_did}\nOperation: {op}\nResource: 7, up to two reads in five minutes.")
@@ -23,7 +23,7 @@ async def run(args):
             await asyncio.to_thread(input, "Press Enter to approve this scope. ")
         approval = await owner.post(
             f"tasks/{pending.task_id}/approve",
-            json={"credential_handle": "demo", "limit_calls": 2, "expires_in": 300, "step_up": False},
+            json=await reviewed_approval(owner, pending.task_id, {"credential_handle": "demo", "limit_calls": 2, "expires_in": 300, "step_up": False}),
         )
         approval.raise_for_status()
         completed = await client.get_task(pending.task_id)

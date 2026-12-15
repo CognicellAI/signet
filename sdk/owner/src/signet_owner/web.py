@@ -99,7 +99,7 @@ async def read_form(request: Request, cap: int = FORM_LIMIT) -> dict[str, list[s
 
 
 def json_object(value: str) -> dict[str, Any]:
-    document = json.loads(value)
+    document = authoring.read_json(value)
     if not isinstance(document, dict):
         raise ValueError("Expected a JSON object")
     return document
@@ -201,7 +201,7 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                     return JSONResponse(present_suite(await client.simulate(body["change"], body["scenarios"])))
                 case "confirm":
                     return JSONResponse(await client.confirm(body["change"], body["review_digest"],
-                                                             confirm_delete=body.get("confirm_delete")))
+                                                             confirm_delete=body.get("confirm_delete"), acknowledgements=body.get("acknowledgements", {})))
                 case _:
                     return JSONResponse({"error": "Unknown action"}, status_code=404)
         except OwnerError as exc:
@@ -315,7 +315,13 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                         if not bounds:
                             raise ValueError("Enter a narrower bound.")
                         approval.update(bounds)
-                    await client.approve(identifier, approval)
+                    if "unattended" in data:
+                        approval["step_up"] = False
+                    if approval:
+                        await client.approve(identifier, approval, acknowledgements=data.get("acknowledge", []),
+                                             reviewed_at=int(get("reviewed_at")))
+                    else:
+                        await client.approve(identifier)
                 case "deny":
                     await client.deny(identifier)
                 case "settings":

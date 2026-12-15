@@ -104,10 +104,10 @@ pub(crate) fn permit_source(g: &GrantSummary, adapter: &dyn CapabilityAdapter) -
     adapter.validate_grant_target(&g.target)?;
     let mut conditions = vec![
         "!resource.revoked".to_owned(),
-        "resource.used_calls < resource.limit_calls".into(),
-        "context.now < resource.expires_at".into(),
+        "(if resource has limit_calls then resource.used_calls < resource.limit_calls else true)".into(),
+        "(if resource has expires_at then context.now < resource.expires_at else true)".into(),
         "context.cost.amount >= 0".into(),
-        "resource.budget_spent + context.cost.amount <= resource.budget_max".into(),
+        "(if resource has budget_max then resource.budget_spent + context.cost.amount <= resource.budget_max else true)".into(),
         format!("context.cost.unit == {}", quoted(&g.budget_unit)),
         format!("context.wallet_scid == {}", quoted(&g.wallet_scid)),
         format!(

@@ -255,6 +255,7 @@ pub struct MoneyDisplay {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecisionEvidence {
+    pub metered: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub money: Option<MoneyDisplay>,
     pub evaluated_at: i64,
@@ -263,10 +264,10 @@ pub struct DecisionEvidence {
     #[serde(default)]
     pub grant_unit: String,
     pub used_calls: i64,
-    pub limit_calls: i64,
+    pub limit_calls: Option<i64>,
     pub budget_spent: i64,
     pub budget_max: Option<i64>,
-    pub expires_at: i64,
+    pub expires_at: Option<i64>,
 }
 impl LocalDecision {
     fn deny(&mut self, reason: &str) {

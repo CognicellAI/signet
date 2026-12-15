@@ -31,3 +31,7 @@ The wallet verifies bearer proofs over the exact bytes transmitted. CLI mode unl
 The verified operation catalog expires with the wallet's signed expiry. A failed refresh hides operation tools. Only public DID history is retained in the optional disk cache for rollback detection. Each tool takes `args`, a stable `request_id` and optional `jit_grant` or explicit `grant_id`. Reuse the same arguments for a business retry. Older MCP clients can poll `signet.get_task`. MCP 2025-11-25 clients can request task augmentation, receive status/progress notifications, retrieve task results, and cancel tasks. Pending tasks use SSE wakeups with polling recovery. An approval must be made by an owner.
 
 The repository-level live fixture can exercise this executable by setting `SIGNET_MCP_BRIDGE` to its absolute path when running `tests/callers/test_interop.py`. It checks the bridge, real wallet, independent TS client, and counted provider together.
+
+## Requesting authority
+
+Use `jit_grant` with a reason and explicit `requested_limit`, `requested_ttl_secs` and `requested_budget_max`. Supply positive integers or null for each absent ceiling. An unmetered budget must be null. Requests confer no authority until owner review. An invocation fallback cannot replace an exhausted or denied grant. See the [wire contract](../../docs/contracts/a2a-v1.md).

@@ -90,3 +90,11 @@ The async SDK exposes `describe()`, `validate(policy)`, `prepare(change)`, `simu
 [Owner API and sample documents](../../docs/manual/reference/owner-api.md#review-and-confirm-an-owner-change).
 
 See the [wallet policy guide](../../docs/operations/wallet-policy.md) for request bodies and simulation.
+
+### Review standing access
+
+Start with a single call and one hour. Include `limit_calls`, `expires_at` and `budget_max` in each grant. Set an unmetered budget to null. A null call ceiling, expiry or metered budget requires a separate owner choice. Review each entry in `limit_review`, including usage and the lifetime of issued artifacts. Unattended access can repeat until a remaining ceiling or policy stops it, or you revoke it.
+
+For a new unmetered grant with no call ceiling or expiry, pass `acknowledgements={"0": ["no_call_limit", "no_expiry"]}` to `confirm` after the owner has accepted both. For the terminal command, use `--acknowledge 0:no_call_limit --acknowledge 0:no_expiry`. Never automatically copy the wallet's required choices into a confirmation. Review afresh after any change.
+
+For incoming requests, `signet-approve watch` shows the immediate action and future access. With the SDK, pass the reviewed task ID, credential choice, any narrower limits, the review timestamp and a sorted list of retained acknowledgements to `approve`. The SDK binds those choices to the pending decision. Omit overrides to retain requested limits. Use `step_up=False` only after explicit consent for unattended use. Approval of an existing grant takes no overrides. See the [owner API](../../docs/manual/reference/owner-api.md).

@@ -88,7 +88,10 @@ Both profiles resolve keys through the same pinned `did:webvh` verifier, share t
 ```
 
 - `action`: `"request_grant"` or `"invoke"`.
-- After verifying the original request bytes, the wallet normalizes whole-number floats within the safe binary64 integer range (±(2⁵³ − 1)) for declared integer fields before computing business idempotency and evaluating policy.
+- After verifying the original request bytes, the wallet normalizes whole-number floats within the safe binary64 integer range (±(2⁵³ − 1)) for declared integer operation arguments before computing business idempotency and evaluating policy.
+- `request_grant` requires a grant target in `args` and a complete `jit_grant`. Omit `grant_id`. Approval returns a grant ID without dispatch. On `invoke`, optional `jit_grant` can open review of the action and future scope only when no matching grant exists and no grant ID was supplied. Denial, ambiguity and exhaustion cannot renew a grant.
+- Supply a nonempty `reason` and all three requested fields. Use integers for `requested_limit` (1–100,000), `requested_ttl_secs` (positive seconds) and `requested_budget_max` (positive declared units when metered). Explicit JSON null requests no ceiling, and is mandatory for unmetered budgets. Duplicate keys, omitted ceilings, floats and numeric strings are invalid. The signed agent cannot select a credential or authorize unattended reuse.
+- Owners can narrow any ceiling. Each retained unlimited dimension needs separate consent. The reviewed time anchors finite TTLs. Pending approval and proof deadlines remain finite.
 - Returns JSON-RPC `result: { "task": <A2aTask> }`.
 - `SendStreamingMessage` starts with a task snapshot and closes when the task reaches a terminal state or pauses for owner approval. Clients can retain the task ID and use `GetTask` or `SubscribeToTask`.
 - For a multi-call JIT grant, the owner approval must explicitly set `step_up: false` to permit unattended invocations. The default requires owner interaction on future runs.

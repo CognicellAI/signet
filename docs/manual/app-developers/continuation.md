@@ -21,6 +21,7 @@ outcome = await client.invoke(
     jit_grant={
         "reason": "Read issue HER-7 once",
         "requested_limit": 1,
+        "requested_budget_max": None,
         "requested_ttl_secs": 900,
     },
 )

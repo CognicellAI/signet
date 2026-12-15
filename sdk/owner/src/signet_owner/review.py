@@ -33,10 +33,10 @@ def review_task(
             budget = (snapshot or {}).get("budget_max")
             bounds.extend(fields(grant["target"], "Grant target"))
             bounds.extend([
-                ("Calls used / limit", f'{snapshot["used_calls"]} / {snapshot["limit_calls"]}' if snapshot else "Unknown"),
-                ("Budget spent / maximum", f'{snapshot["budget_spent"]} / {budget if budget is not None else "Uncapped"}'
+                ("Calls used / limit", f'{snapshot["used_calls"]} / {snapshot["limit_calls"] or "No call limit"}' if snapshot else "Unknown"),
+                ("Budget spent / maximum", f'{snapshot["budget_spent"]} / {budget if budget is not None else ("No budget limit" if task.get("metered") else "Not metered")}'
                  + (f' {snapshot["grant_unit"]}' if snapshot.get("grant_unit") else "") if snapshot else "Unknown"),
-                ("Grant expires", grant["expires_utc"]),
+                ("Grant expires", grant["expires_utc"] or "Until revoked"),
             ])
         else:
             bounds.append(("Grant limits", "Unavailable"))
@@ -44,9 +44,12 @@ def review_task(
         credential = "Select on approval"
         budget = request.get("requested_budget_max")
         bounds = [
-            ("Requested call limit", str(request.get("requested_limit", 1))),
-            ("Requested budget maximum", str(budget) if budget is not None else "Uncapped"),
-            ("Requested duration", f'{request.get("requested_ttl_secs", 900)} seconds'),
+            *fields(task.get("proposed_target"), "Future access"),
+            ("Future approvals", "Recurring use requires approval unless you explicitly choose unattended use"),
+            ("Requested call limit", str(request.get("requested_limit") or "No call limit")),
+            ("Requested budget maximum", str(budget) if budget is not None else ("No budget limit" if task.get("metered") else "Not metered")),
+            ("Requested duration", f'{request["requested_ttl_secs"]} seconds' if request.get("requested_ttl_secs") else "Until revoked"),
+            ("Artifact lifetime", f'At most {task["artifact_ttl_cap"]} seconds' if task.get("artifact_ttl_cap") else "Wallet executed"),
         ]
     step_ups = (task.get("decision") or {}).get("step_up_policy_ids") or []
     return [
@@ -97,12 +100,14 @@ def explain(decision: dict[str, Any] | None) -> list[tuple[str, str]]:
             rows.append(("Next", next_action))
     facts = decision.get("evidence")
     if facts:
-        calls = facts["limit_calls"] - facts["used_calls"]
+        calls = facts["limit_calls"] - facts["used_calls"] if facts["limit_calls"] is not None else None
         cost = facts["cost"]
-        rows.append(("Calls remaining at evaluation", str(calls)))
-        if facts["evaluated_at"] >= facts["expires_at"]:
+        rows.append(("Calls remaining at evaluation", str(calls) if calls is not None else "No call limit"))
+        if facts["expires_at"] is None:
+            rows.append(("Deadline", "Until revoked"))
+        elif facts["evaluated_at"] >= facts["expires_at"]:
             rows.append(("Deadline", "Access expired. Review a new grant."))
-        elif calls <= 0:
+        if calls is not None and calls <= 0:
             rows.append(("Call limit", "All calls used. View usage."))
         grant_unit = facts.get("grant_unit")
         if grant_unit != facts["unit"]:
@@ -113,7 +118,12 @@ def explain(decision: dict[str, Any] | None) -> list[tuple[str, str]]:
             if cost > left:
                 rows.append(("Total limit", f"Approval cannot cover the extra {amount(cost-left, facts)}. View usage."))
             elif verdict in ("allow", "step_up") and remote in (None, "allowed"):
-                rows.append(("If executed", f"{amount(left-cost, facts)} and {calls-1} calls would remain"))
+                rows.append(("If executed", f"{amount(left-cost, facts)} would remain · {str(calls - 1) + ' calls' if calls is not None else 'No call limit'}"))
+        elif facts["metered"]:
+            rows.append(("Cost", amount(cost, facts)))
+            rows.append(("Budget", f'{amount(facts["budget_spent"], facts)} used · No budget limit'))
+        else:
+            rows.append(("Budget", "Not metered"))
     for key, title in (("step_up_policy_ids", "Required approvals"), ("firing_policy_ids", "Firing rules"),
                        ("evaluated_policy_revisions", "Evaluated revisions")):
         if decision.get(key) and (key != "step_up_policy_ids" or verdict == "step_up"):

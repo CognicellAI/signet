@@ -2,6 +2,9 @@
 
 > **Give untrusted machines narrow, revocable power to act—while keeping custody, physics, and the kill switch permanently in the hands of the owner.**
 
+
+A recurring job can stay authorized until the owner revokes it. Start with one call and one hour. Only the owner can remove a call, time or metered budget ceiling, with separate consent for each. Every use still passes through the same identity, scope, Cedar and accounting checks. Revocation stops new actions. It cannot recall a previously issued, short-lived capability.
+
 ---
 
 ## The narrative

@@ -352,6 +352,7 @@ impl CapabilityAdapter for StripeRefundAdapter {
             .prepare_refund(custody, egress, handle, idempotency_key, grant_target, args)
             .await
             .context(super::BeforeDispatch("pre_dispatch_failure"))?;
+        egress.begin_dispatch().await?;
         let reply = egress
             .client()
             .execute(req)
@@ -408,6 +409,7 @@ impl StripeRefundAdapter {
         custody
             .inject_bearer(handle, "stripe", &mut lookup_req)
             .await?;
+        egress.check_dispatch().await?;
         let lookup_reply = egress
             .client()
             .execute(lookup_req)

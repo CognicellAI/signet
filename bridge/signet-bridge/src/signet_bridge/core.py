@@ -174,15 +174,21 @@ class Bridge:
             elif action == "approve_narrow":
                 limits = _limits or {}
                 requested = task.get("jit_grant") or task.get("payload", {}).get("jit_grant") or {}
-                bounds = {"limit_calls": requested.get("requested_limit", 1),
-                          "budget_max": requested.get("requested_budget_max"),
-                          "expires_in": requested.get("requested_ttl_secs", 900)}
-                if "budget_max" in limits and bounds["budget_max"] is None:
+                if not {"requested_limit", "requested_budget_max", "requested_ttl_secs"} <= requested.keys():
+                    raise BridgeError("Incomplete grant request")
+                bounds = {"limit_calls": requested["requested_limit"],
+                          "budget_max": requested["requested_budget_max"],
+                          "expires_in": requested["requested_ttl_secs"]}
+                if "budget_max" in limits and bounds["budget_max"] is None and not task.get("metered"):
                     raise BridgeError("A budget override requires a requested budget")
                 if not limits or any(k not in bounds or type(v) is not int or v < 1
                                      or (bounds[k] is not None and v > bounds[k]) for k, v in limits.items()):
                     raise BridgeError("Invalid or wider approval bounds")
                 approval.update(limits)
+            if action in {"approve_one", "approve_narrow", "approve_as_asked"}:
+                dimensions = {"no_call_limit": "limit_calls", "no_budget_limit": "budget_max", "no_expiry": "expires_in"}
+                if any(dimensions[key] not in approval for key in task.get("required_acknowledgements", [])):
+                    raise BridgeError("Narrow all uncapped limits or review each one in Signet Owner")
         token = secrets.token_urlsafe(24)
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         current_binding = self.db.execute("SELECT credential_handle FROM bindings WHERE platform=? AND channel=? AND user_id=? AND agent_did=?",

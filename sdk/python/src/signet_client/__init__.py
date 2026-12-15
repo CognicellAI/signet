@@ -1,7 +1,7 @@
 """Standalone client for the Signet wallet."""
 
 from .auth import SignetHttpxAuth
-from .client import RpcError, SignetClient, TaskOutcome
+from .client import GrantRequest, RpcError, SignetClient, TaskOutcome
 from .connect import ConnectAttempt
 from .signer import (
     HttpMessageSigner,
@@ -14,6 +14,7 @@ from .transport import A2aTransport, DirectA2aTransport
 from .verifier import CardVerifier, RustCliVerifier
 
 __all__ = [
+    "GrantRequest",
     "A2aTransport",
     "CardVerifier",
     "ConnectAttempt",

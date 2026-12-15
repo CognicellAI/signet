@@ -7,14 +7,14 @@ use serde::{
 use serde_json::{Map, Value};
 use std::fmt;
 
-pub struct Document(pub Value);
-impl<'de> Deserialize<'de> for Document {
+pub struct Document<const MANIFEST: bool = true>(pub Value);
+impl<'de, const M: bool> Deserialize<'de> for Document<M> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(DocumentVisitor).map(Self)
+        deserializer.deserialize_any(DocumentVisitor::<M>).map(Self)
     }
 }
-struct DocumentVisitor;
-impl<'de> Visitor<'de> for DocumentVisitor {
+struct DocumentVisitor<const M: bool>;
+impl<'de, const M: bool> Visitor<'de> for DocumentVisitor<M> {
     type Value = Value;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("an unambiguous JSON document with safe integers")
@@ -29,8 +29,14 @@ impl<'de> Visitor<'de> for DocumentVisitor {
         Ok(v.into())
     }
     fn visit_i64<E: Error>(self, v: i64) -> Result<Value, E> {
-        if v.unsigned_abs() > (1 << 53) - 1 {
+        if M && v.unsigned_abs() > (1 << 53) - 1 {
             return Err(E::custom("integer exceeds JCS precision"));
+        }
+        Ok(v.into())
+    }
+    fn visit_f64<E: Error>(self, v: f64) -> Result<Value, E> {
+        if M {
+            return Err(E::custom("manifest requires integers"));
         }
         Ok(v.into())
     }
@@ -39,16 +45,16 @@ impl<'de> Visitor<'de> for DocumentVisitor {
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
         let mut v = Vec::new();
-        while let Some(Document(item)) = a.next_element()? {
+        while let Some(Document(item)) = a.next_element::<Document<M>>()? {
             v.push(item)
         }
         Ok(Value::Array(v))
     }
     fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
         let mut v = Map::new();
-        while let Some((k, Document(item))) = a.next_entry::<String, Document>()? {
+        while let Some((k, Document(item))) = a.next_entry::<String, Document<M>>()? {
             if v.insert(k, item).is_some() {
-                return Err(A::Error::custom("duplicate manifest property"));
+                return Err(A::Error::custom("duplicate JSON key"));
             }
         }
         Ok(Value::Object(v))

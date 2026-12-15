@@ -22,6 +22,7 @@ def test_render_excludes_raw_arguments_and_reason():
     t["jit_grant"] = {
         "reason": "do-not-send",
         "requested_limit": 1,
+        "requested_budget_max": None,
         "requested_ttl_secs": 60,
     }
     lines = render(t, None, None)
@@ -118,6 +119,7 @@ def test_complete_rendered_card_golden():
         "account_label": "Work",
     }
     assert render(t, agent, None) == [
+        ("Local decision", "Unknown · no recorded evidence"),
         ("Agent DID", "did:webvh:abc:agent.example"),
         ("App origin", "https://agent.example"),
         ("Account label", "Work"),
@@ -125,8 +127,10 @@ def test_complete_rendered_card_golden():
         ("Operation", "reports.read.v1"),
         ("Action.report", "quarterly"),
         ("Action.region", "us"),
+        ("Future approvals", "Recurring use requires approval unless you explicitly choose unattended use"),
         ("Requested call limit", "3"),
         ("Requested budget maximum", "500"),
         ("Requested duration", "300 seconds"),
-        ("Decision expires", "2030-01-01T00:00:00Z"),
+        ("Artifact lifetime", "Wallet executed"),
+        ("Approval deadline", "2030-01-01T00:00:00Z"),
     ]

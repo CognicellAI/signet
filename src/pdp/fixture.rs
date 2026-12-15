@@ -43,11 +43,11 @@ impl Case {
             op: adapter.operation().into(),
             credential_handle: "owner".into(),
             target,
-            limit_calls: 20,
-            budget_max: Some(100000),
+            limit_calls: Some(20),
+            budget_max: adapter.meta().budget_field.map(|_| 100000),
             step_up: false,
             approval_ttl: 60,
-            expires_at: END,
+            expires_at: Some(END),
             attachments: vec![],
         };
         let mut grant = GrantSummary::synthesize("wallet", "grt_01".into(), &new, &adapter)?;

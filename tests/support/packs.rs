@@ -153,7 +153,7 @@ async fn signed_offline_and_live_pack_install_during_authorized_dispatch() -> Re
     let args = json!({"owner":"acme","repo":"project","issue":7});
     let grant = service
         .create_grant(&serde_json::from_value(json!({
-        "agent_did":bob.did,"credential_handle":"github","op":primary,"target":args,"limit_calls":2,
+        "agent_did":bob.did,"credential_handle":"github","op":primary,"target":args,"limit_calls":2,"budget_max":null,
         "expires_at":identity::now()+300,"step_up":false}))?)
         .await?;
     let pin = grant.manifest_sha256.clone();

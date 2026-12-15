@@ -1,6 +1,8 @@
 """Pair, discover a read, approve two uses, and retrieve two real results."""
 
 import argparse
+import hashlib
+import time
 import asyncio
 import json
 import tempfile
@@ -101,6 +103,19 @@ async def local_wallet(core, fixture):
                 await process.wait()
 
 
+async def reviewed_approval(owner, task_id, choices):
+    """Consent for these finite, unmetered examples only."""
+    tasks = (await owner.get("tasks?state=TASK_STATE_AUTH_REQUIRED")).raise_for_status().json()["tasks"]
+    task = next(t for t in tasks if t["id"] == task_id)
+    if task["required_acknowledgements"] or task.get("grant_id"):
+        raise ValueError("Expected a finite, new grant")
+    now = int(time.time())
+    material = [task_id, task["canonical_request_digest"], task["decision"]["decision_id"], now, [], choices]
+    raw = json.dumps(material, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return {**choices, "consent": {"reviewed_at": now, "acknowledgements": [],
+                                   "review_digest": hashlib.sha256(raw.encode()).hexdigest()}}
+
+
 async def pair(owner, http, signer, client, setup, *, assume_yes):
     history = await client.verify_local_peer(http)
     response = await http.get(
@@ -154,7 +169,7 @@ async def run(args):
         first_id = str(uuid4())
         jit = {
             "reason": "Check resource 7 twice",
-            "requested_limit": 2,
+            "requested_budget_max": None, "requested_limit": 2,
             "requested_ttl_secs": 300,
         }
         pending = await client.invoke(
@@ -169,12 +184,12 @@ async def run(args):
         (
             await owner.post(
                 f"tasks/{pending.task_id}/approve",
-                json={
+                json=await reviewed_approval(owner, pending.task_id, {
                     "credential_handle": "demo",
                     "limit_calls": 2,
                     "step_up": False,
                     "expires_in": 300,
-                },
+                }),
             )
         ).raise_for_status()
         first = await client.get_task(pending.task_id)

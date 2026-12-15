@@ -74,7 +74,7 @@ The same JSON contract serves every editor. Use the loopback Owner API with owne
 }
 ~~~
 
-The change may instead include a `grant` object with `agent_did`, `credential_handle`, `op`, `target`, `limit_calls` and exclusive `expires_at` in Unix seconds. Optional fields include `budget_max` in integer budget units, `approval_ttl` in seconds, `step_up`, `pinned_kid` and `attachments`. Include a new policy and its exact attachment in the same change for atomic inline creation. To disable a wallet-wide revision resubmit that revision with its original source and `enabled: false`. Pins remain active. To delete an ID prepare only `{"delete":"short-lived"}`. The wallet shows every sibling and all blocking current or historical pins in `references`.
+The change may instead include a `grant` object with `agent_did`, `credential_handle`, `op`, `target`, `limit_calls`, `budget_max` and exclusive `expires_at` in Unix seconds. Optional fields include `approval_ttl` in seconds, `step_up`, `pinned_kid` and `attachments`. Include a new policy and its exact attachment in the same change for atomic inline creation. To disable a wallet-wide revision resubmit that revision with its original source and `enabled: false`. Pins remain active. To delete an ID prepare only `{"delete":"short-lived"}`. The wallet shows every sibling and all blocking current or historical pins in `references`.
 
 4. Check `before`, `after`, `issued`, `published`, `rebound`, `affected_grants`, `inactive_grants`, `pending_tasks`, `external_check`, `warnings` and `errors`. Do not proceed on errors. Simulate the same change and verify its review digest. Keep the exact reviewed bytes.
 5. Submit `{"change": <reviewed change>, "review_digest": "<review digest>"}` to `POST /authorization/confirm`. Deletion also requires `confirm_delete` equal to the typed ID. One confirmation commits all rows or none. On HTTP 409 show the refreshed review, or the diagnostic if a valid candidate can no longer be built. Never automatically retry a confirmation. A digest grants no access to the API. Revocation stays directly available.
@@ -106,20 +106,32 @@ The explicit synthetic mode accepts 64 KiB of compact `input` JSON and optional 
 
 The result includes `verdict`, `reason_code`, `mandatory_bounds`, `applicable_policy_revisions`, `evaluated_policy_revisions`, `firing_policy_ids`, `step_up_policy_ids`, `decision_id`, grant and snapshot versions, `valid_until` and `authzen_skipped`. A malformed draft returns HTTP 400. Evaluation errors deny with `policy_evaluation_error`. No network veto, reservation or telemetry occurs.
 
+### Confirm grant ceilings
+
+Supply all three keys exactly once. Choose 1–100,000 calls, a future expiry and a positive integer budget in the operation’s unit. Use null for an inapplicable unmetered budget or an explicitly removed ceiling. Each entry in `limit_review` identifies the grant position. Match `required_acknowledgements` with explicit owner choices in the confirmation alongside `change` and `review_digest`. For the first unmetered grant without call or time limits, send `"acknowledgements":{"0":["no_call_limit","no_expiry"]}`. For an uncapped metered budget put `no_budget_limit` first. Rebinding requires fresh consent for retained unlimited dimensions. Never automatically echo the requirements. A changed review requires another prepare and confirmation.
+
 ### Approve a pending task (`POST /api/v1/tasks/{id}/approve`)
-When creating a grant, supply a `credential_handle` and any narrower bounds. For a step-up on an existing grant, send `{}`. The wallet returns HTTP 400 for proposed overrides on an existing grant and leaves the task pending.
+When creating a grant, include a `credential_handle`, any narrower bounds and `consent`. Omitted overrides retain the signed request. Explicit null overrides are invalid. For a step-up on an existing grant, send `{}`. The wallet returns HTTP 400 for proposed overrides on an existing grant and leaves the task pending.
 ```json
 {
-  "credential_handle": "github",
-  "target": { "owner": "acme", "repo": "project", "issue": 42 },
+  "credential_handle": "metered-account",
   "limit_calls": 2,
   "budget_max": 2500,
   "expires_in": 3600,
   "step_up": false,
-  "approval_ttl": 300
+  "approval_ttl": 300,
+  "consent": {
+    "reviewed_at": 1797292800,
+    "acknowledgements": [],
+    "review_digest": "<computed SHA-256 hex>"
+  }
 }
 ```
-Only setting `step_up: false` enables unattended recurring reuse for multi-call grants.
+Use the pending owner task from `GET /api/v1/tasks`. Review the signed action separately from `proposed_target` and future use. Only an explicit `step_up: false` enables unattended recurring reuse. Capture `reviewed_at` in Unix seconds when displaying the review. Keep it fixed while waiting for confirmation. A finite expiry is this time plus the chosen TTL. List only remaining uncapped dimensions in sorted order, excluding any narrowed to finite values.
+
+Approval preserves the requested target unless the adapter can prove that the selected scope is narrower. If the connected agent document changes, request fresh consent. Disconnecting an account cancels pending requests bound to it and unissued requests for operations that could use it, even when another account is available. Reconnecting requires a new request.
+
+The digest is lowercase SHA-256 hex of compact UTF-8 JSON for `[task.id, task.canonical_request_digest, task.decision.decision_id, reviewed_at, acknowledgements, choices]`. Sort object keys recursively, preserve array order and leave Unicode unescaped. The choices object contains the approval body without `consent`. Omit unused overrides and empty attachments. The owner SDK’s `reviewed_approval` helper constructs this body. The example timestamp and digest must be replaced for every review.
 
 Read the returned task state. A narrower scope that excludes the operation cannot authorize dispatch. The owner receives `403` with a reason code for a hard denial. Invalidated approval requires a fresh request. A `503` with `authzen_evaluation_failed` leaves an unexpired task pending with no reservation. Confirm again to repeat local authorization and the veto check. The agent receives no policy details.
 

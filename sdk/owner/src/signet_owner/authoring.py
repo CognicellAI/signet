@@ -2,6 +2,19 @@
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import re
+import json
+
+
+def read_json(source: str | bytes):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate JSON property {key!r}")
+            result[key] = value
+        return result
+
+    return json.loads(source, object_pairs_hook=unique)
 
 
 def cutoff(local: str, zone: str) -> dict:

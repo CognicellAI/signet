@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-from quickstart import local_wallet, pair
+from quickstart import reviewed_approval, local_wallet, pair
 
 
 async def run(args):
@@ -145,18 +145,18 @@ async def run(args):
                 "--tool-arg",
                 'args={"id":7}',
                 "--tool-arg",
-                'jit_grant={"reason":"Inspector fixture","requested_limit":1}',
+                'jit_grant={"reason":"Inspector fixture","requested_budget_max": None, "requested_limit":1,"requested_ttl_secs":300}',
             )
             pending = (await inspect(*call))["structuredContent"]
             assert pending["state"] == "TASK_STATE_AUTH_REQUIRED"
             (
                 await owner.post(
                     f"tasks/{pending['task_id']}/approve",
-                    json={
+                    json=await reviewed_approval(owner, pending['task_id'], {
                         "credential_handle": "demo",
                         "limit_calls": 1,
                         "step_up": False,
-                    },
+                    }),
                 )
             ).raise_for_status()
             completed = await inspect(

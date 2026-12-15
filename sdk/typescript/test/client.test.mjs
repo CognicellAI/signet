@@ -308,3 +308,12 @@ test("signed request serializes i64 bigint exactly and rejects unsafe numbers", 
     /Unsafe/,
   );
 });
+
+test("invalid numbers and omitted limits cannot become standing requests", async () => {
+  const client = new SignetClient("https://wallet.example/a2a", "did:webvh:w", "did:webvh:a", {}, {});
+  for (const requested_limit of [NaN, Infinity, undefined, 0, 1.5, 100001]) {
+    const jitGrant = { reason: "test", requested_limit, requested_ttl_secs: 600, requested_budget_max: null };
+    await assert.rejects(client.invoke("op", {}, "id", { jitGrant }), /Invalid grant ceiling/);
+    await assert.rejects(client.requestGrant("op", {}, "id", jitGrant), /Invalid grant ceiling/);
+  }
+});

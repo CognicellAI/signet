@@ -34,8 +34,11 @@ async function onboard(browser, account) {
 
 async function approve(page, expected, amount, forbidden) {
     await page.getByRole('button', {name: 'Enable Weekly Close Review'}).click();
-    await expect(page.getByRole('button', {name: 'Approve recurring access'})).toBeVisible({timeout});
-    await page.getByRole('button', {name: 'Approve recurring access'}).click({timeout});
+    await expect(page.getByRole('button', {name: 'Issue first link and grant access'})).toBeVisible({timeout});
+    const unattended = page.getByRole('checkbox', {name: /Allow future background runs/});
+    await expect(unattended).not.toBeChecked();
+    await unattended.check();
+    await page.getByRole('button', {name: 'Issue first link and grant access'}).click({timeout});
     await expect(page.getByText(/1\/4 links issued/)).toBeVisible({timeout});
     await expect(page.locator('article').filter({hasText:'Latest finding'})).toContainText(expected, {timeout});
     await expect(page.locator('article').filter({hasText:'Latest finding'})).toContainText(amount, {timeout});

@@ -99,13 +99,25 @@ pub async fn simulate(
                 .get("target")
                 .unwrap_or(&input["resource"]["grant_target"])
                 .clone(),
-            limit_calls: g["limit_calls"].as_i64().context("missing limit")?,
-            budget_max: serde_json::from_value(g["budget_max"].clone())?,
+            limit_calls: serde_json::from_value(
+                g.get("limit_calls").context("missing limit")?.clone(),
+            )?,
+            budget_max: serde_json::from_value(
+                g.get("budget_max").context("missing budget")?.clone(),
+            )?,
             pinned_kid: serde_json::from_value(g["pinned_kid"].clone())?,
-            expires_at: g["expires_at"].as_i64().context("missing expiry")?,
+            expires_at: serde_json::from_value(
+                g.get("expires_at").context("missing expiry")?.clone(),
+            )?,
             approval_ttl: 300,
             step_up: g["step_up"].as_bool().context("missing approval flag")?,
         };
+        crate::policy::validate_limits(
+            new.limit_calls,
+            new.budget_max,
+            new.expires_at,
+            grant_adapter.meta().budget_field.is_some(),
+        )?;
         let mut grant = GrantSummary::synthesize(
             grant_scid,
             g["grant_id"].as_str().context("missing grant")?.into(),

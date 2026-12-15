@@ -9,7 +9,7 @@ const client = new SignetClient(endpoint, walletDid, agentDid,
   new DirectA2aTransport(signer), new RustCliVerifier('/path/to/signet'));
 const history = await client.verifyPeer(); // verifyLocalPeer() opts into numeric HTTP loopback
 const operations = await client.discover(history);
-const options = { jitGrant: { reason: "Run the bounded operation", requested_limit: 1 } };
+const options = { jitGrant: { reason: "Run the bounded operation", requested_limit: 1, requested_ttl_secs: 900, requested_budget_max: null } };
 const task = await client.invoke(operations[0].op, args, stableRequestId, options);
 // If task.status.state is TASK_STATE_AUTH_REQUIRED, obtain owner approval,
 // then await client.getTask(task.id). Reuse stableRequestId only for a retry.
@@ -72,3 +72,7 @@ For signed 64-bit request values outside JavaScript's safe integer range, pass a
 For no-model runtime integration checks, run `node sdk/typescript/examples/runtime-probe.mjs vercel`, `openai`, or `mastra` from the repository root. Each uses a disposable wallet and provider fixture, replays the same task after approval and confirms two total reads. These tests do not call a model.
 
 `node sdk/typescript/examples/discovery-security-probe.mjs` exercises tampered-card, wrong-digest and genuine expiry rejection against the Rust verifier and a disposable fixture. The expiry check waits up to 60 seconds.
+
+## Requesting authority
+
+Use `requestGrant` with a reason and explicit `requested_limit`, `requested_ttl_secs` and `requested_budget_max`. Supply positive integers or null for each absent ceiling. An unmetered budget must be null. Requests confer no authority until owner review. An invocation fallback cannot replace an exhausted or denied grant. See the [wire contract](../../docs/contracts/a2a-v1.md).

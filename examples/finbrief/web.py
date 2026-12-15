@@ -235,19 +235,28 @@ class Web(BaseHTTPRequestHandler):
         # Wallet UI (:8789)
         body = resume + f'<p>{escape(self.cfg["labels"][self.user])}</p>'
 
+        reviewing = False
         # Pending approvals (`TASK_STATE_AUTH_REQUIRED`)
         for task in self.owner("tasks?state=TASK_STATE_AUTH_REQUIRED")["tasks"]:
             if self.eligible(task):
+                reviewing = True
                 target = task["payload"]["args"]
+                if task.get("grant_id"):
+                    body += (f'<article><h2>Issue one more download link?</h2><p>{escape(target["bucket"])}/{escape(target["key"])}</p>'
+                             + self.form("approve", "Issue one link", self.hidden("id", task["id"]))
+                             + self.form("deny", "Deny", self.hidden("id", task["id"]), True) + "</article>")
+                    continue
                 body += (
                     '<article><h2>Weekly close review</h2>'
-                    '<p>Allow FinBrief’s agent to get up to 4 download links for weekly-close.csv over 30 days? Automatic background runs are allowed.</p>'
+                    '<p>Issue one download link now for weekly-close.csv? This counts toward the total you choose for the next 30 days. Future links require approval by default.</p>'
                     f'<p class="mono">Operation: {escape(task.get("op") or "")} · Target: {escape(target["bucket"])}/{escape(target["key"])}</p>'
                     '<div class="row">'
                     + self.form(
                         "approve",
-                        "Approve recurring access",
+                        "Issue first link and grant access",
                         self.hidden("id", task["id"])
+                        + self.hidden("reviewed_at", str(int(time.time())))
+                        + '<label><input type="checkbox" name="unattended" value="yes"> Allow future background runs without asking again</label>'
                         + f'<label class="quiet">Max links (1–{LIMIT})<input type="number" name="limit" min="1" max="{LIMIT}" value="{LIMIT}"></label>',
                     )
                     + self.form("deny", "Deny", self.hidden("id", task["id"]), True)
@@ -308,7 +317,7 @@ class Web(BaseHTTPRequestHandler):
             body += f'<article><h2>Connection story</h2><p class="quiet">Recent sanitized lifecycle &amp; policy events (zero secrets or upstream payloads).</p>{e_rows}</article>'
 
         body += f'<p><a href="{escape(self.cfg["app_origin"])}">Return to FinBrief</a></p>'
-        self.page("My wallet", body, True)
+        self.page("My wallet", body, not reviewing)
 
     @staticmethod
     def hidden(name, value):
@@ -321,9 +330,10 @@ class Web(BaseHTTPRequestHandler):
             and task["action"] == "invoke"
             and task["op"] == "s3.presign.get.v1"
             and task["payload"]["args"] == {"bucket": self.cfg["accounts"][self.user]["bucket"], "key": KEY}
-            and jit.get("requested_limit") == LIMIT
-            and jit.get("requested_ttl_secs") == TERM
-            and jit.get("step_up") is False
+            and task["approval_current"]
+            and (task.get("credential_handle") == self.cfg["accounts"][self.user]["handle"] if task.get("grant_id")
+                 else jit.get("requested_limit") == LIMIT and jit.get("requested_ttl_secs") == TERM
+                 and jit["requested_budget_max"] is None)
         )
 
     def app_action(self):
@@ -394,18 +404,22 @@ class Web(BaseHTTPRequestHandler):
             task = next((t for t in tasks if t["id"] == self.data["id"] and self.eligible(t)), None)
             if not task:
                 raise ValueError("unexpected request")
-            limit = int(self.data.get("limit", LIMIT))
+            if task.get("grant_id"):
+                self.owner("tasks/" + task["id"] + "/approve", {})
+                return self.redirect(self.cfg["app_origin"] + "/")
+            limit = int(self.data["limit"])
             if not 1 <= limit <= LIMIT:
                 raise ValueError("invalid limit")
-            self.owner(
-                "tasks/" + task["id"] + "/approve",
-                {
-                    "credential_handle": self.cfg["accounts"][self.user]["handle"],
-                    "limit_calls": limit,
-                    "expires_in": TERM,
-                    "step_up": False,
-                },
-            )
+            choices = {"credential_handle": self.cfg["accounts"][self.user]["handle"],
+                       "limit_calls": limit, "expires_in": TERM, "step_up": self.data.get("unattended") != "yes"}
+            if task["required_acknowledgements"]:
+                raise ValueError("Expected finite limits")
+            now = int(self.data["reviewed_at"])
+            material = [task["id"], task["canonical_request_digest"], task["decision"]["decision_id"], now, [], choices]
+            raw = json.dumps(material, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+            choices["consent"] = {"reviewed_at": now, "acknowledgements": [],
+                                  "review_digest": hashlib.sha256(raw.encode()).hexdigest()}
+            self.owner("tasks/" + task["id"] + "/approve", choices)
             return self.redirect(self.cfg["app_origin"] + "/")
         if self.path == "/deny":
             tasks = self.owner("tasks?state=TASK_STATE_AUTH_REQUIRED")["tasks"]

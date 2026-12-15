@@ -43,6 +43,19 @@
         });
     }
     function exactJSON(source) {
+        // JSON.parse collapses duplicate keys and rounds decimal values.
+        // Inspect tokens first and let the native parser validate the syntax.
+        const objects = [];
+        const tokens = /"(?:\\.|[^"\\])*"\s*:?|[{}]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+        for (const [token] of source.matchAll(tokens)) {
+            if (token === "{") objects.push(new Set());
+            else if (token === "}") objects.pop();
+            else if (token.endsWith(":")) {
+                const name = JSON.parse(token.slice(0,-1));
+                if (objects.at(-1)?.has(name)) fail("Duplicate JSON property "+name);
+                objects.at(-1)?.add(name);
+            } else if (token[0] !== '"' && /[.eE]/.test(token)) fail("Use whole integers in JSON.");
+        }
         return JSON.parse(source, (_, v) => {
             if (typeof v === "number" && !Number.isSafeInteger(v)) fail("Use exact integers within the browser’s safe range.");
             return v;
@@ -89,7 +102,7 @@
         }
     }
     el("studio").addEventListener("input",event => {
-        if (!["confirmation","mode","completion"].includes(event.target.id)) invalidate();
+        if (!event.target.dataset.consent && !["confirmation","mode","completion"].includes(event.target.id)) invalidate();
     });
     function number(raw, title) {
         if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) fail("Enter an exact positive integer for "+title);
@@ -156,7 +169,7 @@
         if (!checked("issue") || !native() || value("document")) return;
         lastGrant = pretty({agent_did:value("agent"),credential_handle:value("account"),op:op.operation,
             target:Object.fromEntries((op.grant_target_schema.required || []).map(k => [k,null])),
-            expires_at:null,limit_calls:null});
+            expires_at:Math.floor(Date.now()/1000)+3600,limit_calls:1,budget_max:op.meta.budget_field ? "" : null,step_up:true});
         el("document").value = lastGrant;
     }
     function scope() {
@@ -176,7 +189,7 @@
         pins.replaceChildren();
         if (["publish","attach","detach"].includes(intent)) {
             pins.append(node("h3",intent === "detach" ? "Detach from selected grants" : "Pin or replace this ID on selected grants"));
-            for (const g of wallet.grants.filter(g => !g.revoked && g.expires_at > Date.now()/1000))
+            for (const g of wallet.grants.filter(g => !g.revoked && (g.expires_at === null || g.expires_at > Date.now()/1000)))
                 checkbox(pins,g.id,[g.id,g.agent_did,g.op,g.attachments.map(key).join(", ")].join(" · "),prior.includes(g.id));
         }
         show("bound-label",op.obligations.includes(value("effect")));
@@ -207,6 +220,7 @@
         const boundary = op.meta.boundary;
         text("boundary",boundary.type === "target_enforced" ? "Target enforced. Issued capabilities may remain usable after revocation for up to "+boundary.max_ttl_secs+" seconds." : "Wallet executed. Credentials remain in custody.");
         show("meter",!!op.meta.budget_field);
+        show("budget-option",!!op.meta.budget_field);
         options(el("effect"),[["ask","Ask for approval"],["deny","Block"],...op.obligations.map(k => [k,"Limit the result · "+k])]);
         const choices = [["","Every time"]];
         for (const [k,v] of Object.entries(op.input_schema.properties))
@@ -310,9 +324,10 @@
     }
     async function formGrant() {
         const g = {op:op.operation,agent_did:value("agent"),credential_handle:value("account"),
-            target:readFields("target",op.grant_target_schema),limit_calls:number(value("calls"),"maximum calls"),
-            expires_at:await cutoff(),step_up:checked("always"),attachments:[]};
-        if (op.meta.budget_field && value("budget")) {
+            target:readFields("target",op.grant_target_schema),limit_calls:checked("unlimited-calls") ? null : number(value("calls"),"maximum calls"),
+            budget_max:null,expires_at:checked("unlimited-time") ? null : await cutoff(),step_up:checked("always"),attachments:[]};
+        if (op.meta.budget_field && !checked("unlimited-budget")) {
+            if (!value("budget")) fail("Enter a budget or explicitly choose No budget limit.");
             const m = money();
             if (m) g.budget_max = (await api("amount",{value:value("budget"),digits:m.digits})).amount;
             else if (op.unit && !op.money) g.budget_max = number(value("budget"),"total budget");
@@ -497,13 +512,13 @@
                 box.append(node("p","Total across calls · "+m.currency+" "+String(total / divisor)+fraction));
             }
             box.append(node("h3",(plan.agent.account_label || g.agent_did)+" · "+g.op+" via "+g.credential_handle));
-            box.append(node("p",g.limit_calls+" calls · "+(g.budget_max == null ? "No total budget" : g.budget_max+" "+g.budget_unit+" in total")+" · ends "+g.expires_utc));
+            box.append(node("p",(g.limit_calls == null ? "No call limit" : g.limit_calls+" calls")+" · "+(g.budget_max == null ? (op.meta.budget_field ? "No budget limit" : "Not metered") : g.budget_max+" "+g.budget_unit+" in total")+" · "+(g.expires_utc || "Until revoked")));
             box.append(node("p","Fixed by you · "+pretty(g.target)));
             box.append(node("p","Agent can choose · "+callerChoices(g.target)));
             box.append(node("p","Returned to the agent · "+el("output").textContent));
             box.append(node("p",el("boundary").textContent));
             if (!native()) box.append(node("p",el("instant").textContent));
-            if (g.step_up) box.append(node("p","Ask for approval on every invocation."));
+            box.append(node("p",g.step_up ? "Ask for approval on every invocation." : "Unattended use allowed unless a policy requires approval."));
             if (g.attachments.length) box.append(node("p","Pinned restrictions · "+g.attachments.map(key).join(", ")));
             const published = plan.published;
             if (published && published.source === generated && generatedUnit && generatedUnit !== g.budget_unit)
@@ -542,6 +557,24 @@
         }
         box.append(pair);
         detail(box,"Exact reviewed change",plan.change);
+        for (const [position,dimensions] of Object.entries(plan.required_acknowledgements)) {
+            const grant = plan.limit_review[Number(position)];
+            const row = plan.after.grants.find(item => item.id === grant.grant_id);
+            box.append(node("p",row.agent_did+" · "+row.credential_handle+" · "+row.op+" · "+pretty(row.target)));
+            box.append(node("p",grant.calls+" · "+grant.expiry+" · "+grant.budget+" · "+row.used_calls+" calls used · "+row.budget_spent+" "+row.budget_unit+" used"));
+            box.append(node("p",row.step_up ? "Routine approval required" : "Unattended use subject to policy"));
+            if (grant.boundary.type === "target_enforced")
+                box.append(node("p","Issued artifacts can remain valid for up to "+grant.boundary.max_ttl_secs+" seconds."));
+            for (const dim of dimensions) {
+                const label = node("label");
+                const input = node("input");
+                input.type = "checkbox";
+                input.dataset.consent = position;
+                input.value = dim;
+                label.append(input," I accept "+dim.replaceAll("_"," ")+" for "+grant.grant_id);
+                box.append(label);
+            }
+        }
         box.append(node("code",plan.review_digest));
     }
     async function prepare() {
@@ -572,7 +605,12 @@
     async function commit() {
         if (!review) fail("Review this change first.");
         el("commit").disabled = true;
-        const confirmed = await api("confirm",{change:review.change,review_digest:review.review_digest,
+        const acknowledgements = {};
+        for (const input of el("impact").querySelectorAll("input[data-consent]")) {
+            if (!input.checked) { el("commit").disabled=false; fail("Confirm each uncapped limit first."); }
+            (acknowledgements[input.dataset.consent] ??= []).push(input.value);
+        }
+        const confirmed = await api("confirm",{acknowledgements,change:review.change,review_digest:review.review_digest,
             confirm_delete:review.change.delete ? value("confirmation") : null});
         invalidate();
         const receipt = el("receipt");
@@ -608,6 +646,8 @@
         text("wide","Wallet-wide now · "+(wallet.policies.filter(p => p.enabled).map(key).join(", ") || "None"));
         if (wallet.policies.length) el("attachments").append(node("h3","Attach existing restrictions"));
         for (const p of wallet.policies) checkbox(el("attachments"),key(p),key(p));
+        const deadline = new Date(Date.now()+3600000);
+        el("deadline").value = new Date(deadline.getTime()-deadline.getTimezoneOffset()*60000).toISOString().slice(0,16);
         el("zone").value = Intl.DateTimeFormat().resolvedOptions().timeZone;
         if (!checked("issue") && !initial) el("intent").value = "publish";
         configure();
@@ -660,14 +700,29 @@
         }
     }
     on("revision",loadRevision,"change");
-    on("operation",configure,"change");
+    function limitControls() {
+        el("calls").disabled = checked("unlimited-calls");
+        el("deadline").disabled = el("zone").disabled = checked("unlimited-time");
+        el("budget").disabled = checked("unlimited-budget");
+        if (checked("unlimited-time")) text("instant","Until revoked");
+        else text("instant","");
+    }
+    for (const id of ["unlimited-calls","unlimited-time","unlimited-budget"])
+        on(id,limitControls,"change");
+    on("operation",() => {
+        for (const id of ["unlimited-calls","unlimited-time","unlimited-budget"]) el(id).checked = false;
+        el("always").checked = true;
+        el("calls").value = "1";
+        limitControls();
+        configure();
+    },"change");
     on("target",freedoms,"input");
     on("condition",operand,"change");
     for (const id of ["intent","issue","effect"]) on(id,scope,"change");
     on("mode",async () => {
         if (checked("issue") && native() && !value("document")) {
             try { lastGrant = pretty(await formGrant()); }
-            catch { lastGrant = pretty({agent_did:value("agent"),credential_handle:value("account"),op:op.operation,target:{},expires_at:null,limit_calls:null}); }
+            catch { lastGrant = pretty({agent_did:value("agent"),credential_handle:value("account"),op:op.operation,target:{},expires_at:Math.floor(Date.now()/1000)+3600,limit_calls:1,budget_max:op.meta.budget_field ? "" : null,step_up:true}); }
             el("document").value = lastGrant;
         }
         if (!native() && value("document") && value("document") !== lastGrant) {

@@ -144,7 +144,7 @@ impl CapabilityAdapter for S3PresignGetAdapter {
     async fn execute(
         &self,
         custody: &dyn CustodyBackend,
-        _egress: &EgressClient,
+        egress: &EgressClient,
         handle: &str,
         _idempotency_key: Option<&str>,
         _grant_target: &Value,
@@ -159,7 +159,7 @@ impl CapabilityAdapter for S3PresignGetAdapter {
             );
         }
         let cap = custody
-            .presign_s3_get(handle, &o.bucket, &o.key, ttl)
+            .presign_s3_get(handle, &o.bucket, &o.key, ttl, egress.permit()?)
             .await
             .context(super::BeforeDispatch("artifact_not_issued"))?;
         Ok(DispatchResult {

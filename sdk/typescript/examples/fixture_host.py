@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "sdk/python/examples"))
-from quickstart import local_wallet, pair
+from quickstart import reviewed_approval, local_wallet, pair
 from signet_client.signer import b64
 from cryptography.hazmat.primitives import serialization
 
@@ -46,12 +46,12 @@ async def main():
             if request["action"] == "approve":
                 response = await owner.post(
                     f"tasks/{request['task_id']}/approve",
-                    json={
+                    json=await reviewed_approval(owner, request['task_id'], {
                         "credential_handle": "demo",
                         "limit_calls": 2,
                         "step_up": False,
                         "expires_in": 300,
-                    },
+                    }),
                 )
                 response.raise_for_status()
                 print(json.dumps({"approved": True}), flush=True)

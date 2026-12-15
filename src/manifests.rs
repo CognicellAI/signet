@@ -116,7 +116,7 @@ impl SqlitePolicyStore {
             self.read_manifest(op, digest)?;
             return Ok(false);
         }
-        let active:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM grants WHERE op=?1 AND revoked=0 AND expires_at>unixepoch() UNION ALL SELECT 1 FROM tasks WHERE op=?1 AND state IN ('TASK_STATE_AUTH_REQUIRED','TASK_STATE_WORKING'))").bind(op).fetch_one(&mut **tx).await?;
+        let active:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM grants WHERE op=?1 AND revoked=0 AND (expires_at IS NULL OR expires_at>unixepoch()) UNION ALL SELECT 1 FROM tasks WHERE op=?1 AND state IN ('TASK_STATE_AUTH_REQUIRED','TASK_STATE_WORKING'))").bind(op).fetch_one(&mut **tx).await?;
         ensure!(
             active == 0,
             InstallConflict(format!("{op} has active grants or pending tasks"))

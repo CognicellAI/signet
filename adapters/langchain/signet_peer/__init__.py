@@ -159,6 +159,7 @@ class WalletActions(AgentMiddleware):
             envelope["jit_grant"] = {
                 "reason": "Perform the requested operation once.",
                 "requested_limit": 1,
+                "requested_budget_max": None,
                 "requested_ttl_secs": 900,
                 "step_up": True,
             }

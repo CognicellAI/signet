@@ -1,6 +1,8 @@
 """Async client for the loopback Owner Control API."""
 
 import asyncio
+import hashlib
+import time
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -10,6 +12,23 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from . import models as m
+
+
+def reviewed_approval(task: m.Task, choices: m.Approval, acknowledgements: list[str], reviewed_at: int) -> m.Approval:
+    """Commit to the reviewed task, owner choices and absolute time anchor."""
+    if "consent" in choices:
+        raise ValueError("Supply owner choices separately from consent")
+    if choices.get("attachments") == []:
+        choices = choices.copy()
+        del choices["attachments"]
+    decision = task.get("decision")
+    if not decision:
+        raise ValueError("Missing reviewed decision")
+    material = [task["id"], task["canonical_request_digest"], decision["decision_id"],
+                reviewed_at, acknowledgements, choices]
+    raw = json.dumps(material, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return {**choices, "consent": {"reviewed_at": reviewed_at, "acknowledgements": acknowledgements,
+            "review_digest": hashlib.sha256(raw.encode()).hexdigest()}}
 
 
 class OwnerError(Exception):
@@ -139,11 +158,12 @@ class OwnerClient:
     async def simulate(self, change: m.Document, scenarios: list[m.Document]) -> m.Document:
         return await self._json("POST", "policies/simulate", body={"change": change, "scenarios": scenarios})
 
-    async def confirm(self, change: m.Document, review_digest: str, *, confirm_delete: str | None = None) -> m.Document:
+    async def confirm(self, change: m.Document, review_digest: str, *, confirm_delete: str | None = None, acknowledgements: dict[str, list[str]] | None = None) -> m.Document:
         if not review_digest:
             raise ValueError("Supply the reviewed digest")
         return await self._json("POST", "authorization/confirm", body={
             "change": change, "review_digest": review_digest, "confirm_delete": confirm_delete,
+            "acknowledgements": acknowledgements if acknowledgements is not None else {},
         })
 
     async def export_policy(self, policy_id: str, revision: str) -> m.Policy:
@@ -208,14 +228,14 @@ class OwnerClient:
     async def grants(self) -> list[m.Grant]:
         return (await self._json("GET", "grants"))["grants"]
 
-    async def create_grant(self, grant: m.NewGrant, *, review_digest: str) -> m.Grant:
-        return (await self.confirm({"grant": grant}, review_digest))["issued"]
+    async def create_grant(self, grant: m.NewGrant, *, review_digest: str, acknowledgements: dict[str, list[str]] | None = None) -> m.Grant:
+        return (await self.confirm({"grant": grant}, review_digest, acknowledgements=acknowledgements))["issued"]
 
     async def grant_revisions(self, grant_id: str) -> list[m.Grant]:
         return (await self._json("GET", f"grants/{segment(grant_id)}/revisions"))["revisions"]
 
-    async def rebind_grants(self, changes: list[m.GrantRebind], *, review_digest: str) -> list[m.Grant]:
-        return (await self.confirm({"rebind": changes}, review_digest))["rebound"]
+    async def rebind_grants(self, changes: list[m.GrantRebind], *, review_digest: str, acknowledgements: dict[str, list[str]] | None = None) -> list[m.Grant]:
+        return (await self.confirm({"rebind": changes}, review_digest, acknowledgements=acknowledgements))["rebound"]
 
     async def revoke(self, grant_id: str) -> None:
         await self._request("POST", f"grants/{segment(grant_id)}/revoke")
@@ -224,15 +244,17 @@ class OwnerClient:
         params = {key: value for key, value in {"state": state, "iss": iss}.items() if value is not None}
         return (await self._json("GET", "tasks", params=params))["tasks"]
 
-    async def approve(self, task_id: str, approval: m.Approval | None = None) -> m.Task:
+    async def approve(self, task_id: str, approval: m.Approval | None = None, *,
+                      acknowledgements: list[str] | None = None, reviewed_at: int | None = None) -> m.Task:
         if approval:
-            # Older wallet versions silently ignore overrides on a standing grant.
             pending = await self.tasks(state="TASK_STATE_AUTH_REQUIRED")
             task = next((row for row in pending if row["id"] == task_id), None)
             if task is None:
                 raise OwnerError(409, "Task is no longer awaiting approval")
             if task.get("grant_id"):
                 raise OwnerError(400, "Standing grants only accept approval with their existing limits")
+            approval = reviewed_approval(task, approval, acknowledgements or [],
+                                         int(time.time()) if reviewed_at is None else reviewed_at)
         result = await self._json("POST", f"tasks/{segment(task_id)}/approve", body=approval or {})
         state = result["state"]
         if state in {"TASK_STATE_REJECTED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED"}:

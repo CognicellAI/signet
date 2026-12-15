@@ -344,7 +344,7 @@ async fn live_slack_pack_verification() -> Result<()> {
                 "credential_handle": "slack",
                 "op": op,
                 "target": {"channel": channel},
-                "limit_calls": 3,
+                "limit_calls": 3,"budget_max":null,
                 "expires_at": identity::now() + 1800,
                 "step_up": step_up
             }))?)

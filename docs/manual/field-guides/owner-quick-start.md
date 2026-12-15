@@ -82,7 +82,7 @@ grant_id=$(signet --dir ./wallet owner grants create \
   --account slack \
   --op slack.chat.post.v1 \
   --target "{\"channel\":\"$channel\"}" \
-  --calls 5 --ttl 1h | jq -er .id)
+  --calls 5 --ttl 1h --unattended | jq -er .id)
 echo "grant: $grant_id"
 ~~~
 
@@ -120,7 +120,7 @@ step_grant_id=$(signet --dir ./wallet owner grants create \
   --account slack \
   --op slack.chat.post.v1 \
   --target "{\"channel\":\"$channel\"}" \
-  --calls 3 --ttl 1h --step-up | jq -er .id)
+  --calls 3 --ttl 1h | jq -er .id)
 
 signet --dir ./wallet owner invoke \
   --wallet-did "$wallet_did" --agent-dir ./agent \

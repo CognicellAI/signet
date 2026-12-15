@@ -443,7 +443,7 @@ async fn browser_connect_csrf_and_unconnected_spam_defense() -> Result<()> {
                         "action": "request_grant",
                         "op": PRESIGN_GET,
                         "args": { "bucket": "alice-vault", "key": "secret.txt" },
-                        "jit_grant": { "reason": "Spam request", "requested_limit": 1, "requested_ttl_secs": 300 }
+                        "jit_grant": { "reason": "Spam request", "requested_budget_max":null,"requested_limit": 1, "requested_ttl_secs": 300 }
                     }
                 }]
             }
@@ -720,7 +720,7 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
                         "args": { "bucket": "alice-vault", "key": "q4-board-report.txt" },
                         "jit_grant": {
                             "reason": "Prepare Q4 board summary",
-                            "requested_limit": 2,
+                            "requested_budget_max":null,"requested_limit": 2,
                             "requested_ttl_secs": 3600,
                             "step_up": false
                         }
@@ -749,15 +749,22 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     let approve_resp = client
         .post(format!("{owner_base}/tasks/{task_id}/approve"))
         .header("Authorization", format!("Bearer {}", svc.owner_token))
-        .json(&TaskApproval {
-            credential_handle: Some("alice-s3".into()),
-            target: None,
-            limit_calls: Some(1),
-            budget_max: None,
-            expires_in: Some(1800),
-            step_up: Some(false),
-            approval_ttl: None,
-        })
+        .json(
+            &TaskApproval {
+                credential_handle: Some("alice-s3".into()),
+                target: None,
+                limit_calls: Some(1),
+                budget_max: None,
+                expires_in: Some(1800),
+                step_up: Some(false),
+                ..Default::default()
+            }
+            .reviewed(
+                &svc.store.get_task(&task_id).await?.unwrap(),
+                identity::now(),
+                vec![],
+            )?,
+        )
         .send()
         .await?;
     assert_eq!(approve_resp.status(), StatusCode::OK);
@@ -1000,7 +1007,17 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     let approved = client
         .post(format!("{owner_base}/tasks/{pending_id}/approve"))
         .bearer_auth(&svc.owner_token)
-        .json(&json!({ "credential_handle": "alice-s3" }))
+        .json(
+            &TaskApproval {
+                credential_handle: Some("alice-s3".into()),
+                ..Default::default()
+            }
+            .reviewed(
+                &svc.store.get_task(pending_id).await?.unwrap(),
+                identity::now(),
+                vec![],
+            )?,
+        )
         .send()
         .await?
         .error_for_status()?
@@ -1066,7 +1083,7 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
         .into_iter()
         .find(|g| g.id == approved["grant_id"])
         .unwrap();
-    assert_eq!((current.used_calls, current.limit_calls), (1, 2));
+    assert_eq!((current.used_calls, current.limit_calls), (1, Some(2)));
     let completed = client
         .post(&approve_url)
         .bearer_auth(&svc.owner_token)
@@ -1087,9 +1104,9 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
             credential_handle: "alice-s3".into(),
             op: PRESIGN_GET.into(),
             target: json!({ "bucket": "alice-vault", "key": "weekly.csv" }),
-            limit_calls: 3,
+            limit_calls: Some(3),
             budget_max: None,
-            expires_at: identity::now() + 3600,
+            expires_at: Some(identity::now() + 3600),
             step_up: false,
             approval_ttl: 300,
         })
@@ -1143,7 +1160,7 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
                         "action": "request_grant",
                         "op": COMMENT,
                         "args": { "owner": "alice", "repo": "demo", "issue": 7 },
-                        "jit_grant": { "reason": "Post summary", "requested_limit": 1, "requested_ttl_secs": 600 }
+                        "jit_grant": { "reason": "Post summary", "requested_budget_max":null,"requested_limit": 1, "requested_ttl_secs": 600 }
                     }
                 }]
             }
@@ -1426,9 +1443,9 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
                 "max_amount_cents": 2500,
                 "currency": "usd"
             }),
-            limit_calls: 5,
+            limit_calls: Some(5),
             budget_max: Some(3000),
-            expires_at: identity::now() + 3600,
+            expires_at: Some(identity::now() + 3600),
             step_up: false,
             approval_ttl: 300,
         })
@@ -1618,9 +1635,9 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
                 op: STRIPE_REFUND.into(),
                 target: json!({"max_amount_cents":10000,"currency":"usd"}),
                 pinned_kid: None,
-                limit_calls: 10,
+                limit_calls: Some(10),
                 budget_max: Some(10000),
-                expires_at: identity::now() + 3600,
+                expires_at: Some(identity::now() + 3600),
                 step_up: false,
                 approval_ttl: 300,
                 attachments: vec![],
@@ -1740,9 +1757,9 @@ async fn target_enforced_expired_artifact_redaction() -> Result<()> {
             credential_handle: "alice-s3".into(),
             op: PRESIGN_GET.into(),
             target: json!({ "bucket": "alice-vault", "key": "short.txt" }),
-            limit_calls: 2,
+            limit_calls: Some(2),
             budget_max: None,
-            expires_at: identity::now() + 2,
+            expires_at: Some(identity::now() + 2),
             step_up: false,
             approval_ttl: 300,
         })
@@ -1886,9 +1903,9 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
             credential_handle: "alice-s3".into(),
             op: PRESIGN_GET.into(),
             target: json!({ "bucket": "alice-vault", "key": "active.txt" }),
-            limit_calls: 5,
+            limit_calls: Some(5),
             budget_max: None,
-            expires_at: identity::now() + 3600,
+            expires_at: Some(identity::now() + 3600),
             step_up: false,
             approval_ttl: 300,
         })
@@ -1901,14 +1918,33 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
             credential_handle: "alice-s3".into(),
             op: PRESIGN_GET.into(),
             target: json!({ "bucket": "alice-vault", "key": "revoked.txt" }),
-            limit_calls: 5,
+            limit_calls: Some(5),
             budget_max: None,
-            expires_at: identity::now() + 3600,
+            expires_at: Some(identity::now() + 3600),
             step_up: false,
             approval_ttl: 300,
         })
         .await?;
     svc.revoke_grant(&revoked_grant.id).await?;
+    let mut standing = Vec::new();
+    for key in ["standing.txt", "retired.txt"] {
+        let ctx = signet_core::policy::authoring::ContextData {
+            registry: &svc.registry(),
+            accounts: &svc.custody.accounts().await,
+        };
+        let change = json!({"grant":{"agent_did":bob_agent.did,"credential_handle":"alice-s3","op":PRESIGN_GET,
+            "target":{"bucket":"alice-vault","key":key},"limit_calls":null,"expires_at":null,"budget_max":null,"step_up":false,"attachments":[pin]}});
+        let review = svc
+            .store
+            .prepare(&ctx, &serde_json::from_value(change.clone())?)
+            .await?;
+        let (committed,result)=svc.store.confirm(&ctx,&serde_json::from_value(json!({
+            "change":change,"review_digest":review["review_digest"],"acknowledgements":{"0":["no_call_limit","no_expiry"]}
+        }))?).await?;
+        assert!(committed, "{result}");
+        standing.push(result["issued"]["id"].as_str().unwrap().to_owned());
+    }
+    svc.revoke_grant(&standing[1]).await?;
     let client = reqwest::Client::new();
     let frame = |id: &str, gid: &str, key: &str| {
         json!({
@@ -1920,6 +1956,19 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
         })
     };
     let base = format!("http://{}", spawn_public_a2a(svc.clone()).await?);
+    let (_, first_standing) = send_a2a_rpc(
+        &client,
+        &base,
+        &bob_agent,
+        &old_wallet.did,
+        &frame("standing-before", &standing[0], "standing.txt"),
+        REQUEST_PROOF_TYP,
+    )
+    .await?;
+    assert!(
+        first_standing.to_string().contains("X-Amz-Expires=37"),
+        "{first_standing}"
+    );
     let (_, initial) = send_a2a_rpc(
         &client,
         &base,
@@ -2030,13 +2079,40 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
     );
     for grant in moved.list_grants().await? {
         assert_eq!(grant.attachments, vec![pin.clone()]);
-        assert_eq!(grant.revoked, grant.id == revoked_grant.id);
+        assert_eq!(
+            grant.revoked,
+            grant.id == revoked_grant.id || grant.id == standing[1]
+        );
+        assert_eq!(
+            grant.limit_calls.is_none() && grant.expires_at.is_none(),
+            standing.contains(&grant.id)
+        );
         if !grant.revoked {
             assert_eq!((grant.used_calls, grant.usage_version), (1, 1));
         }
     }
     moved.store.delete_policy("move-review").await?;
     let moved_base = format!("http://{}", spawn_public_a2a(moved.clone()).await?);
+    for (index, key) in ["standing.txt", "retired.txt"].into_iter().enumerate() {
+        let (status, body) = send_a2a_rpc(
+            &client,
+            &moved_base,
+            &bob_agent,
+            &old_wallet.did,
+            &frame(&format!("standing-move-{index}"), &standing[index], key),
+            REQUEST_PROOF_TYP,
+        )
+        .await?;
+        assert_eq!(
+            status,
+            if index == 0 {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        assert_eq!(body.to_string().contains("X-Amz-Expires=37"), index == 0);
+    }
     let (_, used) = send_a2a_rpc(
         &client,
         &moved_base,
@@ -2199,6 +2275,47 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
         .unwrap();
     assert_eq!((consumed.used_calls, consumed.usage_version), (3, 3));
     assert_eq!(consumed.attachments, vec![pin]);
+    let restored = dst_svc.list_grants().await?;
+    for (i, id) in standing.iter().enumerate() {
+        let grant = restored.iter().find(|g| g.id == *id).unwrap();
+        assert_eq!(
+            (
+                grant.limit_calls,
+                grant.expires_at,
+                grant.used_calls,
+                grant.revoked
+            ),
+            (None, None, if i == 0 { 2 } else { 0 }, i == 1)
+        );
+        let mut message = frame(
+            &format!("standing-rename-{i}"),
+            id,
+            if i == 0 {
+                "standing.txt"
+            } else {
+                "retired.txt"
+            },
+        );
+        message["params"]["message"]["parts"][0]["data"]["wallet_did"] = json!(new_did);
+        let (status, body) = send_a2a_rpc(
+            &client,
+            &base,
+            &bob_agent,
+            &new_did,
+            &message,
+            REQUEST_PROOF_TYP,
+        )
+        .await?;
+        assert_eq!(
+            status,
+            if i == 0 {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        assert_eq!(body.to_string().contains("X-Amz-Expires=37"), i == 0);
+    }
     // Revoked grant stays rejected after rename!
     let new_revoked_rpc = json!({
         "jsonrpc": "2.0",
@@ -2298,9 +2415,9 @@ async fn multi_owner_alice_and_carol_concurrency_isolation() -> Result<()> {
             credential_handle: "alice-s3".into(),
             op: PRESIGN_GET.into(),
             target: json!({ "bucket": "alice-vault", "key": "q4.txt" }),
-            limit_calls: 2,
+            limit_calls: Some(2),
             budget_max: None,
-            expires_at: identity::now() + 3600,
+            expires_at: Some(identity::now() + 3600),
             step_up: false,
             approval_ttl: 300,
         })
@@ -2313,9 +2430,9 @@ async fn multi_owner_alice_and_carol_concurrency_isolation() -> Result<()> {
             credential_handle: "carol-s3".into(),
             op: PRESIGN_GET.into(),
             target: json!({ "bucket": "carol-vault", "key": "q4.txt" }),
-            limit_calls: 2,
+            limit_calls: Some(2),
             budget_max: None,
-            expires_at: identity::now() + 3600,
+            expires_at: Some(identity::now() + 3600),
             step_up: false,
             approval_ttl: 300,
         })
@@ -2528,7 +2645,7 @@ async fn a2a_cli_v1_interoperability() -> Result<()> {
         "action": "request_grant",
         "op": PRESIGN_GET,
         "args": { "bucket": "alice-vault", "key": "cli-test.txt" },
-        "jit_grant": { "reason": "CLI interop test", "requested_limit": 1, "requested_ttl_secs": 300 }
+        "jit_grant": { "reason": "CLI interop test", "requested_budget_max":null,"requested_limit": 1, "requested_ttl_secs": 300 }
     })
     .to_string();
 
@@ -2646,7 +2763,7 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
                         "action": "invoke",
                         "op": PRESIGN_GET,
                         "args": { "bucket": "alice-vault", "key": "board.txt" },
-                        "jit_grant": { "reason": "SSE streaming test", "requested_limit": 2, "requested_ttl_secs": 300, "step_up": false }
+                        "jit_grant": { "reason": "SSE streaming test", "requested_budget_max":null,"requested_limit": 2, "requested_ttl_secs": 300, "step_up": false }
                     }
                 }]
             }
@@ -2737,8 +2854,14 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
                     budget_max: None,
                     expires_in: Some(300),
                     step_up: Some(false),
-                    approval_ttl: None,
-                },
+                    ..Default::default()
+                }
+                .reviewed(
+                    &svc_clone.store.get_task(&tid_clone).await.unwrap().unwrap(),
+                    identity::now(),
+                    vec![],
+                )
+                .unwrap(),
             )
             .await
             .unwrap();
@@ -2804,9 +2927,9 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
             credential_handle: "alice-s3".into(),
             op: PRESIGN_GET.into(),
             target: json!({ "bucket": "alice-vault", "key": "stream.txt" }),
-            limit_calls: 1,
+            limit_calls: Some(1),
             budget_max: None,
-            expires_at: identity::now() + 300,
+            expires_at: Some(identity::now() + 300),
             step_up: false,
             approval_ttl: 300,
         })
@@ -2921,9 +3044,9 @@ async fn bearer_auth_peer_onboarding_separation_and_message_id_fallback() -> Res
             credential_handle: "alice-s3".into(),
             op: PRESIGN_GET.into(),
             target: json!({ "bucket": "alice-vault", "key": "q4.txt" }),
-            limit_calls: 2,
+            limit_calls: Some(2),
             budget_max: None,
-            expires_at: identity::now() + 300,
+            expires_at: Some(identity::now() + 300),
             step_up: false,
             approval_ttl: 300,
         })

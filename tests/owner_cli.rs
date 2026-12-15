@@ -274,7 +274,7 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
         let review = run_cli(&wallet_dir, &owner_addr, &prepare)?;
         let grant = &review["change"]["grant"];
         assert_eq!(grant["target"]["channel"], "C-LIVE");
-        assert_eq!(grant["step_up"], args.contains(&"--step-up"));
+        assert_eq!(grant["step_up"], !args.contains(&"--unattended"));
         let file = dir.path().join("reviewed.json");
         std::fs::write(&file, serde_json::to_vec(grant)?)?;
         let issued = run_cli(
@@ -304,6 +304,7 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
         "slack.chat.post.v1",
         "--target",
         r#"{"channel":"C-LIVE"}"#,
+        "--unattended",
         "--calls",
         "3",
         "--ttl",
@@ -363,7 +364,7 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
         }
     }
 
-    // 8. Step-up path: standing grant with --step-up, invoke pauses, CLI approves.
+    // 8. Step-up path: standing grant with default step-up, invoke pauses, CLI approves.
     let step_grant = issue(&[
         "grants",
         "create",
@@ -379,7 +380,6 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
         "3",
         "--ttl",
         "10m",
-        "--step-up",
     ])?;
     let step_grant_id = step_grant["id"]
         .as_str()
@@ -445,5 +445,45 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
 
     // Silence unused warnings for the a2a harness handle.
     let _ = a2a_addr;
+    Ok(())
+}
+
+#[test]
+fn duplicate_target_keys_are_rejected_before_contacting_the_wallet() -> Result<()> {
+    let dir = tempdir()?;
+    let file = dir.path().join("target.json");
+    let duplicate = r#"{"scope":{"key":"report","k\u0065y":"other"}}"#;
+    std::fs::write(&file, duplicate)?;
+    std::fs::write(dir.path().join("owner.token"), "fixture")?;
+    for target in [duplicate.to_string(), format!("@{}", file.display())] {
+        for (bin, sub) in [
+            (env!("CARGO_BIN_EXE_signet"), vec!["owner"]),
+            (env!("CARGO_BIN_EXE_signet-owner"), vec![]),
+        ] {
+            let output = Command::new(bin)
+                .arg("--dir")
+                .arg(dir.path())
+                .args(sub)
+                .args([
+                    "grants",
+                    "create",
+                    "--agent",
+                    "agent",
+                    "--account",
+                    "account",
+                    "--op",
+                    "operation",
+                    "--target",
+                    &target,
+                    "--prepare",
+                ])
+                .output()?;
+            let stderr = String::from_utf8(output.stderr)?;
+            assert!(
+                !output.status.success() && stderr.contains("duplicate JSON key"),
+                "{stderr}"
+            );
+        }
+    }
     Ok(())
 }

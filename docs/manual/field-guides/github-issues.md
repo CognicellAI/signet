@@ -46,7 +46,7 @@ issue=1
 target=$(jq -cn --arg owner "$repo_owner" --arg repo "$repo" --argjson issue "$issue" \
   '{owner:$owner,repo:$repo,issue:$issue}')
 field invoke --op github.issue.read.v1 --args "$target" --request-id github-read-1 \
-  --jit '{"reason":"Read one test issue","requested_limit":2,"requested_ttl_secs":600,"step_up":false}'
+  --jit '{"reason":"Read one test issue","requested_budget_max":null,"requested_limit":2,"requested_ttl_secs":600,"step_up":false}'
 ~~~
 
 Expect `TASK_STATE_AUTH_REQUIRED`. On the owner machine, inspect the pending request and approve two reads of the displayed issue within ten minutes. Keep the task ID and grant ID handy.
@@ -54,8 +54,8 @@ Expect `TASK_STATE_AUTH_REQUIRED`. On the owner machine, inspect the pending req
 ~~~sh
 owner "$owner_api/tasks?state=TASK_STATE_AUTH_REQUIRED"
 task_id='paste the read task ID'
-owner -X POST -d '{"credential_handle":"github-guide","limit_calls":2,"expires_in":600,"step_up":false}' \
-  "$owner_api/tasks/$task_id/approve" | jq '{id,state,grant_id}'
+printf '%s\n' '{"credential_handle":"github-guide","limit_calls":2,"expires_in":600,"step_up":false}' > "$work/approval.json"
+signet-approve --dir "$wallet" tasks approve "$task_id" --approval "$work/approval.json" | jq '{id,state,grant_id}'
 ~~~
 
 On the caller, run `field task "$task_id"` using the read task ID. Expect `TASK_STATE_COMPLETED`, an artifact containing `state`, and a `grant_id`. Save the ID as `read_grant` for the negative test. Confirm the state on GitHub.
@@ -80,7 +80,7 @@ signet-approve --dir "$wallet" policies put github-hours "$work/github-hours.ced
 jq -cn --arg did "$agent_did" --arg owner "$repo_owner" \
   --arg repo "$repo" --argjson issue "$issue" --argjson until "$(($(date +%s) + 600))" \
   '{agent_did:$did,credential_handle:"github-guide",op:"github.issue.comment.v1",
-    target:{owner:$owner,repo:$repo,issue:$issue},limit_calls:2,
+    target:{owner:$owner,repo:$repo,issue:$issue},limit_calls:2,budget_max:null,
     expires_at:$until,step_up:true,approval_ttl:300}' > "$work/standing-grant.json"
 comment_grant=$(signet-approve --dir "$wallet" grants create "$work/standing-grant.json" | jq -er .issued.id)
 printf '%s\n' "$comment_grant"

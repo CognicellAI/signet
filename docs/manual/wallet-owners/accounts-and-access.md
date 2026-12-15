@@ -87,7 +87,7 @@ Active standing grants also make their covered operations visible in `GetExtende
 | To… | Owner action |
 | --- | --- |
 | Check a decision | Query `GET /api/v1/tasks` or stream `GET /api/v1/events` (SSE) and match `task_id`, `op`, `grant_id`, and `reason_code`. |
-| Approve or narrow a pending task | Call `POST /api/v1/tasks/{id}/approve` with `credential_handle` and optional tighter `limit_calls`, `budget_max`, `expires_in`, `target`, and `step_up` (`false` enables unattended reuse). |
+| Approve or narrow a pending task | Call `POST /api/v1/tasks/{id}/approve` with [reviewed consent](../reference/owner-api.md#approve-a-pending-task-post-apiv1tasksidapprove), `credential_handle` and optional tighter `limit_calls`, `budget_max`, `expires_in`, `target`, and `step_up` (`false` enables unattended reuse). |
 | Deny a pending task | Call `POST /api/v1/tasks/{id}/deny`. |
 | Add dynamic time, origin, or spend rules | Install a Cedar rule via `POST /api/v1/policies` or configure AuthZEN in `PUT /api/v1/settings` ([policies](policies.md)). |
 | End one authorization | Call `POST /api/v1/grants/{id}/revoke`. Other grants remain independent. |

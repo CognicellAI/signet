@@ -154,9 +154,8 @@ class Jobs:
             else:
                 data["jit_grant"] = {
                     "reason": "Weekly close review for weekly-close.csv",
-                    "requested_limit": LIMIT,
+                    "requested_budget_max": None, "requested_limit": LIMIT,
                     "requested_ttl_secs": TERM,
-                    "step_up": False,
                 }
             if "peer_agent" in self.config:
                 task = governed_wallet_task(self, account, job, data)

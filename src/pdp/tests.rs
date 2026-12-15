@@ -521,3 +521,46 @@ fn batch_rejects_partial_or_ambiguous_facts() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn standing_usage_and_boundaries() -> Result<()> {
+    let mut c = Case::commerce()?;
+    c.policies.clear();
+    c.grants[0].attachments.clear();
+    let op = c.purchase(60000);
+    for calls in [Some(5), None] {
+        for expiry in [Some(END), None] {
+            for budget in [Some(100000), None] {
+                let g = &mut c.grants[0];
+                g.limit_calls = calls;
+                g.expires_at = expiry;
+                g.budget_max = budget;
+                g.used_calls = 4;
+                g.compile_permit(&c.adapter)?;
+                c.now = END - 1;
+                assert_eq!(c.run(&op).verdict, Allow);
+                assert_eq!(
+                    c.run(&c.purchase(60001)).verdict,
+                    if budget.is_some() { Deny } else { Allow }
+                );
+                c.now = END;
+                assert_eq!(
+                    c.run(&op).verdict,
+                    if expiry.is_some() { Deny } else { Allow }
+                );
+                c.now = END - 1;
+                c.grants[0].used_calls = 5;
+                assert_eq!(
+                    c.run(&op).verdict,
+                    if calls.is_some() { Deny } else { Allow }
+                );
+            }
+        }
+    }
+    c.grants[0].used_calls = i64::MAX;
+    assert_eq!(c.run(&op).verdict, Deny);
+    c.grants[0].used_calls = 5;
+    c.grants[0].budget_spent = i64::MAX;
+    assert_eq!(c.run(&op).verdict, Deny);
+    Ok(())
+}

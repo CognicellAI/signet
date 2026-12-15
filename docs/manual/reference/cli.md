@@ -66,3 +66,7 @@ Standalone authoring CLI for building inventories, reviewing manifests, and publ
 | `OTEL_SERVICE_NAME` | Overrides default service name (`signet-wallet`). |
 | `SIGNET_LOG` | `text` (default) or `json` (`--log-format` overrides). |
 | `SIGNET_AUDIT_CHECKPOINTS` | `1` or `true` to enable DID-signed batch checkpoints (`--audit-checkpoints`). |
+
+## Standing grants
+
+`owner grants create` starts at one call and one hour with routine approval. Choose `--budget` or explicitly choose `--no-budget-limit` for metered operations. Use `--no-call-limit` and `--no-expiry` separately. Only select `--unattended` after reviewing recurring access. For noninteractive confirmation, save the exact `change.grant` from `--prepare` and use `--from` with `--review-digest` and a separate `--acknowledge` for each accepted dimension. Use `signet-approve watch` to review incoming requests interactively.

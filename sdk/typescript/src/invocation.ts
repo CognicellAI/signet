@@ -1,6 +1,6 @@
 export type InvocationOptions = {
   grantId?: string;
-  jitGrant?: Record<string, unknown>;
+  jitGrant?: import("./index.js").GrantRequest;
 };
 
 /**

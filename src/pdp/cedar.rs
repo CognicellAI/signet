@@ -284,7 +284,7 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
             && g.agent_did == f.agent_did
             && match f.grant_id {
                 Some(id) => g.id == id,
-                None => g.op == op && !g.revoked && f.now < g.expires_at,
+                None => g.op == op && !g.revoked && g.expires_at.is_none_or(|e| f.now < e),
             }
     });
     let review = f.phase == "request_grant";
@@ -300,6 +300,7 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
     out.grant_revision = Some(g.version);
     out.usage_version = Some(g.usage_version);
     out.evidence = Some(DecisionEvidence {
+        metered: f.adapter.meta().budget_field.is_some(),
         evaluated_at: f.now,
         money: f.adapter.money_display(&f.operation.budget_unit),
         cost: f.operation.budget_amount,
@@ -311,7 +312,9 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
         budget_max: g.budget_max,
         expires_at: g.expires_at,
     });
-    out.valid_until = out.valid_until.min(g.expires_at);
+    if let Some(e) = g.expires_at {
+        out.valid_until = out.valid_until.min(e);
+    }
     if g.op != op {
         out.deny("operation_mismatch");
         return Ok(());
@@ -413,27 +416,34 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
             Some(&schema),
         )?)
     };
-    let attrs = [
-        ("revoked".into(), Expr::new_bool(g.revoked)),
+    let mut attrs = std::collections::HashMap::from([
+        ("revoked".to_string(), Expr::new_bool(g.revoked)),
         ("used_calls".into(), Expr::new_long(g.used_calls)),
         ("budget_spent".into(), Expr::new_long(g.budget_spent)),
-        ("limit_calls".into(), Expr::new_long(g.limit_calls)),
-        (
-            "budget_max".into(),
-            Expr::new_long(g.budget_max.unwrap_or(i64::MAX)),
-        ),
         ("revision".into(), Expr::new_long(g.version)),
-        (
-            "expires_at".into(),
-            Expr::new_datetime(format_utc(g.expires_at)),
-        ),
-    ];
+    ]);
+    if let Some(v) = g.limit_calls {
+        attrs.insert("limit_calls".into(), Expr::new_long(v));
+    }
+    if let Some(v) = g.budget_max {
+        attrs.insert("budget_max".into(), Expr::new_long(v));
+    }
+    if let Some(v) = g.expires_at {
+        attrs.insert("expires_at".into(), Expr::new_datetime(format_utc(v)));
+    }
+    ensure!(
+        g.usage_version >= 0
+            && g.usage_version.checked_add(1).is_some()
+            && g.used_calls >= 0
+            && g.used_calls.checked_add(1).is_some()
+            && g.budget_spent >= 0
+            && g.budget_spent
+                .checked_add(f.operation.budget_amount)
+                .is_some(),
+        "invalid usage counters"
+    );
     let entities = Entities::from_entities(
-        [Entity::new(
-            resource.clone(),
-            attrs.into(),
-            Default::default(),
-        )?],
+        [Entity::new(resource.clone(), attrs, Default::default())?],
         Some(&schema),
     )?;
     let auth = Authorizer::new();
@@ -486,7 +496,7 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
     }
     if !review && !permit {
         // Explain the failed permit only after Cedar has denied it.
-        out.deny(if f.now >= g.expires_at {
+        out.deny(if g.expires_at.is_some_and(|e| f.now >= e) {
             "grant_expired"
         } else if g
             .pinned_kid
@@ -494,14 +504,14 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
             .is_some_and(|kid| kid != f.caller_kid)
         {
             "grant_key_mismatch"
-        } else if g.used_calls >= g.limit_calls {
+        } else if g.limit_calls.is_some_and(|n| g.used_calls >= n) {
             "grant_calls_exhausted"
         } else if g.budget_unit != f.operation.budget_unit {
             "grant_unit_mismatch"
         } else if g
             .budget_spent
             .checked_add(f.operation.budget_amount)
-            .is_none_or(|total| total > g.budget_max.unwrap_or(i64::MAX))
+            .is_none_or(|total| g.budget_max.is_some_and(|cap| total > cap))
         {
             "grant_budget_exceeded"
         } else {
@@ -582,12 +592,17 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
     let mut effective = bounds.clone();
     match f.adapter.meta().boundary {
         crate::providers::EnforcementBoundary::TargetEnforced { max_ttl_secs } => {
-            let lifetime = g.expires_at.saturating_sub(f.now).max(0) as u64;
-            effective.max_artifact_ttl = Some(
-                max_ttl_secs
-                    .min(lifetime)
-                    .min(bounds.max_artifact_ttl.unwrap_or(u64::MAX)),
-            );
+            let mut ttl = max_ttl_secs;
+            if let Some(e) = g.expires_at {
+                ttl = ttl.min(u64::try_from(
+                    e.checked_sub(f.now).context("invalid lifetime")?,
+                )?);
+            }
+            if let Some(max) = bounds.max_artifact_ttl {
+                ttl = ttl.min(max);
+            }
+            ensure!(ttl > 0, "zero artifact lifetime");
+            effective.max_artifact_ttl = Some(ttl);
         }
         crate::providers::EnforcementBoundary::WalletExecuted => {
             effective.max_response_bytes = Some(

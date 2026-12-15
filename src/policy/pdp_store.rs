@@ -132,12 +132,26 @@ pub(super) async fn applicable_policies(
     rows.iter().map(stored_policy).collect()
 }
 
-async fn open_policy_reader(path: &Path) -> Result<SqliteConnection> {
+pub(super) async fn open_policy_reader(path: &Path) -> Result<SqliteConnection> {
     let options = SqliteConnectOptions::new()
         .filename(path)
         .read_only(true)
         .busy_timeout(std::time::Duration::from_secs(5));
-    Ok(SqliteConnection::connect_with(&options).await?)
+    let mut reader = SqliteConnection::connect_with(&options).await?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut reader)
+        .await?;
+    ensure!(
+        version == 21,
+        "incompatible policy database (expected schema 21). Wallet data left intact"
+    );
+    sqlx::query("SELECT agent_version FROM tasks LIMIT 0")
+        .execute(&mut reader)
+        .await
+        .context(
+            "incompatible policy database (missing task identity binding). Wallet data left intact",
+        )?;
+    Ok(reader)
 }
 
 async fn read_local_policy_state(conn: &mut SqliteConnection) -> Result<(String, PolicyState)> {
@@ -310,42 +324,56 @@ impl SqlitePolicyStore {
             .clone()
             .unwrap_or_else(|| default_target.clone());
         adapter.validate_approval_target(&default_target, &target)?;
-        let jit = task.jit_grant.as_ref();
-        let req_limit = jit.map(|j| j.requested_limit).unwrap_or(1);
-        let req_ttl = jit
-            .map(|j| j.requested_ttl_secs)
-            .unwrap_or(DEFAULT_JIT_TTL_SECS);
-        let limit_calls = approval.limit_calls.unwrap_or(req_limit);
-        ensure!(
-            limit_calls > 0 && limit_calls <= req_limit,
-            "approved limit_calls cannot exceed requested limit"
-        );
-        let budget_max = match (
-            approval.budget_max,
-            jit.and_then(|j| j.requested_budget_max),
-        ) {
-            (Some(a), Some(r)) => {
+        let jit = task.jit_grant.as_ref().context("missing grant request")?;
+        fn narrow(request: Option<i64>, chosen: Option<i64>) -> Result<Option<i64>> {
+            if let Some(n) = chosen {
                 ensure!(
-                    a > 0 && a <= r,
-                    "approved budget_max cannot exceed requested budget"
+                    n > 0 && request.is_none_or(|cap| n <= cap),
+                    "approval cannot exceed requested limit"
                 );
-                Some(a)
             }
-            (a, r) => a.or(r),
-        };
-        let expires_in = approval.expires_in.unwrap_or(req_ttl);
+            Ok(chosen.or(request))
+        }
+        let limit_calls = narrow(jit.requested_limit, approval.limit_calls)?;
+        let budget_max = narrow(jit.requested_budget_max, approval.budget_max)?;
+        let ttl = narrow(jit.requested_ttl_secs, approval.expires_in)?;
+        let consent = approval
+            .consent
+            .as_ref()
+            .context("review pending grant before approval")?;
         ensure!(
-            expires_in > 0 && expires_in <= req_ttl,
-            "approved expiry cannot exceed requested TTL"
+            consent.reviewed_at >= task.created_at && consent.reviewed_at <= now,
+            "invalid review time"
         );
-        // Only the owner's approval can enable unattended recurring use.
+        let expected = required_acknowledgements(
+            limit_calls,
+            ttl,
+            budget_max,
+            adapter.meta().budget_field.is_some(),
+        );
+        ensure!(
+            approval
+                .clone()
+                .reviewed(task, consent.reviewed_at, expected)?
+                .consent
+                .as_ref()
+                == Some(consent),
+            "invalid grant consent"
+        );
+        let expires_at = ttl
+            .map(|secs| {
+                consent
+                    .reviewed_at
+                    .checked_add(secs)
+                    .context("invalid expiry")
+            })
+            .transpose()?;
         let step_up = approval
             .step_up
-            .unwrap_or_else(|| limit_calls > 1 || jit.and_then(|j| j.step_up).unwrap_or(false));
+            .unwrap_or(limit_calls != Some(1) || jit.step_up == Some(true));
         let approval_ttl = approval.approval_ttl.unwrap_or(DEFAULT_APPROVAL_TTL_SECS);
-        let expires_at = now.checked_add(expires_in).context("invalid expiry")?;
         let new_grant = NewGrant {
-            attachments: vec![],
+            attachments: approval.attachments.clone(),
             agent_did: task.iss.clone(),
             pinned_kid: None,
             credential_handle: cred_handle.to_owned(),
@@ -384,7 +412,7 @@ impl GrantSummary {
             budget_spent: 0,
             budget_unit: adapter.budget_unit(&g.target)?,
             expires_at: g.expires_at,
-            expires_utc: format_utc(g.expires_at),
+            expires_utc: g.expires_at.map(format_utc),
             approval_ttl: g.approval_ttl,
             step_up: g.step_up,
             revoked: false,
@@ -446,12 +474,13 @@ impl SqlitePolicyStore {
         {
             let mut g = Self::row_to_grant(&row)?;
             ensure!(g.wallet_scid == self.wallet_scid, "foreign grant");
-            let inactive = row.try_get::<bool,_>("archived")? || g.revoked || g.expires_at <= now;
+            let inactive = row.try_get::<bool,_>("archived")? || g.revoked || g.expires_at.is_some_and(|e|e<=now);
             let adapter = if inactive && g.manifest_sha256.is_none() {
                 native.get(&g.op)?
             } else {
                 registry.get(&g.op)?
             };
+            validate_limits(g.limit_calls,g.budget_max,g.expires_at,adapter.meta().budget_field.is_some())?;
             ensure!(
                 g.manifest_sha256.as_deref() == adapter.manifest_digest(),
                 "manifest_drift"
@@ -564,7 +593,12 @@ impl SqlitePolicyStore {
                 .await?;
             let mut grant = Self::row_to_grant(&row)?;
             ensure!(
-                grant.version == change.grant_revision && !grant.revoked,
+                grant.version == change.grant_revision
+                    && !grant.revoked
+                    && grant.expires_at.is_some_and(|e| e > identity::now())
+                    && grant.limit_calls.is_some()
+                    && (grant.budget_max.is_some()
+                        || registry.get(&grant.op)?.meta().budget_field.is_none()),
                 "stale grant"
             );
             let adapter = registry.get(&grant.op)?;
@@ -640,7 +674,9 @@ impl SqlitePolicyStore {
             .bind(&self.wallet_scid)
             .fetch_optional(&mut **tx)
             .await?;
-            if current != Some((g.version, g.usage_version)) || identity::now() >= g.expires_at {
+            if current != Some((g.version, g.usage_version))
+                || g.expires_at.is_some_and(|e| identity::now() >= e)
+            {
                 return Err(AuthorizationChanged.into());
             }
         }
@@ -681,8 +717,8 @@ pub(super) async fn reserve(
 ) -> Result<()> {
     ensure!(amount >= 0, "negative reservation");
     let updated=sqlx::query("UPDATE grants SET used_calls=used_calls+1,budget_spent=budget_spent+?1,usage_version=usage_version+1,updated_at=?2
-        WHERE id=?3 AND wallet_scid=?4 AND version=?5 AND usage_version=?6 AND revoked=0 AND expires_at>?2 AND used_calls<limit_calls
-        AND ?1<=COALESCE(budget_max,9223372036854775807)-budget_spent")
+        WHERE id=?3 AND wallet_scid=?4 AND version=?5 AND usage_version=?6 AND revoked=0 AND (expires_at IS NULL OR expires_at>?2) AND (limit_calls IS NULL OR used_calls<limit_calls)
+        AND (budget_max IS NULL OR ?1<=budget_max-budget_spent) AND typeof(used_calls+1)='integer' AND typeof(usage_version+1)='integer' AND typeof(budget_spent+?1)='integer' AND used_calls>=0 AND budget_spent>=0")
         .bind(amount).bind(now).bind(&g.id).bind(&g.wallet_scid).bind(g.version).bind(g.usage_version).execute(conn).await?;
     ensure!(updated.rows_affected() == 1, AuthorizationChanged);
     Ok(())

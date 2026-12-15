@@ -40,7 +40,7 @@ try {
   const pending = await client.invoke(operation.op, { id: 7 }, randomUUID(), {
     jitGrant: {
       reason: "Native A2A probe",
-      requested_limit: 1,
+      requested_budget_max: null, requested_limit: 1,
       requested_ttl_secs: 300,
     },
   });

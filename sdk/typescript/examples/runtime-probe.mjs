@@ -47,7 +47,7 @@ try {
         options: {
           jitGrant: {
             reason: "Runtime fixture",
-            requested_limit: 2,
+            requested_budget_max: null, requested_limit: 2,
             requested_ttl_secs: 300,
           },
         },

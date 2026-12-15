@@ -184,7 +184,7 @@ pub enum GrantAction {
         #[arg(long)]
         target: Option<String>,
         /// Maximum calls allowed on this grant
-        #[arg(long, default_value_t = 5)]
+        #[arg(long, default_value_t = 1)]
         calls: i64,
         /// Grant lifetime (e.g. 10m, 1h, 24h, 7d, or seconds)
         #[arg(long, default_value = "1h")]
@@ -192,9 +192,21 @@ pub enum GrantAction {
         /// Optional cumulative budget ceiling in manifest units
         #[arg(long)]
         budget: Option<i64>,
-        /// Require fresh owner approval before executing each invocation
+        /// Allow recurring executions without routine approval
         #[arg(long)]
-        step_up: bool,
+        unattended: bool,
+        /// Remove the cumulative call ceiling
+        #[arg(long, conflicts_with = "calls")]
+        no_call_limit: bool,
+        /// Keep the grant active until revoked
+        #[arg(long, conflicts_with = "ttl")]
+        no_expiry: bool,
+        /// Choose uncapped usage on a metered operation
+        #[arg(long, conflicts_with = "budget")]
+        no_budget_limit: bool,
+        /// Acknowledge one reviewed unlimited dimension (repeat for each)
+        #[arg(long, requires = "review_digest")]
+        acknowledge: Vec<String>,
         /// Confirm an explicitly reviewed grant JSON file with its wallet digest
         #[arg(long, requires = "from")]
         review_digest: Option<String>,
@@ -424,17 +436,22 @@ pub async fn run(
                 calls,
                 ttl,
                 budget,
-                step_up,
+                unattended,
+                no_call_limit,
+                no_expiry,
+                no_budget_limit,
+                acknowledge,
                 review_digest,
                 prepare,
             } => {
+                let from_document = from.is_some();
                 let grant: Value = if let Some(from) = from {
                     if from == "-" {
                         let mut buffer = String::new();
                         std::io::stdin().read_to_string(&mut buffer)?;
-                        serde_json::from_str(&buffer)?
+                        crate::policy::read_owner_document(buffer.as_bytes())?
                     } else {
-                        serde_json::from_slice(&std::fs::read(from)?)?
+                        crate::policy::read_owner_document(&std::fs::read(from)?)?
                     }
                 } else {
                     let agent_did = agent.context("--agent required (or pass --from)")?;
@@ -442,19 +459,24 @@ pub async fn run(
                     let op = op.context("--op required (or pass --from)")?;
                     let target =
                         read_json_arg(&target.context("--target JSON required (or pass --from)")?)?;
-                    let expires_at = identity::now() + parse_ttl_secs(&ttl)?;
-                    let mut doc = json!({
+                    let expires_at = if no_expiry {
+                        None
+                    } else {
+                        Some(
+                            identity::now()
+                                .checked_add(parse_ttl_secs(&ttl)?)
+                                .context("invalid cutoff")?,
+                        )
+                    };
+                    let doc = json!({
                         "agent_did": agent_did,
                         "credential_handle": handle,
                         "op": op,
                         "target": target,
-                        "limit_calls": calls,
+                        "limit_calls": (!no_call_limit).then_some(calls), "budget_max":budget,
                         "expires_at": expires_at,
-                        "step_up": step_up,
+                        "step_up": !unattended,
                     });
-                    if let Some(budget_max) = budget {
-                        doc["budget_max"] = json!(budget_max);
-                    }
                     doc
                 };
                 let change = json!({"grant":grant});
@@ -463,7 +485,7 @@ pub async fn run(
                         .send_json(
                             reqwest::Method::POST,
                             "/authorization/confirm",
-                            &json!({"change":change,"review_digest":digest}),
+                            &json!({"change":change,"review_digest":digest,"acknowledgements":if acknowledge.is_empty(){json!({})}else{json!({"0":acknowledge})}}),
                         )
                         .await?;
                     print_json(&response["issued"]);
@@ -472,6 +494,18 @@ pub async fn run(
                     let review = owner
                         .send_json(reqwest::Method::POST, "/authorization/prepare", &change)
                         .await?;
+                    let required = review["required_acknowledgements"]
+                        .as_object()
+                        .context("missing wallet consent requirements")?;
+                    if !from_document
+                        && !no_budget_limit
+                        && required
+                            .get("0")
+                            .and_then(Value::as_array)
+                            .is_some_and(|v| v.iter().any(|k| k == "no_budget_limit"))
+                    {
+                        bail!("Supply --budget or explicitly choose --no-budget-limit");
+                    }
                     if prepare {
                         print_json(&review);
                         return Ok(());
@@ -489,8 +523,15 @@ pub async fn run(
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line)?;
                     if line.trim().eq_ignore_ascii_case("y") {
-                        let confirmation =
-                            json!({"change":change,"review_digest":review["review_digest"]});
+                        for dimension in required.values().filter_map(Value::as_array).flatten() {
+                            eprintln!("Type {dimension} without quotes to acknowledge this limit");
+                            line.clear();
+                            std::io::stdin().read_line(&mut line)?;
+                            if dimension.as_str() != Some(line.trim()) {
+                                bail!("Unlimited access declined");
+                            }
+                        }
+                        let confirmation = json!({"change":change,"review_digest":review["review_digest"],"acknowledgements":required});
                         let response = owner
                             .send_json(
                                 reqwest::Method::POST,
@@ -528,7 +569,7 @@ pub async fn run(
             }
             TaskAction::Approve { task_id, approval } => {
                 let approval = match approval {
-                    Some(path) => serde_json::from_slice(&std::fs::read(path)?)?,
+                    Some(path) => crate::policy::read_owner_document(&std::fs::read(path)?)?,
                     None => json!({}),
                 };
                 print_json(
@@ -588,9 +629,9 @@ fn print_json(value: &Value) {
 
 fn read_json_arg(value: &str) -> Result<Value> {
     if let Some(path) = value.strip_prefix('@') {
-        return Ok(serde_json::from_slice(&std::fs::read(path)?)?);
+        return crate::policy::read_owner_document(&std::fs::read(path)?);
     }
-    Ok(serde_json::from_str(value)?)
+    crate::policy::read_owner_document(value.as_bytes())
 }
 
 fn parse_ttl_secs(raw: &str) -> Result<i64> {

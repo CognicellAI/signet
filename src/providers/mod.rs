@@ -118,6 +118,12 @@ pub struct EgressClient {
     client: reqwest::Client,
     override_origin: Option<Url>,
     bound: Option<Arc<crate::network::BoundTransport>>,
+    dispatch: Option<Arc<GuardedDispatch>>,
+}
+
+struct GuardedDispatch {
+    permit: crate::policy::DispatchPermit,
+    sent: std::sync::atomic::AtomicBool,
 }
 
 impl EgressClient {
@@ -140,6 +146,7 @@ impl EgressClient {
             client,
             override_origin: None,
             bound: None,
+            dispatch: None,
         })
     }
 
@@ -163,6 +170,7 @@ impl EgressClient {
             client,
             override_origin: Some(parsed),
             bound: None,
+            dispatch: None,
         })
     }
 
@@ -181,6 +189,7 @@ impl EgressClient {
             client: self.client.clone(),
             override_origin: None,
             bound: Some(Arc::new(connection.bind().await?)),
+            dispatch: self.dispatch.clone(),
         })
     }
 
@@ -196,8 +205,55 @@ impl EgressClient {
         }
     }
 
+    pub(crate) fn guarded(mut self, permit: crate::policy::DispatchPermit) -> Self {
+        self.dispatch = Some(Arc::new(GuardedDispatch {
+            permit,
+            sent: false.into(),
+        }));
+        self
+    }
+
+    pub fn permit(&self) -> Result<&crate::policy::DispatchPermit> {
+        self.dispatch
+            .as_ref()
+            .map(|guard| &guard.permit)
+            .ok_or_else(|| anyhow!("missing dispatch authorization"))
+    }
+
+    pub(crate) async fn check_dispatch(&self) -> Result<()> {
+        if let Some(guard) = &self.dispatch
+            && let Err(error) = guard.permit.check().await
+        {
+            // A later denial cannot undo an earlier operation in this task.
+            if guard.sent.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(error);
+            }
+            return Err(error.context(BeforeDispatch("dispatch_check_failed")));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn begin_dispatch(&self) -> Result<()> {
+        self.check_dispatch().await?;
+        if let Some(guard) = &self.dispatch {
+            guard.sent.store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
+    }
+
+    pub async fn send(&self, request: reqwest::Request) -> Result<reqwest::Response> {
+        self.begin_dispatch().await?;
+        self.transmit(request).await
+    }
+
+    /// Read-only preparation does not consume the operation's reservation.
+    async fn send_preflight(&self, request: reqwest::Request) -> Result<reqwest::Response> {
+        self.check_dispatch().await?;
+        self.transmit(request).await
+    }
+
     /// Only the explicit loopback fixture transport may substitute its local server.
-    pub async fn send(&self, mut request: reqwest::Request) -> Result<reqwest::Response> {
+    async fn transmit(&self, mut request: reqwest::Request) -> Result<reqwest::Response> {
         if let Some(bound) = &self.bound {
             return bound.send(request).await;
         }
@@ -282,7 +338,12 @@ pub trait CapabilityAdapter: Send + Sync {
     fn invocation_target(&self, args: &Value) -> Result<Value> {
         Ok(args.clone())
     }
-    fn validate_approval_target(&self, _requested: &Value, approved: &Value) -> Result<()> {
+    /// Adapters supporting narrower targets must prove containment explicitly.
+    fn validate_approval_target(&self, requested: &Value, approved: &Value) -> Result<()> {
+        ensure!(
+            requested == approved,
+            "approval cannot replace the requested target"
+        );
         self.validate_grant_target(approved)
     }
     fn validate_args(&self, args: &Value) -> Result<()>;

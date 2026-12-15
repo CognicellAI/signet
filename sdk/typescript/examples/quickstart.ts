@@ -45,6 +45,7 @@ try {
   const jitGrant = {
     reason: "Check resource 7 twice",
     requested_limit: 2,
+    requested_budget_max: null,
     requested_ttl_secs: 300,
   };
   const pending = await client.invoke(operation.op, { id: 7 }, firstId, {

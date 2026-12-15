@@ -59,9 +59,9 @@ fn public_task(record: &Value) -> Value {
     value
 }
 fn jit_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["reason"],"properties":{
-        "reason":{"type":"string"},"requested_limit":{"type":"integer","minimum":1},
-        "requested_budget_max":{"type":"integer","minimum":0},"requested_ttl_secs":{"type":"integer","minimum":1}
+    json!({"type":"object","additionalProperties":false,"required":["reason","requested_limit","requested_budget_max","requested_ttl_secs"],"properties":{
+        "reason":{"type":"string","minLength":1},"requested_limit":{"type":["integer","null"],"minimum":1,"maximum":100000},
+        "requested_budget_max":{"type":["integer","null"],"minimum":1},"requested_ttl_secs":{"type":["integer","null"],"minimum":1}
     }})
 }
 impl Server {

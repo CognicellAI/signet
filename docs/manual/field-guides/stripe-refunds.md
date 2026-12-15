@@ -53,7 +53,7 @@ jq -cn --arg did "$agent_did" --arg charge "$charge" \
   --argjson until "$(($(date +%s) + 600))" \
   '{agent_did:$did,credential_handle:"stripe-test",op:"stripe.refund.create.v1",
     target:{charge:$charge,currency:"usd",max_amount_cents:6000},
-    limit_calls:2,budget_max:5000,expires_at:$until}' > "$work/standing-grant.json"
+    limit_calls:2,step_up:false,budget_max:5000,expires_at:$until}' > "$work/standing-grant.json"
 refund_grant=$(signet-approve --dir "$wallet" grants create "$work/standing-grant.json" | jq -er .issued.id)
 printf '%s\n' "$refund_grant"
 ~~~

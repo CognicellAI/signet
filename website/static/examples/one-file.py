@@ -1,5 +1,6 @@
 """Give a disposable local agent one signed download link. Requires Python 3."""
 import json
+import hashlib
 from pathlib import Path
 import secrets
 import shutil
@@ -48,7 +49,7 @@ def demo(signet, root):
     caller = cli(agent, "init", "--address", "https://demo-agent.example")
     (root / cli(agent, "history-name", caller)).write_bytes((agent / "did.jsonl").read_bytes())
 
-    def post(url, raw, headers):
+    def request(url, raw, headers):
         req = urllib.request.Request(url, raw, {"Content-Type": "application/json", **headers})
         try:
             with HTTP.open(req, timeout=10) as response:
@@ -56,10 +57,10 @@ def demo(signet, root):
         except urllib.error.HTTPError as exc:
             return exc.code, json.load(exc)
 
-    def admin(path, value):
-        status, result = post(
+    def admin(path, value=None):
+        status, result = request(
             f"http://{owner}/api/v1/" + path,
-            json.dumps(value).encode(),
+            json.dumps(value).encode() if value is not None else None,
             {"Authorization": "Bearer " + (wallet / "owner.token").read_text().strip()},
         )
         if status not in (200, 201):
@@ -82,7 +83,7 @@ def demo(signet, root):
             "method": "SendMessage",
             "params": {"message": {"role": "ROLE_USER", "messageId": rid, "parts": [{"data": data}]}},
         }).encode()
-        return post(
+        return request(
             endpoint,
             raw,
             {"Authorization": "Bearer " + cli(agent, "sign-request", "--wallet", did, data=raw), "A2A-Version": "1.0"},
@@ -114,7 +115,7 @@ def demo(signet, root):
                 agent, "sign-connect", "--wallet", did,
                 "--app-origin", "https://demo-agent.example",
                 "--account-label", "Report demo",
-                "--challenge", secrets.token_urlsafe(32),
+                "--challenge=" + secrets.token_urlsafe(32),
                 "--callback-url", "https://demo-agent.example/callback",
             )
         )
@@ -132,19 +133,26 @@ def demo(signet, root):
         )
 
         print(f"Paired agent: {caller}")
-        code, result = ask(jit_grant={"reason": "Download report.csv", "requested_limit": 3, "requested_ttl_secs": 300})
+        code, result = ask(jit_grant={"reason": "Download report.csv", "requested_budget_max": None, "requested_limit": 3, "requested_ttl_secs": 300})
         task = result["result"]["task"]
         if code != 200 or task["status"]["state"] != "TASK_STATE_AUTH_REQUIRED":
             raise RuntimeError("Expected a paused request")
 
         print("\nAgent:  May I get 3 download links for demo-reports/report.csv?")
         print("Wallet: Paused — waiting for owner approval.")
-        if input("Narrow to 2 links for report.csv only? [y/N] ").strip().lower() not in ("y", "yes"):
+        if input("Narrow to 2 links for report.csv and allow the second without a prompt? [y/N] ").strip().lower() not in ("y", "yes"):
             admin("tasks/" + task["id"] + "/deny", {})
             print("Owner declined. No link issued.")
             return
 
-        done = admin("tasks/" + task["id"] + "/approve", {"credential_handle": "demo-s3", "limit_calls": 2, "step_up": False})
+        review = next(t for t in admin("tasks")["tasks"] if t["id"] == task["id"])
+        choices = {"credential_handle": "demo-s3", "limit_calls": 2, "step_up": False}
+        now = int(time.time())
+        raw = json.dumps([task["id"], review["canonical_request_digest"], review["decision"]["decision_id"],
+                          now, [], choices], sort_keys=True, separators=(",", ":"))
+        choices["consent"] = {"reviewed_at": now, "acknowledgements": [],
+                              "review_digest": hashlib.sha256(raw.encode()).hexdigest()}
+        done = admin("tasks/" + task["id"] + "/approve", choices)
         if done["state"] != "TASK_STATE_COMPLETED":
             raise RuntimeError("Expected the approved task to complete")
 

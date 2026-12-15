@@ -51,15 +51,15 @@ create_args=$(jq -cn --arg team "$team" --arg title "Signet field guide $(date +
   '{team:$team,title:$title}')
 field invoke --op linear.issue.create.v2 --args "$create_args" \
   --request-id linear-create-1 \
-  --jit '{"reason":"Create a test issue in the named team","requested_limit":2,"requested_ttl_secs":600,"step_up":false}'
+  --jit '{"reason":"Create a test issue in the named team","requested_budget_max":null,"requested_limit":2,"requested_ttl_secs":600,"step_up":false}'
 ~~~
 
 On the owner, inspect `owner "$owner_api/tasks?state=TASK_STATE_AUTH_REQUIRED"`. Match the test team and exact title, then approve the pending task. This grants two calls so you can verify a policy denial with an otherwise valid grant.
 
 ~~~sh
 task_id='paste the create task ID'
-owner -X POST -d '{"credential_handle":"linear-guide","limit_calls":2,"expires_in":600,"step_up":false}' \
-  "$owner_api/tasks/$task_id/approve" | jq '{id,state,grant_id}'
+printf '%s\n' '{"credential_handle":"linear-guide","limit_calls":2,"expires_in":600,"step_up":false}' > "$work/approval.json"
+signet-approve --dir "$wallet" tasks approve "$task_id" --approval "$work/approval.json" | jq '{id,state,grant_id}'
 ~~~
 
 On the caller, supply the same task ID to `field task`. Record the grant ID for the reader-role test, and use the precise `id` from the artifact for the read.
@@ -103,10 +103,10 @@ Then request the read by provider ID.
 read_args=$(jq -cn --arg id "$issue_id" '{id:$id}')
 field invoke --op linear.issue.read.v3 --args "$read_args" \
   --request-id linear-read-1 \
-  --jit '{"reason":"Read the issue just created","requested_limit":2,"requested_ttl_secs":600,"step_up":false}'
+  --jit '{"reason":"Read the issue just created","requested_budget_max":null,"requested_limit":2,"requested_ttl_secs":600,"step_up":false}'
 ~~~
 
-Review the exact ID and approve on the owner with `owner -X POST -d '{"credential_handle":"linear-guide","limit_calls":2,"step_up":false}' "$owner_api/tasks/$task_id/approve"` using the read task ID. Run `field task "$task_id"` on the caller. Its artifact should match the create's ID, title and URL. Save the returned `grant_id` as `read_grant`.
+Review the exact ID and approve on the owner with `signet-approve --dir "$wallet" watch` using the read task ID. Run `field task "$task_id"` on the caller. Its artifact should match the create's ID, title and URL. Save the returned `grant_id` as `read_grant`.
 
 ## 4. Revoke and verify
 

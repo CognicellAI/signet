@@ -25,7 +25,7 @@ All Signet wallets and external agents identify themselves using **`did:webvh`**
    - Connect uses the same exact-byte request-integrity proof as A2A. Inspection verifies without writing. Confirmation atomically consumes both agent-scoped nonces and pins the agent.
    - Owner reviews verified `app_origin`, `agent_did`, and exact `account_label` in their authenticated Signet Wallet UI (`/api/v1/connect/inspect` → `/api/v1/connect/confirm`), pinning `agent_did` and returning a short-lived `connect_proof` back through the initiating browser session.
    - Unconnected callers on public `/a2a` are rejected immediately with `403` and never create approval queue spam.
-3. **Grants (`PolicyStore`):** Grants are bound to `(wallet_scid, agent_did, credential_handle, op, target_json)`, enforcing call limits (`limit_calls`), optional cumulative spend caps (`budget_max`), expiry (`expires_at`), optional `pinned_kid`, and `step_up` (`auto` vs. interactive approval).
+3. **Grants (`PolicyStore`):** Grants are bound to `(wallet_scid, agent_did, credential_handle, op, target_json)`, enforcing each finite ceiling (`limit_calls`, `budget_max`, `expires_at`), optional `pinned_kid`, and `step_up` (`auto` vs. interactive approval).
 
 ## 3. Single wire proof contract (exact-body request integrity)
 
@@ -85,3 +85,17 @@ Every A2A 1.0 JSON-RPC request (`SendMessage`, `GetTask`, `CancelTask`, `Subscri
 | Private provider access | An owner-reviewed HTTPS connection requires exact DNS and origin pins. Probes carry no credentials. Missing or revoked approval blocks dispatch without consuming quota. Verify ordinary restart, stale review rejection and fresh approval after transfer. |
 | Provider authorization | Owner-initiated OAuth checks the resource, issuer, state, and PKCE verifier. Concurrent requests share a refresh and custody persists its rotated token before sending the provider request. |
 | Pinned MCP output | Only a result conforming to the installed schema is projected. Tool errors, unapproved text fallbacks, resource links, and catalog notifications cannot become artifacts. |
+
+## Standing delegation conformance
+
+[ADR-0021](docs/decisions/0021-standing-delegation.md) requires explicit nullable ceilings on every grant and signed request for new authority. A null metered budget, null call ceiling and null expiry each require separate consent. Accounting continues until revoked or another bound stops the operation. A pending approval always expires.
+
+Run `cargo test --test wallet standing_` for signed consent, replay, grant-only issuance and revocation. Run `cargo test --lib owner_travel` for all metered combinations, `cargo test --lib standing_usage` for arithmetic boundaries and `cargo test --test wallet portability_service` for handoff, rename and backup recovery. The [acceptance matrix](docs/proposals/standing-delegation.md#acceptance-before-release) also requires a disposable consumer exercise before release.
+
+| Consent or execution boundary | Required result |
+|---|---|
+| Target review | Reject duplicate keys in inline and file targets. Require the signed target unless the adapter proves containment. Exercise both grant-only and just-in-time approval. |
+| Owner review | Waiting at the prompt never extends the displayed expiry. Unattended reuse requires an explicit owner choice. |
+| Changed identity or account | A new agent document version invalidates pending consent even when the key ID is unchanged. Disconnecting a credential cancels pending requests that could select it. Reconnecting cannot revive them. |
+| Dispatch after preparation | Expiry, revocation or policy changes prevent the next effect. Release the call and spend if no operation started. Keep both after a partial dispatch. |
+| Artifact signing | Recompute the remaining finite lifetime at the signing timestamp after custody waits. Reject expired authority and clock rollback. |

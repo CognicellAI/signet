@@ -81,7 +81,8 @@ pub trait CustodyBackend: Send + Sync {
         handle: &str,
         bucket: &str,
         key: &str,
-        ttl_seconds: u64,
+        adapter_limit: u64,
+        permit: &crate::policy::DispatchPermit,
     ) -> Result<PresignedCapability>;
 }
 
@@ -335,9 +336,9 @@ impl CustodyBackend for LocalCustody {
         handle: &str,
         bucket: &str,
         key: &str,
-        ttl_seconds: u64,
+        adapter_limit: u64,
+        permit: &crate::policy::DispatchPermit,
     ) -> Result<PresignedCapability> {
-        ensure!((1..=604_800).contains(&ttl_seconds), "invalid S3 TTL");
         let (region, endpoint, access_key, secret_key) = {
             let vault = self.vault.lock().await;
             let cred = vault
@@ -360,7 +361,10 @@ impl CustodyBackend for LocalCustody {
                 _ => anyhow::bail!("credential class mismatch"),
             }
         };
+        permit.check().await?;
         let now_dt = Utc::now();
+        let ttl_seconds = permit.artifact_lifetime(now_dt.timestamp(), adapter_limit)?;
+        ensure!((1..=604_800).contains(&ttl_seconds), "invalid S3 TTL");
         let url = sigv4_presign_get(
             &endpoint,
             &region,
@@ -375,7 +379,10 @@ impl CustodyBackend for LocalCustody {
             method: "GET",
             url,
             ttl_seconds,
-            expires_at: now_dt.timestamp() + ttl_seconds as i64,
+            expires_at: now_dt
+                .timestamp()
+                .checked_add(i64::try_from(ttl_seconds)?)
+                .context("invalid artifact deadline")?,
         })
     }
 }

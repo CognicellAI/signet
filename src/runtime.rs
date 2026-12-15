@@ -550,7 +550,15 @@ impl WalletService {
         let _lease = self.pack_store.writer_lease()?;
         let _guard = self.authoring_lock.lock().await;
         self.pack_store.invalidate_reviews().await?;
-        let revoked = self.store.revoke_grants_for_credential(handle).await?;
+        // Unissued proposals have no handle yet. Invalidate reviews that
+        // could have selected this account before its handle can be reused.
+        let accounts = self.custody.accounts().await;
+        let provider = accounts.get(handle).context("unknown credential handle")?;
+        let operations = self.registry().operations_for_provider(provider);
+        let revoked = self
+            .store
+            .revoke_grants_for_credential(handle, &operations)
+            .await?;
         self.custody.disconnect(handle).await?;
         self.telemetry.emit_event(
             trace,
@@ -704,7 +712,7 @@ impl WalletService {
                 op: Some(summary.op.clone()),
                 decision: Some("allow".into()),
                 used_calls: Some(summary.used_calls),
-                limit_calls: Some(summary.limit_calls),
+                limit_calls: summary.limit_calls,
                 step_up: Some(summary.step_up),
                 duration_ms: Some((end_ns.saturating_sub(start_ns)) / 1_000_000),
                 ..Default::default()
@@ -1620,7 +1628,7 @@ impl WalletService {
             grant_version: Some(grant.version),
             pinned_kid: grant.pinned_kid.clone(),
             credential_handle: Some(grant.credential_handle.clone()),
-            grant_expires_at: Some(grant.expires_at),
+            grant_expires_at: grant.expires_at,
             provider: adapter.as_ref().map(|a| a.provider_kind().into()),
             enforcement_boundary: adapter
                 .as_ref()
@@ -1703,11 +1711,6 @@ impl WalletService {
         );
         let adapter = registry.get(op)?;
         let provider = adapter.provider_kind();
-        let remaining_seconds = grant.expires_at.saturating_sub(identity::now()).max(0) as u64;
-        let remaining_seconds = decision
-            .mandatory_bounds
-            .max_artifact_ttl
-            .map_or(remaining_seconds, |max| remaining_seconds.min(max));
         let idem_key = adapter.meta().supports_idempotency_key.then(|| {
             identity::sha256_hex(
                 format!("{}:{}:{}", task.wallet_scid, task.iss, task.request_id).as_bytes(),
@@ -1721,10 +1724,6 @@ impl WalletService {
                 .pack_store
                 .writer_lease()
                 .context(crate::providers::BeforeDispatch("writer_unavailable"))?;
-            ensure!(
-                remaining_seconds > 0,
-                crate::providers::BeforeDispatch("grant_expired")
-            );
             self.store
                 .verify_dispatch_manifest(grant, adapter.manifest_digest())
                 .await
@@ -1742,10 +1741,44 @@ impl WalletService {
                 .for_account(connection)
                 .await
                 .context(crate::providers::BeforeDispatch("network_unavailable"))?;
-            ensure!(
-                identity::now() < grant.expires_at,
-                crate::providers::BeforeDispatch("grant_expired")
-            );
+            let permit =
+                crate::policy::DispatchPermit::new(self.store.clone(), &task, grant, decision)
+                    .context(crate::providers::BeforeDispatch("dispatch_check_failed"))?;
+            let egress = egress.guarded(permit);
+            egress.check_dispatch().await?;
+            let now = identity::now();
+            let task_remaining = task
+                .expires_at
+                .checked_sub(now)
+                .and_then(|v| u64::try_from(v).ok())
+                .filter(|v| *v > 0)
+                .context(crate::providers::BeforeDispatch("task_expired"))?;
+            let remaining = grant
+                .expires_at
+                .map(|e| {
+                    e.checked_sub(now)
+                        .and_then(|v| u64::try_from(v).ok())
+                        .filter(|v| *v > 0)
+                        .context(crate::providers::BeforeDispatch("grant_expired"))
+                })
+                .transpose()?;
+            let remaining_seconds = match adapter.meta().boundary {
+                crate::providers::EnforcementBoundary::TargetEnforced { max_ttl_secs } => {
+                    let bound = decision
+                        .effective_bounds
+                        .as_ref()
+                        .and_then(|b| b.max_artifact_ttl)
+                        .filter(|v| *v > 0 && max_ttl_secs > 0)
+                        .context(crate::providers::BeforeDispatch(
+                            "invalid_artifact_lifetime",
+                        ))?
+                        .min(max_ttl_secs);
+                    remaining.map_or(bound, |r| r.min(bound))
+                }
+                crate::providers::EnforcementBoundary::WalletExecuted => {
+                    remaining.map_or(task_remaining, |r| r.min(task_remaining))
+                }
+            };
             adapter
                 .execute(
                     self.custody.as_ref(),
@@ -1826,7 +1859,7 @@ impl WalletService {
                         op: completed.op.clone(),
                         decision: Some("allow".into()),
                         used_calls: Some(grant.used_calls),
-                        limit_calls: Some(grant.limit_calls),
+                        limit_calls: grant.limit_calls,
                         duration_ms: Some(duration_ms),
                         ..Default::default()
                     },
@@ -1888,7 +1921,7 @@ impl WalletService {
                         request_id: Some(failed.request_id.clone()),
                         op: failed.op.clone(),
                         used_calls: failed.decided_grant.as_ref().map(|g| g.used_calls),
-                        limit_calls: failed.decided_grant.as_ref().map(|g| g.limit_calls),
+                        limit_calls: failed.decided_grant.as_ref().and_then(|g| g.limit_calls),
                         reason_code: Some(reason.into()),
                         duration_ms: Some(duration_ms),
                         ..Default::default()
@@ -2136,7 +2169,7 @@ impl WalletService {
                             ..evaluated.map(|g| self.grant_audit(g)).unwrap_or_default()
                         },
                         used_calls: evaluated.map(|g| g.used_calls),
-                        limit_calls: evaluated.map(|g| g.limit_calls),
+                        limit_calls: evaluated.and_then(|g| g.limit_calls),
                         grant_id: input
                             .grant_id
                             .clone()
@@ -2330,6 +2363,7 @@ impl WalletService {
             "task is not awaiting approval"
         );
         if before.grant_id.is_none() {
+            let _guard = self.authoring_lock.lock().await;
             let op = before
                 .op
                 .as_deref()
@@ -2394,7 +2428,7 @@ impl WalletService {
                     category: "grant",
                     event_type: "grant.created",
                     used_calls: approved.decided_grant.as_ref().map(|g| g.used_calls),
-                    limit_calls: approved.decided_grant.as_ref().map(|g| g.limit_calls),
+                    limit_calls: approved.decided_grant.as_ref().and_then(|g| g.limit_calls),
                     step_up: approved.decided_grant.as_ref().map(|g| g.step_up),
                     audit: approved
                         .decided_grant

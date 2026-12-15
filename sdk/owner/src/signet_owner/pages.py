@@ -134,12 +134,18 @@ async def approvals_page(client: OwnerClient, csrf: str, did: str) -> str:
             narrow = ""
         else:
             credential = select("credential_handle", "Provider credential", ["", *handles])
+            credential += hidden("reviewed_at", str(int(time.time())))
+            for key in task["required_acknowledgements"]:
+                label = {"no_expiry":"Until revoked", "no_call_limit":"No call limit", "no_budget_limit":"No budget limit"}[key]
+                credential += f'<label><input type="checkbox" name="acknowledge" value="{e(key)}"> I accept {e(label)} if retained</label>'
+            credential += '<label><input type="checkbox" name="unattended"> Allow future calls without a routine approval prompt</label>'
+            credential += '<p>Only check limits you leave uncapped. Revocation cannot undo writes or recall issued artifacts.</p>'
             bounds = (
                 field("limit_calls", "Call limit", kind="number")
                 + field("budget_max", "Budget maximum", kind="number")
                 + field("expires_in", "Expiry in seconds", kind="number")
             )
-            approve = form("approve", csrf, credential, "Approve a grant" if task["action"] == "request_grant" else "Approve and execute once", scope=scope)
+            approve = form("approve", csrf, credential, "Approve a grant" if task["action"] == "request_grant" else "Issue grant and execute this request", scope=scope)
             narrow_form = form("narrow", csrf, credential + bounds, "Approve narrower limits", scope=scope)
             narrow = f'<details><summary>Narrow request</summary>{narrow_form}</details>'
         if task.get("approval_current") is False:
@@ -285,14 +291,14 @@ async def grants_page(client: OwnerClient, csrf: str, did: str) -> str:
     cards = []
     for grant in grants:
         maximum = grant.get("budget_max")
-        status = "Revoked" if grant["revoked"] else "Expired" if grant["expires_at"] <= time.time() else "Active"
-        budget = f'{grant["budget_spent"]} / {maximum}' if maximum is not None else "No budget cap"
+        status = "Revoked" if grant["revoked"] else "Expired" if grant["expires_at"] is not None and grant["expires_at"] <= time.time() else "Active"
+        budget = f'{grant["budget_spent"]} / {maximum}' if maximum is not None else ("No budget limit" if any(op["operation"]==grant["op"] and op["meta"].get("budget_field") for op in wallet["operations"]) else "Not metered")
         usage = details([
             ("Agent DID", grant["agent_did"]), ("Provider credential", grant["credential_handle"]),
-            ("Calls used", f'{grant["used_calls"]} / {grant["limit_calls"]}'),
-            ("Budget used", budget), ("Expires", grant["expires_utc"]), ("Status", status),
+            ("Calls used", f'{grant["used_calls"]} / {grant["limit_calls"] or "No call limit"}'),
+            ("Budget used", budget), ("Expires", grant["expires_utc"] or "Until revoked"), ("Status", status),
         ])
-        bar = f'<progress aria-label="Calls used" value="{e(grant["used_calls"])}" max="{e(max(1, grant["limit_calls"]))}"></progress>'
+        bar = "" if grant["limit_calls"] is None else f'<progress aria-label="Calls used" value="{e(grant["used_calls"])}" max="{e(max(1, grant["limit_calls"]))}"></progress>'
         if maximum is not None:
             bar += f'<progress aria-label="Budget used" value="{e(grant["budget_spent"])}" max="{e(max(1, maximum))}"></progress>'
         actions = "" if grant["revoked"] else destructive("revoke", csrf, grant["id"], "Revoke grant")

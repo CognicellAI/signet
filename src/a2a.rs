@@ -477,7 +477,11 @@ async fn post_a2a_inner(
     };
 
     trace.proof = Some(Arc::new(AuditFields::verified_proof(&hdr, &claims)));
-    let rpc: JsonRpcRequest = match serde_json::from_slice(&raw_body) {
+    let rpc: JsonRpcRequest = match serde_json::from_slice::<
+        crate::providers::declarative::document::Document<false>,
+    >(&raw_body)
+    .and_then(|doc| serde_json::from_value(doc.0))
+    {
         Ok(r) => r,
         Err(_) => {
             return (
@@ -997,13 +1001,17 @@ pub(crate) fn normalize_task_integers(
     }
 
     if let Some(jit) = payload.get_mut("jit_grant") {
+        anyhow::ensure!(jit.is_object(), "expected grant request");
         for key in [
             "requested_limit",
             "requested_budget_max",
             "requested_ttl_secs",
         ] {
-            if let Some(value) = jit.get_mut(key) {
-                integer(value)?;
+            if let Some(value) = jit.get(key) {
+                anyhow::ensure!(
+                    value.is_null() || value.as_i64().is_some(),
+                    "invalid requested ceiling"
+                );
             }
         }
     }

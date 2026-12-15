@@ -23,13 +23,16 @@ def workspace(csrf: str, issue: bool) -> str:
 <h3>Fixed by you</h3><p>Required values must be known before issuance. If a resource does not exist yet, create it first and review a separate grant.</p><div id="target" class="pair"></div>
 <p>Optional fields left empty are unrestricted within the operation’s limits.</p>
 <div class="pair">
-<label>Maximum calls<input type="number" min="1" id="calls"></label>
+<label>Maximum calls<input type="number" min="1" id="calls" value="1" max="100000"></label>
+<label><input type="checkbox" id="unlimited-calls"> No call limit</label>
 <label id="meter">Total budget across calls <span id="unit"></span><input id="budget" inputmode="decimal"></label>
+<label id="budget-option"><input type="checkbox" id="unlimited-budget"> No budget limit</label>
+<label><input type="checkbox" id="unlimited-time"> Until revoked</label>
 <label>Exclusive cutoff for requests<input id="deadline" type="datetime-local"></label>
 <label>IANA time zone<input id="zone"></label>
 </div>
 <p id="instant" role="status"></p>
-<label><input type="checkbox" id="always"> Ask every time under this grant</label>
+<label><input type="checkbox" id="always" checked> Ask every time under this grant</label>
 </div>
 <div id="document-grant" hidden><label>Grant document<textarea id="document" spellcheck="false"></textarea></label></div>
 <h3>Agent can choose</h3><p id="freedom"></p><h3>Returned to the agent</h3><p id="output"></p>

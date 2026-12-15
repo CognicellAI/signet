@@ -127,8 +127,8 @@ pub(crate) fn description<'a>(
             "Agent":{},
             "Grant":{"shape":{"type":"Record","attributes":{
                 "revoked":{"type":"Boolean"},"used_calls":{"type":"Long"},"budget_spent":{"type":"Long"},
-                "limit_calls":{"type":"Long"},"budget_max":{"type":"Long"},"revision":{"type":"Long"},
-                "expires_at":{"type":"Extension","name":"datetime"}
+                "limit_calls":{"required":false,"type":"Long"},"budget_max":{"required":false,"type":"Long"},"revision":{"type":"Long"},
+                "expires_at":{"required":false,"type":"Extension","name":"datetime"}
             }}}
         },"actions":actions
     }}))

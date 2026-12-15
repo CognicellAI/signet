@@ -46,6 +46,8 @@ def display_task(task: dict) -> dict:
             "action",
             "op",
             "approval_summary",
+            "metered",
+            "artifact_ttl_cap",
             "grant_id",
             "credential_handle",
             "expires_at",

@@ -38,13 +38,13 @@ CREATE TABLE IF NOT EXISTS grants (
     permit_source TEXT NOT NULL,
     permit_digest TEXT NOT NULL,
     attachments TEXT NOT NULL DEFAULT '[]',
-    limit_calls INTEGER NOT NULL,
+    limit_calls INTEGER CHECK(limit_calls IS NULL OR (typeof(limit_calls)='integer' AND limit_calls BETWEEN 1 AND 100000)),
     used_calls INTEGER NOT NULL DEFAULT 0,
-    budget_max INTEGER,
+    budget_max INTEGER CHECK(budget_max IS NULL OR (typeof(budget_max)='integer' AND budget_max>0)),
     budget_spent INTEGER NOT NULL DEFAULT 0,
     step_up INTEGER NOT NULL DEFAULT 0,
     approval_ttl INTEGER NOT NULL DEFAULT 300,
-    expires_at INTEGER NOT NULL,
+    expires_at INTEGER CHECK(expires_at IS NULL OR (typeof(expires_at)='integer' AND expires_at BETWEEN 1 AND 253402300799)),
     revoked INTEGER NOT NULL DEFAULT 0,
     version INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     grant_id TEXT,
     credential_handle TEXT,
     caller_kid TEXT,
+    agent_version TEXT NOT NULL,
     decision_json TEXT,
     normalized_args TEXT,
     budget_reserved INTEGER NOT NULL DEFAULT 0,
@@ -170,4 +171,4 @@ BEGIN
     ON CONFLICT(wallet_scid,agent_did,op) DO UPDATE SET epoch=epoch+1;
 END;
 
-PRAGMA user_version = 20;
+PRAGMA user_version = 21;
