@@ -13,6 +13,7 @@ use signet_core::{
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
 #[derive(Parser)]
+#[command(name = "signet-import", version)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

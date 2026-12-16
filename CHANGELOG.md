@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1-rc.1] - 2026-12-16
+
+### Fixed
+
+- `verify-pack` can verify private HTTPS accounts offline using a disposable wallet and a loopback mock. Live accounts still require owner approval.
+
+### Added
+
+- The container image includes `signet-import`. Run it with `--entrypoint signet-import` and check its version with `--version`.
+
 ## [0.3.0] - 2026-12-14
 
 ### Breaking changes
