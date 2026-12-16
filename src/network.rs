@@ -237,6 +237,23 @@ impl Connection {
         Ok(BoundTransport {
             connection: self,
             client,
+            #[cfg(feature = "import")]
+            fixture: None,
+        })
+    }
+
+    #[cfg(feature = "import")]
+    pub(crate) fn bind_fixture(
+        self,
+        client: reqwest::Client,
+        origin: crate::providers::LoopbackOrigin,
+    ) -> Result<BoundTransport> {
+        ensure!(self.network.active(), "network approval required");
+        self.network.validate(&self.origin)?;
+        Ok(BoundTransport {
+            connection: self,
+            client,
+            fixture: Some(origin),
         })
     }
 }
@@ -244,6 +261,8 @@ impl Connection {
 pub(crate) struct BoundTransport {
     connection: Connection,
     client: reqwest::Client,
+    #[cfg(feature = "import")]
+    fixture: Option<crate::providers::LoopbackOrigin>,
 }
 
 impl BoundTransport {
@@ -265,6 +284,11 @@ impl BoundTransport {
 
     pub(crate) async fn send(&self, request: reqwest::Request) -> Result<reqwest::Response> {
         self.validate(&request, &self.connection.network)?;
+        #[cfg(feature = "import")]
+        let request = match &self.fixture {
+            Some(origin) => origin.route(request),
+            None => request,
+        };
         self.client
             .execute(request)
             .await
@@ -355,6 +379,60 @@ mod tests {
         vault.insert("example".into(), serde_json::from_value(raw)?)?;
         let c: &Credential = &vault.credentials["example"];
         assert!(!c.connection().unwrap().network.active());
+        Ok(())
+    }
+
+    #[cfg(feature = "import")]
+    #[tokio::test]
+    async fn private_fixture_requires_approved_matching_connection_and_refuses_redirects()
+    -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let fixture = EgressClient::private_pack_fixture(addr.port())?;
+        let mut c = Connection {
+            provider: "sample".into(),
+            origin: "https://tickets.svc.cluster.local".into(),
+            network: private("10.0.0.1"),
+        };
+        assert!(fixture.for_account(None).await.is_err());
+        assert!(fixture.for_account(Some(c.clone())).await.is_err());
+        c.network.reset(true);
+        let ordinary = EgressClient::loopback_for_test(&format!("http://{addr}"))?;
+        assert!(ordinary.for_account(Some(c.clone())).await.is_err());
+        let mut invalid = c.clone();
+        invalid.network = private("169.254.169.254");
+        invalid.network.reset(true);
+        assert!(fixture.for_account(Some(invalid)).await.is_err());
+        let bound = fixture.for_account(Some(c.clone())).await?;
+        let request = |url: &str| fixture.client().get(url).build().unwrap();
+        let wrong = request("https://other.svc.cluster.local/read");
+        assert!(bound.validate_http_auth(&wrong, Some(&c.network)).is_err());
+        assert!(
+            bound
+                .send(wrong)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("scope mismatch")
+        );
+        let app = axum::Router::new().route(
+            "/read",
+            axum::routing::get(|| async { axum::response::Redirect::temporary("/unexpected") }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let url = format!("{}/read", c.origin);
+        let response = bound.send(request(&url)).await?;
+        server.abort();
+        assert_eq!(response.status(), 307);
+        c.network.invalidate();
+        assert!(
+            bound
+                .send(request(&url))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("scope mismatch")
+        );
         Ok(())
     }
 
