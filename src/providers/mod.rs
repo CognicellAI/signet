@@ -108,6 +108,20 @@ pub struct DispatchResult {
     pub artifact_expires_at: Option<i64>,
 }
 
+/// Constructed only after the test server's loopback host has been checked.
+#[derive(Clone)]
+pub(crate) struct LoopbackOrigin(Url);
+
+impl LoopbackOrigin {
+    pub(crate) fn route(&self, mut request: reqwest::Request) -> reqwest::Request {
+        let mut url = self.0.clone();
+        url.set_path(request.url().path());
+        url.set_query(request.url().query());
+        *request.url_mut() = url;
+        request
+    }
+}
+
 /// Shared, hardened HTTP egress client for `WalletExecuted` adapters:
 /// - `.no_proxy()` prevents credential exfiltration via `HTTPS_PROXY` / `ALL_PROXY`
 /// - `.https_only(true)` by default (loopback HTTP override available strictly for isolated unit tests)
@@ -116,7 +130,9 @@ pub struct DispatchResult {
 #[derive(Clone)]
 pub struct EgressClient {
     client: reqwest::Client,
-    override_origin: Option<Url>,
+    override_origin: Option<LoopbackOrigin>,
+    #[cfg(feature = "import")]
+    private_fixture: Option<LoopbackOrigin>,
     bound: Option<Arc<crate::network::BoundTransport>>,
     dispatch: Option<Arc<GuardedDispatch>>,
 }
@@ -145,6 +161,8 @@ impl EgressClient {
         Ok(Self {
             client,
             override_origin: None,
+            #[cfg(feature = "import")]
+            private_fixture: None,
             bound: None,
             dispatch: None,
         })
@@ -168,10 +186,25 @@ impl EgressClient {
             .build()?;
         Ok(Self {
             client,
-            override_origin: Some(parsed),
+            override_origin: Some(LoopbackOrigin(parsed)),
+            #[cfg(feature = "import")]
+            private_fixture: None,
             bound: None,
             dispatch: None,
         })
+    }
+
+    /// Only the disposable pack wallet can select this path. Ordinary loopback
+    /// overrides remain incompatible with account-bound transports.
+    #[cfg(feature = "import")]
+    pub(crate) fn private_pack_fixture(port: u16) -> Result<Self> {
+        let mut mock = Self::loopback_for_test(&format!("http://127.0.0.1:{port}"))?;
+        mock.private_fixture = Some(
+            mock.override_origin
+                .take()
+                .ok_or_else(|| anyhow!("missing loopback origin"))?,
+        );
+        Ok(mock)
     }
 
     pub(crate) async fn for_account(
@@ -179,18 +212,24 @@ impl EgressClient {
         connection: Option<crate::network::Connection>,
     ) -> Result<Self> {
         let Some(connection) = connection else {
+            #[cfg(feature = "import")]
+            ensure!(self.private_fixture.is_none(), "missing fixture connection");
             return Ok(self.clone());
         };
         ensure!(
             self.override_origin.is_none() && self.bound.is_none(),
             "incompatible transport"
         );
-        Ok(Self {
-            client: self.client.clone(),
-            override_origin: None,
-            bound: Some(Arc::new(connection.bind().await?)),
-            dispatch: self.dispatch.clone(),
-        })
+        let mut account = self.clone();
+        #[cfg(feature = "import")]
+        if let Some(origin) = account.private_fixture.take() {
+            account.bound = Some(Arc::new(
+                connection.bind_fixture(account.client.clone(), origin)?,
+            ));
+            return Ok(account);
+        }
+        account.bound = Some(Arc::new(connection.bind().await?));
+        Ok(account)
     }
 
     pub(crate) fn validate_http_auth(
@@ -257,12 +296,11 @@ impl EgressClient {
         if let Some(bound) = &self.bound {
             return bound.send(request).await;
         }
+        #[cfg(feature = "import")]
+        ensure!(self.private_fixture.is_none(), "unbound fixture transport");
         crate::http_auth::https_url(request.url().as_str())?;
         if let Some(base) = &self.override_origin {
-            let mut url = base.clone();
-            url.set_path(request.url().path());
-            url.set_query(request.url().query());
-            *request.url_mut() = url;
+            request = base.route(request);
         }
         self.client
             .execute(request)
@@ -275,7 +313,7 @@ impl EgressClient {
 
     pub fn resolve_origin(&self, canonical_https_origin: &str) -> Result<Url> {
         match &self.override_origin {
-            Some(custom) => Ok(custom.clone()),
+            Some(custom) => Ok(custom.0.clone()),
             None => {
                 let parsed = Url::parse(canonical_https_origin)?;
                 ensure!(parsed.scheme() == "https", "egress origin must be HTTPS");

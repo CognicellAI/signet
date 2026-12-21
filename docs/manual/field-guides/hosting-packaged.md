@@ -30,11 +30,11 @@ docker compose -f packaging/sidecars/compose.yaml \
   -f packaging/sidecars/caddy/compose.yaml up
 ~~~
 
-**Kubernetes.** The chart initializes one wallet on a persistent volume. It refuses to initialize over existing state. Supply an existing Secret with a `passphrase` key and encrypted storage appropriate for the deployment. Pod access grants local owner-plane access; restrict exec, sidecar injection, and Secret/PVC reads accordingly. The chart requests `fsGroupChangePolicy: OnRootMismatch` to preserve the wallet directory's owner-only permissions across restarts; confirm your storage driver honors this policy and preserves mode 0700.
+**Kubernetes.** Download [the 0.3.1 chart](https://github.com/CognicellAI/signet/releases/download/v0.3.1/signet-0.3.1.tgz) and verify it against the release checksums. The release package pins the wallet image digest. If you use `packaging/helm/signet` from source instead, supply the immutable image reference with `--set-string image="$IMAGE"`. The chart initializes one wallet on a persistent volume. It refuses to initialize over existing state. Supply an existing Secret with a `passphrase` key and encrypted storage appropriate for the deployment. Pod access grants local owner-plane access; restrict exec, sidecar injection, and Secret/PVC reads accordingly. The chart requests `fsGroupChangePolicy: OnRootMismatch` to preserve the wallet directory's owner-only permissions across restarts; confirm your storage driver honors this policy and preserves mode 0700.
 
 ~~~sh
 kubectl create secret generic wallet-pass --from-file=passphrase=./wallet-passphrase
-helm upgrade --install wallet packaging/helm/signet \
+helm upgrade --install wallet ./signet-0.3.1.tgz \
   --set publicHost=wallet.example.org --set passphraseSecret=wallet-pass
 ~~~
 

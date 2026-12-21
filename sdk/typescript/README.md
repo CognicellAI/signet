@@ -1,6 +1,6 @@
 # @signet/client
 
-Node 20+ caller for one paired Signet wallet. Install dependencies and build with `npm ci && npm run build`. The `signet` binary is required for authoritative wallet and discovery verification. Use the Signet 0.3.0 binary with this checkout.
+Node 20+ caller for one paired Signet wallet. Install dependencies and build with `npm ci && npm run build`. The `signet` binary is required for authoritative wallet and discovery verification. Use the Signet 0.3.1 binary with this checkout.
 
 ```ts
 import { SignetClient, LocalKeySigner, DirectA2aTransport, RustCliVerifier } from '@signet/client';

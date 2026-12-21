@@ -61,6 +61,24 @@ The runner checks, per operation digest: `pack.json` digest and `discovery_safe`
 
 Mock fixtures prove that the wallet constructs the expected request, enforces bounds, and strips unlisted fields. They cannot prove that an author chose appropriate fields to disclose — that remains a human review decision supported by `manifest inspect`.
 
+### Private HTTPS providers
+
+Keep the provider's HTTPS origin in both the manifest and the fixture. Use synthetic credentials and add the usual `network` object to each operation's `account.credential`. For example, a cluster-local provider could use this fixture credential.
+
+```json
+{
+  "type": "http_auth",
+  "provider": "tickets",
+  "origin": "https://tickets.svc.cluster.local",
+  "auth": { "scheme": "bearer", "token": "<TOKEN>" },
+  "network": { "access": "private", "allowed_addresses": ["10.43.0.99/32"] }
+}
+```
+
+`verify-pack` validates the configured addresses and simulates network approval only in the disposable wallet for each case. It checks the original HTTPS origin and account binding before sending the request to its local mock. The mock refuses redirects. Leave wallet-managed approval state out of the fixture.
+
+Offline verification assumes DNS matches the declared pins. It skips provider DNS lookups and the live HTTPS probe, so a pass establishes no evidence of reachability or TLS identity. A live wallet still requires [owner review and approval](../docs/decisions/0020-provider-network-trust.md).
+
 ## Inspect a manifest
 
 `manifest inspect` renders the deterministic authority summary straight from the pinned digest — the same view the owner gets before approving a grant:

@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-21
+
+### Upgrading
+
+- Wallet schema 21 and archive format 4 are unchanged from 0.3.0. Keep the existing wallet directory and passphrase.
+- Use the release chart for a digest-pinned image. When installing from the source chart, supply `--set-string image=ghcr.io/cognicellai/signet@sha256:<digest>` to avoid deploying an older wallet.
+
+### Fixed
+
+- `verify-pack` can verify private HTTPS accounts offline using a disposable wallet and a loopback mock. Live accounts still require owner approval.
+
+### Added
+
+- The container image includes `signet-import`. Run it with `--entrypoint signet-import` and check its version with `--version`.
+
 ## [0.3.0] - 2026-12-14
 
 ### Breaking changes
