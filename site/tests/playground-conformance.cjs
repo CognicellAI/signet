@@ -1,4 +1,4 @@
-// Compile the same pure TS modules as Pages, without requiring a browser or wallet.
+// Compile the same pure TS modules as the Playground, without requiring a browser or wallet.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');

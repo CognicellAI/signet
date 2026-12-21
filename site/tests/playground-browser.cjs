@@ -1,40 +1,12 @@
 const {chromium} = require('@playwright/test');
 const assert = require('node:assert/strict');
-const {spawn} = require('node:child_process');
-const net = require('node:net');
 
 (async () => {
-  const chosen = await new Promise((resolve, reject) => {
-    const socket = net.createServer().on('error', reject);
-    socket.listen(0, '127.0.0.1', () => {
-      const value = socket.address().port;
-      socket.close(() => resolve(value));
-    });
-  });
-  const server = spawn(
-    process.execPath,
-    [
-      'node_modules/@docusaurus/core/bin/docusaurus.mjs',
-      'serve',
-      '--host',
-      '127.0.0.1',
-      '--port',
-      String(chosen),
-    ],
-    {stdio: 'ignore'},
-  );
+  const {preview} = await import('astro');
+  const server = await preview({server: {host: '127.0.0.1', port: 0}});
   let browser;
   try {
-    const origin = `http://127.0.0.1:${chosen}`;
-    for (let i = 0; ; i++) {
-      try {
-        await fetch(origin + '/signet/playground/');
-        break;
-      } catch (error) {
-        if (server.exitCode !== null || i === 99) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
+    const origin = `http://127.0.0.1:${server.port}`;
     browser = await chromium.launch({
       headless: true,
       ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH && {
@@ -99,7 +71,18 @@ const net = require('node:net');
         await picker.selectOption(id);
         await result('Ready to test');
       };
-      await page.goto(origin + '/signet/playground/');
+      await page.goto(origin);
+      await page.locator('h1').waitFor();
+      for (const [price, decision] of [[40, 'Needs approval'], [120, 'Blocked'], [18, 'Allowed']]) {
+        await page.locator('[data-price="' + price + '"]').click();
+        assert.equal(await page.locator('output strong').textContent(), decision);
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await page.locator('#theme').click();
+      await page.getByRole('link', {name: 'Try the playground'}).click();
+      await page.waitForURL(origin + '/playground/');
+      await page.locator('button[aria-label="light theme"][aria-pressed=true]').waitFor();
+      await click('dark theme');
       await see('Simulated');
       assert.deepEqual(await picker.locator('option').allTextContents(), [
         'Customer Support Agent',
@@ -272,7 +255,7 @@ const net = require('node:net');
     );
   } finally {
     await browser?.close();
-    server.kill('SIGTERM');
+    await server.stop();
   }
 })().catch((error) => {
   console.error(error);

@@ -1,6 +1,4 @@
 import React, {useEffect, useRef, useState} from 'react';
-import Head from '@docusaurus/Head';
-import useBaseUrl from '@docusaurus/useBaseUrl';
 import {exchange} from '../playground/exchange';
 import {examples} from '../playground/cedar';
 import {scenarios, refund, send} from '../playground/scenarios';
@@ -10,7 +8,7 @@ import type {Session, Entry, Settings} from '../playground/simulator';
 import s from './playground.module.css';
 
 function Icon({name}: {name: string}) {
-  const file = useBaseUrl('/playground/ui/icons.svg');
+  const file = '/media/icons.svg';
   return (
     <svg
       aria-hidden="true"
@@ -39,25 +37,17 @@ export default function Playground() {
   const [section, setSection] = useState<Section>('Playground');
   const [theme, setTheme] = useState('dark');
   useEffect(() => {
-    setTheme(document.documentElement.dataset.theme || 'dark');
     try {
-      const saved = localStorage.getItem('signet-playground-theme');
+      const saved = localStorage.getItem('signet-theme');
       if (saved) setTheme(saved);
     } catch {
       /* Storage is optional for playback. */
     }
   }, []);
-  const home = useBaseUrl('/');
-  const brand = useBaseUrl('/img/cognicellai-logo.svg');
+  const home = '/';
+  const brand = '/media/brand.svg';
   return (
     <div className={s.page} data-palette={theme}>
-      <Head>
-        <title>Playground | Signet</title>
-        <meta
-          name="description"
-          content="Run an agent request and see how Signet checks it against the owner’s rules."
-        />
-      </Head>
       <header className={s.header}>
         <div className={s.wrap}>
           <a href={home} className={s.brand}>
@@ -84,7 +74,7 @@ export default function Playground() {
                 onClick={() => {
                   setTheme(mode);
                   try {
-                    localStorage.setItem('signet-playground-theme', mode);
+                    localStorage.setItem('signet-theme', mode);
                   } catch {
                     /* Keep the preference in memory. */
                   }
@@ -627,7 +617,7 @@ function Flow({
   provider: string;
   show: (title: string, target?: string) => void;
 }) {
-  const base = useBaseUrl('/playground/ui/');
+  const base = '/media/';
   const status = entry?.status ?? 'Ready';
   const tone = tones[status];
   const owner = !!entry?.review || status === 'Pending' || status === 'Updated';

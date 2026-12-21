@@ -1,11 +1,10 @@
-name: Signet
+name: Signet manual
 on:
   pull_request:
     paths:
       - 'docs/manual/**'
       - 'docs/architecture/*.png'
       - 'website/**'
-      - 'tests/fixtures/playground/**'
       - '.github/workflows/manual.yml'
   push:
     branches: [main]
@@ -13,7 +12,6 @@ on:
       - 'docs/manual/**'
       - 'docs/architecture/*.png'
       - 'website/**'
-      - 'tests/fixtures/playground/**'
       - '.github/workflows/manual.yml'
   workflow_dispatch:
 
@@ -34,11 +32,7 @@ jobs:
           cache: npm
           cache-dependency-path: website/package-lock.json
       - run: npm ci
-      - run: npm run typecheck:playground
-      - run: node tests/playground-conformance.cjs
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
-      - run: node tests/playground-browser.cjs
       - uses: actions/upload-pages-artifact@v4
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:

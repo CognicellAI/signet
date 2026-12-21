@@ -1,0 +1,38 @@
+---
+import Playground from "../components/playground";
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Playground | Signet</title>
+    <meta
+      name="description"
+      content="Run an agent request and see how Signet checks it against the owner’s rules."
+    />
+    <link rel="icon" href="/media/brand.svg" />
+    <style is:global>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #06080d;
+      }
+      a {
+        text-decoration: none;
+      }
+      h1,
+      h2,
+      h3,
+      h4 {
+        line-height: 1.25;
+      }
+    </style>
+  </head>
+  <body>
+    <Playground client:load />
+  </body>
+</html>
