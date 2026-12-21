@@ -14,7 +14,7 @@ export type Grant = {
   op: string;
   scope: Args;
   limit: number;
-  review?: string;
+  review?: 'write_needs_approval' | 'merge_review' | 'email_review';
   write?: boolean;
 };
 export type Scenario = {

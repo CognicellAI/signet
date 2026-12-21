@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import Head from '@docusaurus/Head';
 import useBaseUrl from '@docusaurus/useBaseUrl';
+import {examples} from '../playground/cedar';
 import {scenarios, refund, send} from '../playground/scenarios';
 import type {Action, Grant, Scenario} from '../playground/scenarios';
 import {amount, execute, fresh, grantFor, grantKey, invalid, usageFor, usd} from '../playground/simulator';
@@ -999,7 +1000,7 @@ function Inspector({
   const usage = entry?.usage ?? (grant && usageFor(session, grant));
   const local = action.kind === 'draft' || action.kind === 'incident';
   const receipt = entry?.cached ? session.log[entry.cached - 1].mock?.output : undefined;
-  const review = grant?.review;
+
   return (
     <div className={s.body}>
       {panel === 'Decision' && (
@@ -1036,39 +1037,45 @@ function Inspector({
       {panel === 'Cedar' && (
         <>
           <p className={s.explainer}>
-            This teaching model illustrates how Cedar restrictions narrow a grant. The rules below are
-            plain-language descriptions. No Cedar code is running.
+            These example Cedar policies show how an owner can narrow a grant. No Cedar code is running in the
+            browser.
           </p>
-          <h3>{entry?.reason ?? 'Rules for this action'}</h3>
           {local || action.kind === 'retry' ? (
-            <p>This step does not request new authority.</p>
+            <p>
+              {action.kind === 'draft'
+                ? 'The assistant saves the draft locally. Select the send step to see the email policy.'
+                : action.kind === 'retry'
+                  ? 'A retry looks for the original receipt without authorizing another refund.'
+                  : 'The switch sets the incident label. Select a refund to see the restriction it activates.'}
+            </p>
+          ) : !grant ? (
+            <p>
+              {action.agent} has no grant for {action.op}. A Cedar restriction cannot give the agent that
+              permission.
+            </p>
           ) : (
             <>
               <p>
-                Require an active grant for this agent, operation and target. Enforce the remaining call
-                limit.
+                <strong>Wallet checks</strong> · The wallet checks the agent, target, revocation and remaining
+                calls
+                {action.op === refund ? ' and enforces the ' + usd(settings.budget) + ' refund budget' : ''}.{' '}
+                {entry && <strong>{entry.reason}</strong>}
               </p>
-              {action.op === refund && (
-                <p>
-                  Reject spending over {usd(settings.budget)} in total. Require approval above{' '}
-                  {usd(settings.threshold)} per refund.
-                </p>
+              {grant.review === 'write_needs_approval' && !settings.reviewWrites && (
+                <p>Owner review for in-scope posts is off.</p>
               )}
-              {review && (
-                <p>
-                  {review === 'write_needs_approval' && !settings.reviewWrites
-                    ? 'Owner review for in-scope posts is off.'
-                    : 'Require fresh owner approval for each request.'}
-                </p>
-              )}
-              {grant?.write && (
-                <p>
-                  Incident switch ·{' '}
-                  {settings.incident
-                    ? 'On. All new writes are blocked.'
-                    : 'Off. Turn it on in Policies to block writes.'}
-                </p>
-              )}
+              {examples(grant, settings).map((rule) => (
+                <section key={rule.id} className={s.policyExample}>
+                  <div>
+                    <h3>{rule.title}</h3>
+                    <p>{rule.explanation}</p>
+                  </div>
+                  <div>
+                    <small>{rule.id}@1</small>
+                    <pre>{rule.source}</pre>
+                  </div>
+                </section>
+              ))}
             </>
           )}
         </>

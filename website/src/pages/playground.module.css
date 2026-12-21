@@ -1251,3 +1251,24 @@ footer.wrap span {
     margin-top: 8px;
   }
 }
+.policyExample {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--edge);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 22px;
+}
+.policyExample small {
+  color: var(--accent);
+  font-family: var(--ifm-font-family-monospace);
+}
+.policyExample pre {
+  line-height: 1.6;
+}
+@media (max-width: 850px) {
+  .policyExample {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}

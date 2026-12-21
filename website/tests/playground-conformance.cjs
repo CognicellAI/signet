@@ -10,6 +10,7 @@ execFileSync(
   [
     require.resolve('typescript/bin/tsc'),
     'src/playground/simulator.ts',
+    'src/playground/cedar.ts',
     '--module',
     'commonjs',
     '--target',
@@ -143,3 +144,31 @@ for (const [value, cents] of [
 ])
   assert.equal(amount(value), cents);
 console.log('Shared grant checks, simulated workflows and owner review tests passed');
+
+const {examples} = require(path.join(dir, 'cedar.js'));
+for (const scenario of scenarios) {
+  for (const grant of scenario.grants) {
+    const rules = examples(grant, fresh().settings);
+    assert.ok(rules.length);
+    for (const rule of rules) {
+      assert.ok(rule.source.includes('action == Action::"' + grant.op + '"'));
+      if (rule.source.includes('@effect("step_up")')) {
+        assert.ok(rule.source.includes('!context.approved_step_ups.contains("' + rule.id + '@1")'));
+      }
+    }
+    assert.equal(
+      rules.some((r) => r.id === 'incident-kill-switch'),
+      !!grant.write,
+    );
+  }
+}
+assert.match(
+  examples(support.grants[0], {...fresh().settings, threshold: 2550})[0].source,
+  /context.cost.amount > 2550/,
+);
+assert.ok(
+  !examples(coding.grants[0], {...fresh().settings, reviewWrites: false}).some(
+    (rule) => rule.id === 'write-approval',
+  ),
+);
+console.log('Cedar examples match grant operations, thresholds and review settings');
