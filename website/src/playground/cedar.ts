@@ -19,8 +19,8 @@ export function examples(grant: Grant, settings: Settings): Example[] {
     id: 'incident-kill-switch',
     title: 'Block writes during an incident',
     explanation: settings.incident
-      ? 'The wallet has the incident label. Owner review cannot override this restriction.'
-      : 'The incident switch is off. Turning it on adds the incident label and blocks this operation.',
+      ? 'The incident switch is on. Even owner approval cannot release this request.'
+      : 'Turn on the incident switch in Policies to block this operation.',
     source: `@reason("incident_active")
 ${head}
 when {
@@ -35,11 +35,13 @@ when {
     rules.push({
       id,
       title,
-      explanation:
-        (amount
-          ? 'Refunds above ' + usd(settings.threshold) + ' require review. The amount is in cents. '
-          : '') +
-        'Signet pauses the request until the owner approves this policy revision for this request. A new request needs its own approval.',
+      explanation: amount
+        ? `The owner reviews refunds above ${usd(settings.threshold)}. Cedar compares the amount in cents.`
+        : reason === 'email_review'
+          ? 'Approval covers one email to this recipient. The next email needs a new decision.'
+          : reason === 'merge_review'
+            ? 'Jordan must approve this pull request before the coding agent can merge it.'
+            : 'Alex reviews each message before the agent posts it. Approval covers that message alone.',
       source: `@effect("step_up")
 @reason("${reason}")
 ${head}
@@ -54,9 +56,8 @@ when {
   if (outside.length)
     rules.push({
       id: 'target-boundary',
-      title: 'Restrict the ' + grant.provider + ' request',
-      explanation:
-        'The wallet already enforces the grant’s scope. This example shows how an owner could independently forbid requests outside the same limits.',
+      title: grant.provider + ' limits',
+      explanation: grant.boundary,
       source: `@reason("outside_target")
 ${head}
 when {

@@ -210,7 +210,7 @@ const net = require('node:net');
       await flow.getByRole('button', {name: 'Gmail'}).click();
       await page
         .getByRole('dialog')
-        .getByText(/Gmail is a local mock/)
+        .getByText(/what agents can do in Gmail/)
         .waitFor();
       await click('Close');
       for (let i = 0; i < 3; i++) {
@@ -218,6 +218,11 @@ const net = require('node:net');
         await click('Execute');
         await result('Allowed', true);
         await destinations(services, services[i]);
+        if (i === 0) {
+          await see('The pilot review is on the calendar for 10:00.');
+          await click('Cedar');
+          await see('The assistant can only read events on today’s work calendar.');
+        }
       }
       await step(4);
       await page.getByRole('textbox', {name: 'Body', exact: true}).fill('Test the Thursday meeting.');
@@ -243,12 +248,12 @@ const net = require('node:net');
       await result('Denied');
       await destinations(services);
       await click('Cedar');
-      await see('No Cedar code is running');
+      await see('Approval covers one email');
       await see('Action::"gmail.message.send"');
       await see('!context.approved_step_ups.contains("email-review@1")');
       await see('context.args.to != "sam@example.com"');
       await click('A2A request');
-      await see('illustrative Agent2Agent');
+      await see('The target DID identifies the wallet');
       await see('a2a-target-did');
       await see('SendMessage');
       await click('Response');

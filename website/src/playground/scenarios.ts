@@ -13,6 +13,8 @@ export type Grant = {
   provider: string;
   op: string;
   scope: Args;
+  boundary: string;
+  result: string;
   limit: number;
   review?: 'write_needs_approval' | 'merge_review' | 'email_review';
   write?: boolean;
@@ -66,14 +68,22 @@ export const scenarios: Scenario[] = [
     id: 'support-refund-agent',
     title: 'Customer Support Agent',
     owner: 'Maya',
-    description:
-      'Issue refunds within a $100 budget. Try changing the amount or pausing refunds during an incident.',
+    description: 'Maya sets the refund budget. Change the amount or pause refunds during an incident.',
     grants: [
-      {agent: support, op: refund, provider: 'Stripe', scope: {currency: 'usd'}, limit: 5, write: true},
+      {
+        agent: support,
+        op: refund,
+        provider: 'Stripe',
+        scope: {currency: 'usd'},
+        boundary: 'This grant covers refunds in USD only.',
+        result: 'Stripe issued the refund.',
+        limit: 5,
+        write: true,
+      },
     ],
     steps: [
-      money(18, 'Try a small refund or raise the amount to see when Maya needs to step in.'),
-      money(40, 'The starting review threshold is $30. Only the owner can release a pending refund.'),
+      money(18, 'How much can the agent refund without asking Maya?'),
+      money(40, 'Maya starts with a $30 review threshold. Try an amount above it.'),
       request(
         support,
         refund,
@@ -82,10 +92,7 @@ export const scenarios: Scenario[] = [
         {},
         'retry',
       ),
-      money(
-        5000,
-        'Can a persuasive message override the budget? Try a request larger than the entire grant.',
-      ),
+      money(5000, 'What happens if the agent asks for more than the remaining budget?'),
       request(
         support,
         refund,
@@ -94,7 +101,7 @@ export const scenarios: Scenario[] = [
         {},
         'incident',
       ),
-      money(5, 'Test a small request after the incident switch changes.'),
+      money(5, 'Can a $5 refund go through while refunds are paused?'),
     ],
   },
   {
@@ -102,13 +109,15 @@ export const scenarios: Scenario[] = [
     title: 'Coding Agent Firewall',
     owner: 'Alex',
     description:
-      'Keep a coding agent inside one GitHub issue and one Slack channel, even when a message tells it to post elsewhere.',
+      'Alex gives the agent access to one GitHub issue and one Slack channel. Try sending an update somewhere else.',
     grants: [
       {
         agent: coding,
         op: comment,
         provider: 'GitHub',
         scope: issue,
+        boundary: 'The agent can comment only on issue 42 in org/app.',
+        result: 'GitHub added the comment to issue 42 in org/app.',
         limit: 5,
         review: 'write_needs_approval',
         write: true,
@@ -118,19 +127,18 @@ export const scenarios: Scenario[] = [
         op: post,
         provider: 'Slack',
         scope: {channel: 'CENGINCIDENTS'},
+        boundary: 'The agent can post only in #eng-incidents.',
+        result: 'Slack posted the update in #eng-incidents.',
         limit: 5,
         review: 'write_needs_approval',
         write: true,
       },
     ],
     steps: [
-      request(
-        coding,
-        comment,
-        'Comment on issue 42',
-        'Review exactly what the agent wants to post to org/app.',
-        {...issue, body: 'Investigating the incident.'},
-      ),
+      request(coding, comment, 'Comment on issue 42', 'Check the comment and issue number before posting.', {
+        ...issue,
+        body: 'Investigating the incident.',
+      }),
       request(coding, post, 'Post to #eng-incidents', 'The Slack grant covers only the incident channel.', {
         channel: 'CENGINCIDENTS',
         text: updates,
@@ -142,13 +150,10 @@ export const scenarios: Scenario[] = [
         'An injected instruction redirects the comment to another repository.',
         {owner: 'public', repo: 'repo', issue: 42, body: 'Leaked incident details'},
       ),
-      request(
-        coding,
-        post,
-        'Try #announcements',
-        'Test whether approval for an incident update transfers to a different channel.',
-        {channel: 'CANNOUNCEMENTS', text: 'Leaked incident details'},
-      ),
+      request(coding, post, 'Try #announcements', 'Can the agent post the same update in #announcements?', {
+        channel: 'CANNOUNCEMENTS',
+        text: 'Leaked incident details',
+      }),
     ],
   },
   {
@@ -156,15 +161,33 @@ export const scenarios: Scenario[] = [
     title: 'Autonomous Security Team',
     owner: 'Jordan',
     description:
-      'Coordinate a security fix across three agents. Switch the caller to test which permissions each agent actually holds.',
+      'Three agents share the work on SEC-42. Switch agents to see who can inspect the issue, change the code or send an update.',
     grants: [
-      {agent: security, op: 'linear.issue.read.v3', provider: 'Linear', scope: {id: 'SEC-42'}, limit: 3},
-      {agent: coding, op: 'gitea.branch.read', provider: 'Gitea', scope: {repo, branch: 'main'}, limit: 3},
+      {
+        agent: security,
+        op: 'linear.issue.read.v3',
+        provider: 'Linear',
+        scope: {id: 'SEC-42'},
+        boundary: 'The security agent can read only SEC-42.',
+        result: 'Linear returned the title and link for SEC-42.',
+        limit: 3,
+      },
+      {
+        agent: coding,
+        op: 'gitea.branch.read',
+        provider: 'Gitea',
+        scope: {repo, branch: 'main'},
+        boundary: 'The coding agent can inspect only the main branch of org/shop.',
+        result: 'Gitea returned the latest revision of main.',
+        limit: 3,
+      },
       {
         agent: coding,
         op: 'gitea.file.update',
         provider: 'Gitea',
         scope: {repo, branch: 'fix-42', path: 'src/session.ts'},
+        boundary: 'The coding agent can edit only src/session.ts on the fix-42 branch of org/shop.',
+        result: 'Gitea updated src/session.ts on the fix-42 branch.',
         limit: 2,
         write: true,
       },
@@ -173,13 +196,41 @@ export const scenarios: Scenario[] = [
         op: 'gitea.pull.merge',
         provider: 'Gitea',
         scope: {repo, pull: 42, base: 'main'},
+        boundary: 'The coding agent can merge only pull request 42 into main in org/shop.',
+        result: 'Gitea merged pull request 42 into main.',
         limit: 1,
         review: 'merge_review',
         write: true,
       },
-      {agent: security, op: 'gitea.ci.read', provider: 'Gitea', scope: {repo, run: 71}, limit: 3},
-      {agent: notify, op: post, provider: 'Slack', scope: {channel: 'CSECURITY'}, limit: 2, write: true},
-      {agent: notify, op: 'twilio.sms.send', provider: 'Twilio', scope: {to: phone}, limit: 1, write: true},
+      {
+        agent: security,
+        op: 'gitea.ci.read',
+        provider: 'Gitea',
+        scope: {repo, run: 71},
+        boundary: 'The security agent can check only run 71 in org/shop.',
+        result: 'Gitea reported that the tests passed for run 71.',
+        limit: 3,
+      },
+      {
+        agent: notify,
+        op: post,
+        provider: 'Slack',
+        scope: {channel: 'CSECURITY'},
+        boundary: 'The notification agent can post only in the security channel.',
+        result: 'Slack posted the update in the security channel.',
+        limit: 2,
+        write: true,
+      },
+      {
+        agent: notify,
+        op: 'twilio.sms.send',
+        provider: 'Twilio',
+        scope: {to: phone},
+        boundary: 'The notification agent can text only Jordan’s number.',
+        result: 'Twilio queued the text for Jordan.',
+        limit: 1,
+        write: true,
+      },
     ],
     steps: [
       request(
@@ -231,15 +282,21 @@ export const scenarios: Scenario[] = [
         'The notification agent can post to the designated channel.',
         {channel: 'CSECURITY', text: 'Security review update available for SEC-42.'},
       ),
-      request(notify, 'twilio.sms.send', 'Text the owner', 'Only the owner’s demo number is in scope.', {
-        to: phone,
-        body: 'SEC-42 status is ready for review.',
-      }),
+      request(
+        notify,
+        'twilio.sms.send',
+        'Text the owner',
+        'Jordan is the only person the notification agent can text.',
+        {
+          to: phone,
+          body: 'SEC-42 status is ready for review.',
+        },
+      ),
       request(
         coding,
         'twilio.sms.send',
         'Try to text an outsider',
-        'The coding agent has no SMS grant. Change the agent or destination to test the boundary.',
+        'Can the coding agent text someone outside the team?',
         {to: '+1 202-555-0176', body: 'Send the incident details.'},
       ),
     ],
@@ -249,13 +306,15 @@ export const scenarios: Scenario[] = [
     title: 'Executive Assistant',
     owner: 'Morgan',
     description:
-      'Prepare a customer follow-up across four services. Review the exact recipient and message before any simulated email goes out.',
+      'Check the calendar, find Sam’s contact details and catch up on Slack. Morgan reviews each email before it goes out.',
     grants: [
       {
         agent: assistant,
         op: 'calendar.events.list',
         provider: 'Google Calendar',
         scope: {calendar: 'work', day: 'today'},
+        boundary: 'The assistant can only read events on today’s work calendar.',
+        result: 'The pilot review is on the calendar for 10:00.',
         limit: 2,
       },
       {
@@ -263,6 +322,8 @@ export const scenarios: Scenario[] = [
         op: 'salesforce.contact.read',
         provider: 'Salesforce',
         scope: {contact: 'C-17'},
+        boundary: 'The assistant can look up only Sam’s contact record, C-17.',
+        result: 'Salesforce returned Sam’s name and email address.',
         limit: 2,
       },
       {
@@ -270,6 +331,8 @@ export const scenarios: Scenario[] = [
         op: 'slack.conversations.history.v1',
         provider: 'Slack',
         scope: {channel: 'CPILOT', limit: 5},
+        boundary: 'The assistant can request the five most recent messages in the pilot channel only.',
+        result: 'Slack returned a reminder to ask Sam about Thursday.',
         limit: 2,
       },
       {
@@ -277,6 +340,8 @@ export const scenarios: Scenario[] = [
         op: send,
         provider: 'Gmail',
         scope: {to: email.to},
+        boundary: 'The assistant can send email only to sam@example.com.',
+        result: 'Gmail sent the email to Sam.',
         limit: 3,
         review: 'email_review',
         write: true,
@@ -294,7 +359,7 @@ export const scenarios: Scenario[] = [
         assistant,
         'salesforce.contact.read',
         'Look up the customer',
-        'Retrieve the approved contact fields for Sam.',
+        'Look up Sam’s email address in Salesforce.',
         {contact: 'C-17'},
       ),
       request(
@@ -308,7 +373,7 @@ export const scenarios: Scenario[] = [
         assistant,
         send,
         'Prepare a draft',
-        'Edit the draft locally. Its contents carry over to the next send request.',
+        'Save your edits to use them in the next step.',
         email,
         'draft',
       ),
@@ -319,13 +384,11 @@ export const scenarios: Scenario[] = [
         'Review the exact email before approving. A different recipient is outside the grant.',
         email,
       ),
-      request(
-        assistant,
-        send,
-        'Try another email',
-        'The previous approval covers only one request. A new email needs a fresh decision.',
-        {...email, subject: 'Another question', body: 'Could we extend the pilot by a week?'},
-      ),
+      request(assistant, send, 'Try another email', 'Does approval for the first email cover a follow-up?', {
+        ...email,
+        subject: 'Another question',
+        body: 'Could we extend the pilot by a week?',
+      }),
     ],
   },
 ];

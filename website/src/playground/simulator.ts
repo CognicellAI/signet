@@ -68,24 +68,20 @@ export function grantFailure(g: Grant, args: Args, usage: Usage, settings: Setti
   return '';
 }
 const explanations: Record<string, string> = {
-  grant_revoked: 'The owner revoked this grant. The agent can no longer use it.',
-  grant_calls_exhausted: 'This grant has no calls left. Other agents and operations keep their own limits.',
-  grant_budget_exceeded: 'This refund exceeds the remaining budget. No additional money was spent.',
-  grant_scope_mismatch:
-    'The requested target is outside this grant. Compare the request with the allowed target below.',
-  incident_active: 'The incident switch blocks new writes, including requests the owner previously reviewed.',
-  no_matching_grant:
-    'This agent has no grant for that operation. Another agent’s permissions do not transfer.',
-  amount_needs_review: 'This amount exceeds the review threshold. It has not been charged to the budget.',
-  write_needs_approval: 'The destination is allowed. Review the exact message before releasing this write.',
-  merge_review:
-    'The coding agent can propose this merge. The owner must approve the target and pull request.',
+  grant_revoked: 'The owner revoked this grant. Restore it in Policies to try again.',
+  grant_calls_exhausted: 'The agent has used every call on this grant.',
+  grant_budget_exceeded: 'The refund would put the agent over budget.',
+  incident_active: 'The incident switch blocked this request. Turn it off in Policies before trying again.',
+  no_matching_grant: 'The owner hasn’t given this agent permission to do that.',
+  amount_needs_review: 'The refund exceeds the review threshold. The budget stays the same until approval.',
+  write_needs_approval: 'Check the destination and the message before posting.',
+  merge_review: 'Jordan needs to approve merging pull request 42 into main.',
   email_review:
-    'The assistant needs permission for this exact recipient, subject and body. Approval covers one send.',
-  owner_denied: 'The owner declined this request. No provider call or grant usage occurred.',
+    'Morgan needs to review the recipient, subject and message before the assistant can send this email.',
+  owner_denied: 'The owner declined the request. The agent still has the same number of calls left.',
   invalid_arguments:
     'Supply non-empty fields and positive whole numbers. Refunds must be positive with at most two decimal places.',
-  no_receipt: 'No successful refund is available for this retry. There was no new provider call.',
+  no_receipt: 'The last request has no receipt. Complete a refund before retrying.',
 };
 function mock(a: Action, id: string): Mock {
   const args = a.args;
@@ -192,7 +188,7 @@ export function execute(
     return finish(
       'Updated',
       'incident_active',
-      'New writes are blocked until you clear the incident switch in Policies.',
+      'Maya paused refunds. Turn off the incident switch in Policies to resume them.',
       {settings: {...settings, incident: true}},
     );
   if (a.kind === 'retry') {
@@ -204,7 +200,7 @@ export function execute(
     return finish(
       'Cached',
       'idempotent_replay',
-      'The wallet returned the original receipt. No second refund was issued.',
+      'The wallet returned the original receipt and left the budget unchanged.',
       {requestId: last.requestId, cached: last.seq, action: {...a, args: last.action.args}},
     );
   }
@@ -214,14 +210,15 @@ export function execute(
       ...finish(
         'Drafted',
         'agent_local',
-        'The draft stays with the assistant. Sending it is a separate request.',
+        'The assistant saved the draft. Morgan can review it in the next step.',
       ),
       draft: a.args,
     };
   if (!g) return finish('Denied', 'no_matching_grant');
   const failure = grantFailure(g, a.args, usage, settings);
   if (choice === 'deny') return finish('Denied', 'owner_denied');
-  if (failure) return finish('Denied', failure);
+  if (failure)
+    return finish('Denied', failure, failure === 'grant_scope_mismatch' ? g.boundary : explanations[failure]);
   if (g.write && settings.incident) return finish('Denied', 'incident_active');
   const cost = a.op === refund ? Number(a.args.amount_cents) : 0;
   const review = cost > settings.threshold ? 'amount_needs_review' : g.review;
@@ -229,8 +226,8 @@ export function execute(
     return finish('Pending', review);
   const after = {calls: usage.calls + 1, spent: usage.spent + cost};
   const detail = cost
-    ? `The refund used ${usd(cost)} of the ${usd(settings.budget)} budget. ${usd(settings.budget - after.spent)} remains.`
-    : `${g.provider} accepted this simulated action. The agent received only the permitted response fields.`;
+    ? `${g.result} Maya’s remaining budget is ${usd(settings.budget - after.spent)}.`
+    : g.result;
   const result = finish(choice ? 'Approved' : 'Allowed', 'allow', detail, {
     usage: after,
     mock: mock(a, base.requestId),

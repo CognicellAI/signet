@@ -55,7 +55,7 @@ export default function Playground() {
         <title>Playground | Signet</title>
         <meta
           name="description"
-          content="Try simulated agent requests, change grant limits and review decisions in your browser."
+          content="Run an agent request and see how Signet checks it against the owner’s rules."
         />
       </Head>
       <header className={s.header}>
@@ -111,11 +111,8 @@ export default function Playground() {
         />
       </main>
       <footer className={s.wrap}>
-        <span>
-          <Icon name="shield-check" />
-          Browser simulation · No real credentials or provider calls
-        </span>
-        <span>Changes last until you reload this page</span>
+        <span>Reset clears this scenario.</span>
+        <span>Reloading clears all scenarios.</span>
       </footer>
     </div>
   );
@@ -524,14 +521,14 @@ function Console({
         </div>
         <p>
           {info === 'Wallet owner'
-            ? `${scenario.owner} controls grants, incident restrictions and individual reviews.`
+            ? `${scenario.owner} decides what each agent can do and which requests need approval.`
             : info === 'Provider scope'
-              ? `${scope} is a local mock. No message, payment or code change leaves this page.`
+              ? `These grants control what agents can do in ${scope}.`
               : info === 'Agent grants'
-                ? `Each operation belongs to a specific agent. A grant held by one agent cannot be borrowed by another.`
+                ? `Each grant lets the ${action.agent.toLowerCase()} use one operation within the limits shown here.`
                 : info === 'Lock details'
-                  ? 'The simulator checks the caller, allowed target, remaining usage and owner restrictions before returning a mock result.'
-                  : 'These exercises model selected Signet behaviors in your browser. No live wallet, provider, signature verification or Cedar interpreter is running. Use fictional information only.'}
+                  ? 'Signet checks the grant limits and the owner’s policies before it contacts a provider.'
+                  : 'The Playground runs in your browser with sample data. You can try requests and change policies without connecting a wallet or contacting a provider.'}
         </p>
         {scenario.grants
           .filter((g) => !scope || g.provider === scope)
@@ -782,7 +779,7 @@ function Flow({
               )}
               <span>
                 {provider}
-                <small>{providerCalled ? 'Executed' : entry ? 'No call' : 'Simulated API'}</small>
+                <small>{providerCalled ? 'Executed' : entry ? 'No call' : 'Ready'}</small>
               </span>
               <Icon name="chevron-right" />
             </button>
@@ -867,10 +864,7 @@ function Policies({
       <section className={s.panel}>
         <div className={s.body}>
           <h2>Owner controls</h2>
-          <p>
-            Changes apply to this scenario, including requests still awaiting approval. Completed actions stay
-            in the audit log.
-          </p>
+          <p>Changes also apply to requests waiting for approval. Past decisions stay in the audit log.</p>
           <div className={s.form}>
             {dollars && (
               <>
@@ -896,7 +890,7 @@ function Policies({
                 </label>
                 {!valid && (
                   <small className={s.deny}>
-                    Use valid amounts. The budget must be positive and cover existing spend.
+                    Enter a positive budget that covers all refunds so far. The review threshold can be zero.
                   </small>
                 )}
                 <button
@@ -914,7 +908,7 @@ function Policies({
               </>
             )}
             <label>
-              Call ceiling per grant
+              Maximum calls per grant
               <select
                 value={settings.limit}
                 onChange={(e) => update({...settings, limit: Number(e.target.value)})}
@@ -933,7 +927,7 @@ function Policies({
                   checked={settings.reviewWrites}
                   onChange={(e) => update({...settings, reviewWrites: e.target.checked})}
                 />
-                Review GitHub and Slack writes
+                Review GitHub comments and Slack messages
               </label>
             )}
             <label className={s.check}>
@@ -944,17 +938,19 @@ function Policies({
               />
               Incident switch · block new writes
             </label>
-            <p>
-              These controls simulate selected Cedar restrictions. The browser does not execute Cedar source.
-              Email sends and merges always need individual review.
-            </p>
+            {scenario.grants.some((g) => g.review === 'email_review') && (
+              <p>Morgan reviews each email before it goes out.</p>
+            )}
+            {scenario.grants.some((g) => g.review === 'merge_review') && (
+              <p>Jordan must approve each merge into main.</p>
+            )}
           </div>
         </div>
       </section>
       <section className={s.panel}>
         <div className={s.body}>
           <h2>Agent grants</h2>
-          <p>Revoking a grant stops its next use. Restoring it keeps the usage counters.</p>
+          <p>Revoke a grant to stop the agent from using it. Restoring it keeps the previous usage count.</p>
           {scenario.grants.map((g) => {
             const k = grantKey(g);
             const revoked = settings.revoked.includes(k);
@@ -1015,7 +1011,7 @@ function Inspector({
               {entry?.detail ??
                 (local
                   ? action.hint
-                  : 'The lock checks who is asking, which target the grant covers and how much authority remains. Execute to see the outcome.')}
+                  : 'Run the request to see whether the grant covers it and how much of the limit remains.')}
             </p>
             {entry && (
               <code>
@@ -1027,7 +1023,7 @@ function Inspector({
             <p>
               {action.kind === 'draft'
                 ? 'Drafting takes place inside the assistant. Sending requires a separate grant.'
-                : 'An owner action changes the wallet’s policy context.'}
+                : 'The incident switch applies to every refund request.'}
             </p>
           ) : grant && usage ? (
             <GrantSummary grant={grant} usage={usage} settings={settings} />
@@ -1040,34 +1036,22 @@ function Inspector({
       )}
       {panel === 'Cedar' && (
         <>
-          <p className={s.explainer}>
-            These example Cedar policies show how an owner can narrow a grant. No Cedar code is running in the
-            browser.
-          </p>
           {local || action.kind === 'retry' ? (
             <p>
               {action.kind === 'draft'
                 ? 'The assistant saves the draft locally. Select the send step to see the email policy.'
                 : action.kind === 'retry'
                   ? 'A retry looks for the original receipt without authorizing another refund.'
-                  : 'The switch sets the incident label. Select a refund to see the restriction it activates.'}
+                  : 'The incident switch pauses refunds. Select a refund to see the rule.'}
             </p>
           ) : !grant ? (
             <p>
-              {action.agent} has no grant for {action.op}. A Cedar restriction cannot give the agent that
-              permission.
+              {action.agent} has no grant for {action.op}. Only the wallet owner can grant that permission.
             </p>
           ) : (
             <>
-              <p>
-                <strong>Wallet checks</strong> · The wallet checks the agent, target, revocation and remaining
-                calls
-                {action.op === refund
-                  ? ' and enforces the ' + usd(settings.budget) + ' refund budget'
-                  : ''}. {entry && <strong>{entry.reason}</strong>}
-              </p>
               {grant.review === 'write_needs_approval' && !settings.reviewWrites && (
-                <p>Owner review for in-scope posts is off.</p>
+                <p>The agent can post to approved destinations without asking Alex.</p>
               )}
               {examples(grant, settings).map((rule) => (
                 <section key={rule.id} className={s.policyExample}>
@@ -1089,8 +1073,8 @@ function Inspector({
         <>
           <p className={s.explainer}>
             {wire.request
-              ? 'This illustrative Agent2Agent exchange targets the wallet DID. The key ID identifies the agent. Both identities are fictional and the digest and signature are placeholders.'
-              : 'No agent request is sent for this step.'}
+              ? 'The target DID identifies the wallet. The key ID identifies the agent. The message body contains the operation and its arguments.'
+              : 'This step runs without an agent request.'}
           </p>
           {wire.request && (
             <>
@@ -1112,13 +1096,21 @@ function Inspector({
       {panel === 'Response' && (
         <>
           <p className={s.explainer}>
-            {wire.response
-              ? entry?.review || action.kind === 'incident'
-                ? 'This simulated owner API response reflects the wallet change. Reviewing a task preserves its original request ID.'
-                : 'This simulated JSON-RPC response shows what the agent receives. Compare its ID with the request and its task ID with Events.'
-              : local || entry
-                ? 'This local step produced no wallet response.'
-                : 'Execute the request to see the simulated response.'}
+            {action.kind === 'draft'
+              ? 'Saving a draft leaves it with the assistant.'
+              : !wire.response
+                ? entry
+                  ? 'The wallet has no receipt for this request.'
+                  : 'Run this step to see the wallet’s reply.'
+                : action.kind === 'incident'
+                  ? 'The wallet now carries the incident label. Refunds are paused.'
+                  : entry?.review
+                    ? 'The wallet updated the original task. Its ID stays the same after review.'
+                    : entry?.status === 'Pending'
+                      ? 'The agent gets a task ID while the wallet waits for the owner’s decision.'
+                      : entry?.status === 'Denied'
+                        ? 'The agent gets a policy error. Open Decision for the reason.'
+                        : 'The agent receives the result in the task’s artifacts. Use the task ID to find it in Events.'}
           </p>
           {wire.response && (
             <>
@@ -1132,19 +1124,27 @@ function Inspector({
         <>
           <p className={s.explainer}>
             {entry?.mock
-              ? 'Compare the mock provider response with the fields released to the agent. The wallet keeps private fields out of the reply.'
+              ? `Signet filters the reply from ${provider} before passing it to the agent.`
               : receipt
-                ? 'The agent received this cached receipt without another provider call.'
-                : `No call to ${provider} was made for this step. All providers in this Playground are fictional stand-ins.`}
+                ? 'The wallet returned a cached receipt without calling Stripe again.'
+                : action.kind === 'draft'
+                  ? 'Gmail receives the message only after Morgan approves it.'
+                  : action.kind === 'incident'
+                    ? 'The switch changes the wallet’s rules without contacting Stripe.'
+                    : entry?.status === 'Pending'
+                      ? `The wallet is waiting for ${scenario.owner}’s approval before contacting ${provider}.`
+                      : entry
+                        ? `The wallet stopped the request before it reached ${provider}.`
+                        : `Run the request to see what ${provider} returns if the wallet allows it.`}
           </p>
           {entry?.mock && (
             <div className={s.split}>
               <div>
-                <h4>Mock provider response</h4>
+                <h4>What {provider} returned</h4>
                 <pre>{pretty(entry.mock.raw)}</pre>
               </div>
               <div>
-                <h4>Wallet output</h4>
+                <h4>What the agent received</h4>
                 <pre>{pretty(entry.mock.output)}</pre>
               </div>
             </div>
@@ -1154,10 +1154,11 @@ function Inspector({
       )}
       {panel === 'Events' && (
         <>
-          <p className={s.explainer}>
-            These simulated Signet events follow the selected request through this step. The DIDs identify the
-            wallet and agent. Policy and proof fields illustrate a native exchange. No proof is verified here.
-          </p>
+          {wire.events.length > 0 && (
+            <p className={s.explainer}>
+              Open an event to see who acted and when. The request ID links the events for this step.
+            </p>
+          )}
           {wire.events.length > 0 ? (
             wire.events.map((event, i) => (
               <details key={String(entry?.seq) + '-' + i} open={i === wire.events.length - 1}>
@@ -1168,9 +1169,7 @@ function Inspector({
               </details>
             ))
           ) : (
-            <p>
-              {entry ? 'This local step generated no A2A events.' : 'Execute an action to create an event.'}
-            </p>
+            <p>{entry ? 'This step didn’t send an agent request.' : 'Run a request to see its events.'}</p>
           )}
         </>
       )}

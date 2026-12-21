@@ -1251,10 +1251,12 @@ footer.wrap span {
     margin-top: 8px;
   }
 }
-.policyExample {
+.policyExample:not(:first-child) {
   margin-top: 18px;
   padding-top: 18px;
   border-top: 1px solid var(--edge);
+}
+.policyExample {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   gap: 22px;
