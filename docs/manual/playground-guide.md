@@ -19,7 +19,7 @@ Open the [Signet Playground](../playground/) to try an agent request and decide 
 
 ## Read the result
 
-**Decision** explains the outcome and usage. **Cedar** shows example policies for the selected operation. Look for `@effect("step_up")` to see when the owner must review a request. Change the refund threshold and run a new request to see the amount in cents in the policy. Earlier results keep their original settings. **A2A request** shows an illustrative agent request. **Provider** shows what the simulated service received and what the agent could see. **Events** follows the request through the lock. Open **Audit log** to compare attempts.
+**Decision** explains the outcome and usage. **Cedar** shows example policies for the selected operation. Look for `@effect("step_up")` to see when the owner must review a request. Change the refund threshold and run a new request to see the amount in cents in the policy. Earlier results keep their original settings. **A2A request** shows a fictional wallet DID, the agent’s key ID and a JSON-RPC message. **Response** shows the wallet’s reply to the agent or the owner. Compare the task ID before and after approval, then follow it in **Events**. The signature and digest are placeholders. **Provider** shows what the simulated service received and what the agent could see. **Events** follows the request through the lock. Open **Audit log** to compare attempts.
 
 Each scenario keeps its own state in memory. **Reset** clears the selected scenario. Reloading clears them all.
 

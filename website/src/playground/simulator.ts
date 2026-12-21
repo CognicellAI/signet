@@ -17,6 +17,7 @@ type Status = 'Allowed' | 'Approved' | 'Denied' | 'Pending' | 'Cached' | 'Update
 type Mock = {raw: Record<string, unknown>; output: Record<string, unknown>};
 export type Entry = {
   seq: number;
+  time: number;
   requestId: string;
   step: number;
   action: Action;
@@ -165,7 +166,8 @@ export function execute(
   const usage = g ? usageFor(session, g) : {calls: 0, spent: 0};
   const base = {
     seq,
-    requestId: pending?.requestId ?? 'demo-' + seq,
+    time: Date.now(),
+    requestId: pending?.requestId ?? s.id + '-' + seq,
     step: pending?.step ?? step,
     action: a,
     settings,

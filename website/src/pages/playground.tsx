@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import Head from '@docusaurus/Head';
 import useBaseUrl from '@docusaurus/useBaseUrl';
+import {exchange} from '../playground/exchange';
 import {examples} from '../playground/cedar';
 import {scenarios, refund, send} from '../playground/scenarios';
 import type {Action, Grant, Scenario} from '../playground/scenarios';
@@ -119,7 +120,7 @@ export default function Playground() {
     </div>
   );
 }
-const panels = ['Decision', 'Cedar', 'A2A request', 'Provider', 'Events'] as const;
+const panels = ['Decision', 'Cedar', 'A2A request', 'Response', 'Provider', 'Events'] as const;
 type Panel = (typeof panels)[number];
 const tones = {
   Allowed: 'ok',
@@ -512,7 +513,7 @@ function Console({
                 </button>
               ))}
             </div>
-            <Inspector {...{panel, action, entry, provider, session}} grant={currentGrant} />
+            <Inspector {...{scenario, panel, action, entry, provider, session}} grant={currentGrant} />
           </section>
         </>
       )}
@@ -982,6 +983,7 @@ function Policies({
 }
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 function Inspector({
+  scenario,
   panel,
   action,
   entry,
@@ -989,6 +991,7 @@ function Inspector({
   session,
   provider,
 }: {
+  scenario: Scenario;
   panel: Panel;
   action: Action;
   entry?: Entry;
@@ -999,6 +1002,7 @@ function Inspector({
   const settings = entry?.settings ?? session.settings;
   const usage = entry?.usage ?? (grant && usageFor(session, grant));
   const local = action.kind === 'draft' || action.kind === 'incident';
+  const wire = exchange(scenario, session, action, entry);
   const receipt = entry?.cached ? session.log[entry.cached - 1].mock?.output : undefined;
 
   return (
@@ -1058,8 +1062,9 @@ function Inspector({
               <p>
                 <strong>Wallet checks</strong> · The wallet checks the agent, target, revocation and remaining
                 calls
-                {action.op === refund ? ' and enforces the ' + usd(settings.budget) + ' refund budget' : ''}.{' '}
-                {entry && <strong>{entry.reason}</strong>}
+                {action.op === refund
+                  ? ' and enforces the ' + usd(settings.budget) + ' refund budget'
+                  : ''}. {entry && <strong>{entry.reason}</strong>}
               </p>
               {grant.review === 'write_needs_approval' && !settings.reviewWrites && (
                 <p>Owner review for in-scope posts is off.</p>
@@ -1083,22 +1088,44 @@ function Inspector({
       {panel === 'A2A request' && (
         <>
           <p className={s.explainer}>
-            {local
-              ? 'This is a local action. It sends no agent request.'
-              : 'This illustrative Agent2Agent message shows the caller, operation and exact arguments. It contains no real signature or credentials.'}
+            {wire.request
+              ? 'This illustrative Agent2Agent exchange targets the wallet DID. The key ID identifies the agent. Both identities are fictional and the digest and signature are placeholders.'
+              : 'No agent request is sent for this step.'}
           </p>
-          <pre>
-            {pretty(
-              local
-                ? action.args
-                : {
-                    agent: action.agent,
-                    request_id: entry?.requestId ?? 'preview',
-                    op: action.op,
-                    args: action.args,
-                  },
-            )}
-          </pre>
+          {wire.request && (
+            <>
+              <h3>
+                {entry?.review
+                  ? 'Original request before owner review'
+                  : entry
+                    ? 'SendMessage'
+                    : 'Request preview'}
+              </h3>
+              <h4>HTTP headers</h4>
+              <pre>{pretty(wire.request.headers)}</pre>
+              <h4>JSON-RPC body</h4>
+              <pre>{pretty(wire.request.body)}</pre>
+            </>
+          )}
+        </>
+      )}
+      {panel === 'Response' && (
+        <>
+          <p className={s.explainer}>
+            {wire.response
+              ? entry?.review || action.kind === 'incident'
+                ? 'This simulated owner API response reflects the wallet change. Reviewing a task preserves its original request ID.'
+                : 'This simulated JSON-RPC response shows what the agent receives. Compare its ID with the request and its task ID with Events.'
+              : local || entry
+                ? 'This local step produced no wallet response.'
+                : 'Execute the request to see the simulated response.'}
+          </p>
+          {wire.response && (
+            <>
+              <h3>HTTP {wire.response.status}</h3>
+              <pre>{pretty(wire.response.body)}</pre>
+            </>
+          )}
         </>
       )}
       {panel === 'Provider' && (
@@ -1128,29 +1155,22 @@ function Inspector({
       {panel === 'Events' && (
         <>
           <p className={s.explainer}>
-            Follow the request ID from the initial decision through review or retry. These events are local to
-            your browser session.
+            These simulated Signet events follow the selected request through this step. The DIDs identify the
+            wallet and agent. Policy and proof fields illustrate a native exchange. No proof is verified here.
           </p>
-          {entry ? (
-            <pre>
-              {pretty(
-                session.log
-                  .filter((e) => e.requestId === entry.requestId)
-                  .map((e) => ({
-                    event: e.seq,
-                    request_id: e.requestId,
-                    agent: e.action.agent,
-                    operation: e.action.op,
-                    outcome: e.status,
-                    reason: e.reason,
-                    provider_called: !!e.mock,
-                    calls_used: e.usage.calls,
-                    budget_spent_cents: e.usage.spent,
-                  })),
-              )}
-            </pre>
+          {wire.events.length > 0 ? (
+            wire.events.map((event, i) => (
+              <details key={String(entry?.seq) + '-' + i} open={i === wire.events.length - 1}>
+                <summary>
+                  {event.event_type} · {event.outcome}
+                </summary>
+                <pre>{pretty(event)}</pre>
+              </details>
+            ))
           ) : (
-            <p>Execute an action to create an event.</p>
+            <p>
+              {entry ? 'This local step generated no A2A events.' : 'Execute an action to create an event.'}
+            </p>
           )}
         </>
       )}

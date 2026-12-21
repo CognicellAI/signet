@@ -5,7 +5,7 @@ import {usd} from './simulator';
 import type {Settings} from './simulator';
 
 type Example = {id: string; title: string; explanation: string; source: string};
-const reviews = {
+export const reviews = {
   amount_needs_review: ['amount-step-up', 'Review large refunds'],
   write_needs_approval: ['write-approval', 'Review outgoing messages'],
   merge_review: ['merge-review', 'Review the merge into main'],

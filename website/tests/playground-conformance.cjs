@@ -11,6 +11,7 @@ execFileSync(
     require.resolve('typescript/bin/tsc'),
     'src/playground/simulator.ts',
     'src/playground/cedar.ts',
+    'src/playground/exchange.ts',
     '--module',
     'commonjs',
     '--target',
@@ -24,6 +25,7 @@ execFileSync(
 );
 const {execute, grantFailure, grantKey, fresh, usageFor, amount} = require(path.join(dir, 'simulator.js'));
 const {scenarios} = require(path.join(dir, 'scenarios.js'));
+const {exchange} = require(path.join(dir, 'exchange.js'));
 const [support, coding, team, assistant] = scenarios;
 const fixture = (id, file) =>
   JSON.parse(
@@ -63,6 +65,43 @@ for (const s of [support, coding]) {
       continue;
     }
     const data = approval ? body : request(f);
+    const wire = exchange(s, session, entry.action, entry);
+    const message = wire.request.body.params.message;
+    const payload = message.parts[0].data;
+    assert.equal(wire.request.body.method, 'SendMessage');
+    assert.equal(message.messageId, entry.requestId);
+    assert.equal(payload.wallet_did, wire.request.headers['a2a-target-did']);
+    assert.match(payload.wallet_did, /^did:webvh:Qm[1-9A-HJ-NP-Za-km-z]{44}:wallet[.]example$/);
+    assert.deepEqual(payload.args, entry.action.args);
+    assert.equal(wire.response.status, f.capture.response.status);
+    const reply = wire.response.body;
+    if (approval) {
+      assert.equal(reply.state, body.state);
+      assert.equal(reply.iss, wire.events[0].agent_did);
+      assert.equal(reply.id, wire.events.find((e) => e.event_type === 'task.auth_required').task_id);
+    } else {
+      assert.equal(reply.id, entry.requestId);
+      assert.deepEqual(reply.error, body.error);
+      if (body.result) {
+        assert.equal(reply.result.task.status.state, body.result.task.status.state);
+        assert.equal(reply.result.task.metadata.grant_id, payload.grant_id);
+        assert.equal(reply.result.task.id, wire.events.at(-1).task_id);
+      }
+    }
+    for (const event of wire.events) {
+      assert.equal(event.request_id, entry.requestId);
+      assert.equal(event.wallet_did, payload.wallet_did);
+      assert.ok(wire.request.headers['signature-input'].includes(event.agent_did + '#authentication'));
+      assert.equal(event.grant_id, payload.grant_id);
+    }
+    if (action.kind === 'retry') {
+      const original = exchange(s, before, before.log.at(-1).action, before.log.at(-1));
+      assert.deepEqual(original.request.body, wire.request.body);
+      assert.equal(reply.result.task.id, original.response.body.id);
+      assert.equal(reply.result.task.contextId, original.response.body.context_id);
+      assert.deepEqual(reply.result.task.artifacts[0].parts[0].data, original.response.body.artifact);
+      assert.notEqual(original.request.headers['signature-input'], wire.request.headers['signature-input']);
+    }
     assert.equal(data.op, action.op);
     assert.deepEqual(entry.action.args, approval ? data.payload.args : data.args);
     if (action.kind === 'retry') {
