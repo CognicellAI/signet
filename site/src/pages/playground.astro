@@ -7,12 +7,19 @@ import Playground from "../components/playground";
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="canonical" href={new URL("/playground/", Astro.site).href} />
     <title>Playground | Signet</title>
     <meta
       name="description"
       content="Run an agent request and see how Signet checks it against the owner’s rules."
     />
     <link rel="icon" href="/media/brand.svg" />
+    <script is:inline>
+      try {
+        document.documentElement.dataset.palette =
+          localStorage.getItem("signet-theme") || "dark";
+      } catch {}
+    </script>
     <style is:global>
       * {
         box-sizing: border-box;
@@ -20,6 +27,9 @@ import Playground from "../components/playground";
       body {
         margin: 0;
         background: #06080d;
+      }
+      html[data-palette="light"] body {
+        background: #f3f7fb;
       }
       a {
         text-decoration: none;

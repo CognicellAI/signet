@@ -36,7 +36,7 @@
   --wire: #397689;
   --shadow: #01091455;
 }
-.page[data-palette='light'] {
+html[data-palette='light'] .page {
   color-scheme: light;
   --bg: #f3f7fb;
   --panel: #fff;
@@ -1274,3 +1274,7 @@ footer.wrap span {
     gap: 8px;
   }
 }
+footer.wrap .resources { gap: 16px; flex-wrap: wrap; }
+.resources a { color: var(--accent); }
+.resources a:hover { text-decoration: underline; }
+.flowStatus strong small { margin-top: 0; text-align: center; }

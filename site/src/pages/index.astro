@@ -9,6 +9,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="canonical" href={new URL("/", Astro.site).href} />
     <title>Signet · AI agent access without shared keys</title>
     <meta
       name="description"
@@ -250,8 +251,8 @@
                 <h3>Maya sets the limits</h3>
                 <p>
                   Maya hires a support vendor. She lets its agent issue up to
-                  five refunds within a $100 budget. She keeps the Stripe key in
-                  her Signet wallet.
+                  five refunds within a $100 budget. Her Signet wallet acts as
+                  the lock. It holds the Stripe key and checks every request.
                 </p>
                 <figure class="mo-pc__visual">
                   <div class="window">
@@ -338,124 +339,257 @@
           <div class="mo-pc__visuals frame"></div>
         </div>
       </section>
-    </main>
-    <footer class="closing" id="ecosystem">
-      <div class="wrap closing-inner">
-        <div class="eco">
-          <div class="position">
-            <h2>Where Signet fits</h2>
+      <section class="wrap story-grid" id="hijack">
+        <div>
+          <h2>What if the agent gets hijacked?</h2>
+          <p class="lead">
+            A customer hides instructions in a support ticket. The agent follows
+            them and signs a refund request. The signature is valid. Is the
+            refund allowed?
+          </p>
+          <p class="lead">
+            Signet checks Maya’s rules and remaining budget on every request. No
+            language model makes that decision.
+          </p>
+        </div>
+        <div class="attempts">
+          <h3>Maya’s refund grant</h3>
+          <ul>
+            <li>
+              Refund $5,000 <span>Over budget</span>
+            </li>
+            <li>
+              Read the Stripe key <span>Key stays sealed</span>
+            </li>
+            <li>
+              Keep issuing refunds <span>5 calls, $100 total</span>
+            </li>
+            <li>
+              Request $18 <span id="next-result">Allowed</span>
+            </li>
+          </ul>
+          <p role="status" id="grant-state">
+            Even a hijacked agent can spend within the grant. Maya can stop it without rotating her Stripe key.
+          </p>
+          <button class="btn secondary" id="revoke" disabled>
+            Revoke access
+          </button>
+        </div>
+        <script>
+          import { scenarios } from "../playground/scenarios";
+          import { execute, fresh, revoke } from "../playground/simulator";
+          const control = document.querySelector<HTMLButtonElement>("#revoke")!;
+          const result = document.querySelector<HTMLElement>("#next-result")!;
+          const message = document.querySelector<HTMLElement>("#grant-state")!;
+          const initial = message.textContent;
+          const support = scenarios.find(
+            (s) => s.id === "support-refund-agent",
+          )!;
+          let session = fresh();
+          control.disabled = false;
+          control.onclick = () => {
+            session = session.settings.revoked.length
+              ? fresh()
+              : revoke(session, support.grants[0]);
+            // Evaluate a hypothetical next call without spending the example budget.
+            const next = execute(support, session, 0, support.steps[0]).log[0];
+            const stopped = next.reason === "grant_revoked";
+            result.textContent = stopped ? "Grant revoked" : next.status;
+            result.classList.toggle("stopped", stopped);
+            message.textContent = stopped
+              ? "Signet blocked the next $18 request before it reached Stripe. Earlier refunds still stand."
+              : initial;
+            control.textContent = stopped ? "Reset example" : "Revoke access";
+          };
+        </script>
+      </section>
+      <section class="custody">
+        <div class="wrap story-grid">
+          <div>
+            <h2>Who holds the keys?</h2>
             <p class="lead">
-              Signet is an open-source wallet you run between an agent and your
-              accounts. You can move it to a new host and keep your identity,
-              policies and revocations.
+              Maya pays for every refund. Even when a vendor runs the agent, she
+              needs the final say over what happens in her Stripe account.
             </p>
-            <div class="arch" data-visual aria-hidden="true">
-              <div>
-                <svg class="ic">
-                  <use href="media/icons.svg#bot" />
-                </svg>
-                Agent
-              </div>
-              <i></i>
-              <div>
-                <svg class="ic">
-                  <use href="media/icons.svg#shield-check" />
-                </svg>
-                Signet
-              </div>
-              <i></i>
-              <div>
-                <svg class="ic">
-                  <use href="media/icons.svg#server" />
-                </svg>
-                Provider
-              </div>
-            </div>
-            <a
-              class="btn btn--primary"
-              href="https://cognicellai.github.io/signet/"
-            >
-              Read the manual{" "}
-              <svg class="ic">
-                <use href="media/icons.svg#arrow-up-right" />
-              </svg>
-            </a>
           </div>
-          <div class="layers">
-            <details name="stack" open>
-              <summary>
-                Agent identity and requests
-                <svg class="ic">
-                  <use href="media/icons.svg#chevron-down" />
-                </svg>
-              </summary>
-              <div>
-                <p>
-                  The agent signs the exact request it sends over A2A. The
-                  wallet verifies the signature and checks what that agent can
-                  do. An MCP bridge connects local tools.
-                </p>
-                <a href="https://cognicellai.github.io/signet/reference/a2a-wire/">
-                  Read the A2A reference ↗
-                </a>
+          <dl class="models">
+            <div>
+              <dt>Agent with a shared key</dt>
+              <dd>
+                The vendor can use the key wherever the provider accepts it,
+                within the key’s permissions.
+              </dd>
+            </div>
+            <div>
+              <dt>Hosted tool hub</dt>
+              <dd>
+                If the hub stores the key, you rely on its controls to limit
+                what the agent can do.
+              </dd>
+            </div>
+            <div>
+              <dt>Enterprise identity provider</dt>
+              <dd>
+                Your organization determines who can sign in and which resources
+                they can access.
+              </dd>
+            </div>
+            <div>
+              <dt>Signet</dt>
+              <dd>
+                You keep the key in a wallet you run. You decide which agent can
+                act, how often and how much it can spend.
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+      <section id="ecosystem">
+        <div class="wrap closing-inner">
+          <div class="eco">
+            <div class="position">
+              <h2>Where Signet fits</h2>
+              <p class="lead">
+                Keep your agent framework, identity provider and APIs. Signet’s
+                open-source engine checks each action at the point where it
+                would use your credentials.
+              </p>
+              <div class="arch" data-visual aria-hidden="true">
+                <div>
+                  <svg class="ic">
+                    <use href="media/icons.svg#bot" />
+                  </svg>
+                  Agent
+                </div>
+                <i></i>
+                <div>
+                  <svg class="ic">
+                    <use href="media/icons.svg#shield-check" />
+                  </svg>
+                  Signet
+                </div>
+                <i></i>
+                <div>
+                  <svg class="ic">
+                    <use href="media/icons.svg#server" />
+                  </svg>
+                  Provider
+                </div>
               </div>
-            </details>
-            <details name="stack">
-              <summary>
-                Owner policies and approvals
+              <a
+                class="btn btn--primary"
+                href="https://cognicellai.github.io/signet/"
+              >
+                Read the manual{" "}
                 <svg class="ic">
-                  <use href="media/icons.svg#chevron-down" />
+                  <use href="media/icons.svg#arrow-up-right" />
                 </svg>
-              </summary>
-              <div>
-                <p>
-                  Cedar rules can block an action or send it to you for review.
-                  An external AuthZEN service can veto an allowed request. It
-                  can’t expand the grant.
-                </p>
-                <a href="https://cognicellai.github.io/signet/wallet-owners/policies/">
-                  Read about policies ↗
-                </a>
-              </div>
-            </details>
-            <details name="stack">
-              <summary>
-                Provider connections
-                <svg class="ic">
-                  <use href="media/icons.svg#chevron-down" />
-                </svg>
-              </summary>
-              <div>
-                <p>
-                  A pack defines which operations an agent can request and which
-                  fields it can receive. Give it access to one GitHub issue or a
-                  single Stripe operation.
-                </p>
-                <a href="https://cognicellai.github.io/signet/reference/manifest-and-pack/">
-                  Read the pack reference ↗
-                </a>
-              </div>
-            </details>
-            <details name="stack">
-              <summary>
-                Audit and portability
-                <svg class="ic">
-                  <use href="media/icons.svg#chevron-down" />
-                </svg>
-              </summary>
-              <div>
-                <p>
-                  Trace a decision back to the caller and grant. When you move
-                  the wallet, its did:webvh identity travels with it. A single
-                  active wallet keeps spending limits consistent.
-                </p>
-                <a href="https://cognicellai.github.io/signet/wallet-owners/run-a-wallet/">
-                  Read the operator guide ↗
-                </a>
-              </div>
-            </details>
+              </a>
+            </div>
+            <div class="layers">
+              <details name="stack" open>
+                <summary>
+                  Connect an agent
+                  <svg class="ic">
+                    <use href="media/icons.svg#chevron-down" />
+                  </svg>
+                </summary>
+                <div>
+                  <p>
+                    The agent signs the exact request it sends over A2A. The
+                    wallet verifies the signature and checks what that agent can
+                    do. An MCP bridge connects local tools.
+                  </p>
+                  <a href="https://cognicellai.github.io/signet/reference/a2a-wire/">
+                    Read the A2A reference ↗
+                  </a>
+                </div>
+              </details>
+              <details name="stack">
+                <summary>
+                  Apply your organization’s rules
+                  <svg class="ic">
+                    <use href="media/icons.svg#chevron-down" />
+                  </svg>
+                </summary>
+                <div>
+                  <p>
+                    Cedar rules can block an action or send it to you for
+                    review. An external AuthZEN service can veto an allowed
+                    request. It can’t expand the grant.
+                  </p>
+                  <a href="https://cognicellai.github.io/signet/wallet-owners/policies/">
+                    Read about policies ↗
+                  </a>
+                </div>
+              </details>
+              <details name="stack">
+                <summary>
+                  Reach an API
+                  <svg class="ic">
+                    <use href="media/icons.svg#chevron-down" />
+                  </svg>
+                </summary>
+                <div>
+                  <p>
+                    A pack defines which operations an agent can request and
+                    which fields it can receive. Give it access to one GitHub
+                    issue or a single Stripe operation.
+                  </p>
+                  <a href="https://cognicellai.github.io/signet/reference/manifest-and-pack/">
+                    Read the pack reference ↗
+                  </a>
+                </div>
+              </details>
+              <details name="stack">
+                <summary>
+                  Monitor decisions and move hosts
+                  <svg class="ic">
+                    <use href="media/icons.svg#chevron-down" />
+                  </svg>
+                </summary>
+                <div>
+                  <p>
+                    Send decision events to your monitoring system and trace a
+                    request back to its caller and grant. When you move the
+                    wallet, its did:webvh identity travels with it. A single
+                    active wallet keeps spending limits consistent.
+                  </p>
+                  <a href="https://cognicellai.github.io/signet/wallet-owners/run-a-wallet/">
+                    Read the operator guide ↗
+                  </a>
+                </div>
+              </details>
+            </div>
           </div>
         </div>
+      </section>
+      <section class="wrap try">
+        <h2>Try it yourself</h2>
+        <div class="btn-row">
+          <a class="btn btn--primary" href="/playground/">
+            Open Playground
+          </a>
+          <a
+            class="btn secondary"
+            href="https://cognicellai.github.io/signet/videos/#overview"
+          >
+            Watch the 64-second overview ↗
+          </a>
+          <a
+            class="btn secondary"
+            href="https://cognicellai.github.io/signet/wallet-owners/setup/"
+          >
+            Setup guide ↗
+          </a>
+          <a class="btn secondary" href="https://github.com/CognicellAI/signet">
+            View source ↗
+          </a>
+        </div>
+      </section>
+    </main>
+    <footer class="closing">
+      <div class="wrap">
         <div class="directory">
           <a class="brand" href="#home">
             <img

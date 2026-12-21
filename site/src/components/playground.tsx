@@ -3,7 +3,17 @@ import {exchange} from '../playground/exchange';
 import {examples} from '../playground/cedar';
 import {scenarios, refund, send} from '../playground/scenarios';
 import type {Action, Grant, Scenario} from '../playground/scenarios';
-import {amount, execute, fresh, grantFor, grantKey, invalid, usageFor, usd} from '../playground/simulator';
+import {
+  amount,
+  execute,
+  fresh,
+  grantFor,
+  grantKey,
+  invalid,
+  revoke,
+  usageFor,
+  usd,
+} from '../playground/simulator';
 import type {Session, Entry, Settings} from '../playground/simulator';
 import s from './playground.module.css';
 
@@ -37,17 +47,12 @@ export default function Playground() {
   const [section, setSection] = useState<Section>('Playground');
   const [theme, setTheme] = useState('dark');
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem('signet-theme');
-      if (saved) setTheme(saved);
-    } catch {
-      /* Storage is optional for playback. */
-    }
+    setTheme(document.documentElement.dataset.palette || 'dark');
   }, []);
   const home = '/';
   const brand = '/media/brand.svg';
   return (
-    <div className={s.page} data-palette={theme}>
+    <div className={s.page}>
       <header className={s.header}>
         <div className={s.wrap}>
           <a href={home} className={s.brand}>
@@ -72,6 +77,7 @@ export default function Playground() {
                 aria-label={mode + ' theme'}
                 aria-pressed={theme === mode}
                 onClick={() => {
+                  document.documentElement.dataset.palette = mode;
                   setTheme(mode);
                   try {
                     localStorage.setItem('signet-theme', mode);
@@ -101,8 +107,12 @@ export default function Playground() {
         />
       </main>
       <footer className={s.wrap}>
-        <span>Reset clears this scenario.</span>
-        <span>Reloading clears all scenarios.</span>
+        <span>Reset starts this scenario over. Reloading clears all scenarios.</span>
+        <span className={s.resources}>
+          <a href="https://cognicellai.github.io/signet/wallet-owners/setup/">Set up Signet ↗</a>
+          <a href="https://cognicellai.github.io/signet/">Manual ↗</a>
+          <a href="https://github.com/CognicellAI/signet">GitHub ↗</a>
+        </span>
       </footer>
     </div>
   );
@@ -173,7 +183,7 @@ function Console({
   }));
   const history = log
     .filter((e) =>
-      section === 'Approvals' ? e.review || e.status === 'Pending' : filter === 'All' || filter === e.status,
+      section === 'Approvals' ? e.review || e.seq === pending?.seq : filter === 'All' || filter === e.status,
     )
     .slice()
     .reverse();
@@ -314,7 +324,15 @@ function Console({
       </div>
       <p className={s.story}>{scenario.description}</p>
       {section === 'Policies' ? (
-        <Policies {...{settings, scenario, session}} update={(v) => save({...session, settings: v})} />
+        <Policies
+          {...{settings, scenario, session}}
+          update={(v) => save({...session, settings: v})}
+          onRevoke={(grant) => {
+            const updated = revoke(session, grant);
+            save(updated);
+            if (pending && !updated.pending) choose(pending.step, updated.log.at(-1));
+          }}
+        />
       ) : (
         <>
           {overview && <Flow {...{scenario, session, action, entry, provider, show}} />}
@@ -518,7 +536,7 @@ function Console({
                 ? `Each grant lets the ${action.agent.toLowerCase()} use one operation within the limits shown here.`
                 : info === 'Lock details'
                   ? 'Signet checks the grant limits and the owner’s policies before it contacts a provider.'
-                  : 'The Playground runs in your browser with sample data. You can try requests and change policies without connecting a wallet or contacting a provider.'}
+                  : 'All four scenarios run in your browser. We check the support and coding scenarios against recorded Signet decisions. The security team and executive assistant illustrate how other integrations could work.'}
         </p>
         {scenario.grants
           .filter((g) => !scope || g.provider === scope)
@@ -659,15 +677,17 @@ function Flow({
           </button>
           <div key={key} className={s.authority} data-direction={status === 'Pending' ? 'up' : 'down'}>
             <span>
-              {status === 'Pending'
-                ? 'Review requested'
-                : entry?.review
-                  ? status === 'Approved'
-                    ? 'Approval granted'
-                    : 'Review finished'
-                  : settings.incident
-                    ? 'Incident active'
-                    : 'Grants & policies'}
+              {entry?.reason === 'grant_revoked'
+                ? 'Grant revoked'
+                : status === 'Pending'
+                  ? 'Review requested'
+                  : entry?.review
+                    ? status === 'Approved'
+                      ? 'Approval granted'
+                      : 'Review finished'
+                    : settings.incident
+                      ? 'Incident active'
+                      : 'Grants & policies'}
             </span>
           </div>
         </div>
@@ -677,6 +697,7 @@ function Flow({
           </b>
           <span>
             {action.agent}
+            {action.op === refund && <small>External vendor</small>}
             <small>{local ? 'Local draft' : used}</small>
           </span>
           <Icon name="chevron-right" />
@@ -695,9 +716,11 @@ function Flow({
                 ? 'Receipt'
                 : status === 'Updated'
                   ? ''
-                  : entry?.review
-                    ? 'Reviewed request'
-                    : 'Request'}
+                  : entry?.reason === 'grant_revoked'
+                    ? 'Blocked'
+                    : entry?.review
+                      ? 'Reviewed request'
+                      : 'Request'}
           </span>
           {inbound && <i />}
         </div>
@@ -776,7 +799,7 @@ function Flow({
           </>
         )}
         <div className={s.flowStatus} role="status">
-          <strong>Signet lock</strong>
+          <strong>Signet lock{provider === 'Stripe' && <small>Stripe key sealed</small>}</strong>
           <span>
             <Icon name={icons[status]} />
             {status === 'Pending' ? 'Awaiting approval' : status === 'Ready' ? 'Ready to test' : status}
@@ -836,11 +859,13 @@ function Policies({
   scenario,
   session,
   update,
+  onRevoke,
 }: {
   settings: Settings;
   scenario: Scenario;
   session: Session;
   update: (s: Settings) => void;
+  onRevoke: (grant: Grant) => void;
 }) {
   const dollars = scenario.grants.some((g) => g.op === refund);
   const [budget, setBudget] = useState(String(settings.budget / 100));
@@ -926,7 +951,7 @@ function Policies({
                 checked={settings.incident}
                 onChange={(e) => update({...settings, incident: e.target.checked})}
               />
-              Incident switch · block new writes
+              Incident switch · pause new writes
             </label>
             {scenario.grants.some((g) => g.review === 'email_review') && (
               <p>Morgan reviews each email before it goes out.</p>
@@ -940,7 +965,10 @@ function Policies({
       <section className={s.panel}>
         <div className={s.body}>
           <h2>Agent grants</h2>
-          <p>Revoke a grant to stop the agent from using it. Restoring it keeps the previous usage count.</p>
+          <p>
+            The incident switch pauses writes until you turn it off. Revoking a grant permanently ends access
+            through it and rejects its pending requests. Reset starts the scenario with fresh grants.
+          </p>
           {scenario.grants.map((g) => {
             const k = grantKey(g);
             const revoked = settings.revoked.includes(k);
@@ -949,15 +977,11 @@ function Policies({
                 <GrantSummary grant={g} usage={usageFor(session, g)} settings={settings} />
                 <button
                   className={s.secondary}
-                  aria-label={(revoked ? 'Restore ' : 'Revoke ') + g.op}
-                  onClick={() =>
-                    update({
-                      ...settings,
-                      revoked: revoked ? settings.revoked.filter((x) => x !== k) : [...settings.revoked, k],
-                    })
-                  }
+                  disabled={revoked}
+                  aria-label={(revoked ? 'Revoked ' : 'Revoke ') + g.op}
+                  onClick={() => onRevoke(g)}
                 >
-                  {revoked ? 'Restore' : 'Revoke'}
+                  {revoked ? 'Revoked' : 'Revoke'}
                 </button>
               </div>
             );

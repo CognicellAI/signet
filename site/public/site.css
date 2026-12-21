@@ -613,19 +613,19 @@ h4 {
   font-weight: 570;
   letter-spacing: -0.04em;
 }
-dl {
+.window dl {
   display: grid;
   grid-template-columns: auto 1fr;
 }
-dt,
-dd {
+.window dt,
+.window dd {
   border-top: 1px solid var(--edge);
   padding-block: 14px;
 }
-dt {
+.window dt {
   color: var(--sub);
 }
-dd {
+.window dd {
   text-align: right;
   font-weight: 530;
 }
@@ -740,8 +740,8 @@ details a {
     padding: 18px 22px;
     font-size: 14px;
   }
-  dt,
-  dd {
+  .window dt,
+  .window dd {
     padding-block: 10px;
   }
 }
@@ -1287,4 +1287,55 @@ details a {
   .position .btn {
     width: 100%;
   }
+}
+
+.mo-pc__step h3 button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  min-height: 36px;
+}
+.story-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--gutter);
+  padding-block: clamp(64px, 8vw, 120px);
+}
+.story-grid .lead {
+  margin-top: 22px;
+  max-width: 43ch;
+}
+.custody { background: var(--panel); }
+.attempts {
+  background: var(--map);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  padding: clamp(18px, 3vw, 36px);
+}
+.attempts ul { list-style: none; padding: 0; margin: 20px 0; }
+.attempts li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--edge);
+  padding: 15px 0;
+}
+.attempts li span { color: var(--sub); text-align: right; }
+.attempts p, .models dd { color: var(--sub); line-height: 1.55; }
+#next-result { color: var(--ok); }
+#next-result.stopped { color: var(--bad); }
+#revoke { margin-top: 22px; }
+.models div { border-top: 1px solid var(--edge); padding: 18px 0; }
+.models dt { font-size: 18px; font-weight: 600; margin-bottom: 6px; }
+.models div:last-child dt { color: var(--accent); }
+#ecosystem { min-height: auto; }
+#ecosystem .eco { padding-block: clamp(64px, 8vw, 120px); }
+.try { border-top: 1px solid var(--edge); padding-block: 64px; }
+@media (max-width: 850px) {
+  .story-grid { grid-template-columns: 1fr; gap: 32px; }
+  .attempts li { font-size: 14px; }
+}
+#revoke, .try .btn { padding-inline: 20px; }
+@media (max-width: 800px) {
+  .try .btn-row { display: grid; grid-template-columns: 1fr; }
 }

@@ -9,7 +9,7 @@ Open the [Signet Playground](https://signetlock.vercel.app/playground/) to try a
 1. Choose **Customer Support Agent** and select **Run scenario**. Follow the $18 refund through the lock to Stripe. The wallet owner above the lock sets the rules.
 2. The $40 refund exceeds the $30 review threshold. Check the request in **Approvals** and choose **Approve**. Signet checks the grant again before sending the refund to Stripe.
 3. Select **Next step** and **Retry**. The agent gets the cached receipt. The budget still shows $58 used because the retry reused the request ID.
-4. Select **Reset** and try a different amount. Change the threshold in **Policies**, select **Apply amounts**, and return to **Playground**. Try revoking the grant while a request is pending, then approving it.
+4. Select **Reset** and try a different amount. Change the threshold in **Policies**, select **Apply amounts**, and return to **Playground**. Revoke the grant while a request is pending. Open **Approvals** to see the rejected request. Revocation is permanent. Use the incident switch for a temporary pause, or **Reset** to start the scenario with fresh grants.
 
 ## Try another scenario
 

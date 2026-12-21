@@ -73,11 +73,28 @@ const assert = require('node:assert/strict');
       };
       await page.goto(origin);
       await page.locator('h1').waitFor();
-      for (const [price, decision] of [[40, 'Needs approval'], [120, 'Blocked'], [18, 'Allowed']]) {
+      for (const [price, decision] of [
+        [40, 'Needs approval'],
+        [120, 'Blocked'],
+        [18, 'Allowed'],
+      ]) {
         await page.locator('[data-price="' + price + '"]').click();
         assert.equal(await page.locator('output strong').textContent(), decision);
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      if (width === 1440) {
+        await page.locator('a[href="#how"]').click();
+        const buttons = page.locator('#how h3 button');
+        await buttons.nth(1).click();
+        await page.locator('#how li:nth-child(2) button[aria-expanded=true]').waitFor();
+        await buttons.nth(2).focus();
+        await page.keyboard.press('Enter');
+        await page.locator('#how li:nth-child(3) button[aria-expanded=true]').waitFor();
+      }
+      await click('Revoke access');
+      assert.equal(await page.locator('#next-result').textContent(), 'Grant revoked');
+      await click('Reset example');
+      assert.equal(await page.locator('#next-result').textContent(), 'Allowed');
       await page.locator('#theme').click();
       await page.getByRole('link', {name: 'Try the playground'}).click();
       await page.waitForURL(origin + '/playground/');
@@ -92,6 +109,12 @@ const assert = require('node:assert/strict');
       ]);
       await result('Ready to test');
       await click('light theme');
+      assert.equal(
+        await page.evaluate(() => getComputedStyle(document.body).backgroundColor),
+        'rgb(243, 247, 251)',
+      );
+      await flow.getByText('External vendor').waitFor();
+      await flow.getByText('Stripe key sealed').waitFor();
       await click('Lock details');
       await page
         .getByRole('dialog')
@@ -153,8 +176,20 @@ const assert = require('node:assert/strict');
       await result('Awaiting approval');
       await nav('Policies');
       await click('Revoke github.issue.comment.v1');
+      assert.ok(await page.getByRole('button', {name: 'Revoked github.issue.comment.v1'}).isDisabled());
+      await nav('Approvals');
+      await see('No pending requests');
+      assert.equal(await page.getByRole('region', {name: 'History'}).getByRole('button').count(), 1);
+      assert.equal(await page.getByRole('button', {name: 'Approve', exact: true}).count(), 0);
       await nav('Playground');
-      await click('Approve');
+      await result('Denied');
+      await see('grant_revoked');
+      await click('Response');
+      await see('TASK_STATE_REJECTED');
+      await click('Events');
+      await see('grant.revoked');
+      await click('Try again');
+      await click('Execute');
       await result('Denied');
       await see('grant_revoked');
       await step(2);
@@ -167,6 +202,10 @@ const assert = require('node:assert/strict');
       await step(3);
       await click('Execute');
       await result('Denied');
+      await click('Reset');
+      await click('Execute');
+      await result('Awaiting approval');
+      await click('Deny');
       await select('security-team');
       await page.getByLabel('Agent', {exact: true}).selectOption('Coding agent');
       await click('Execute');

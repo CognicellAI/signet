@@ -23,7 +23,9 @@ execFileSync(
   ],
   {stdio: 'inherit'},
 );
-const {execute, grantFailure, grantKey, fresh, usageFor, amount} = require(path.join(dir, 'simulator.js'));
+const {execute, revoke, grantFailure, grantKey, fresh, usageFor, amount} = require(
+  path.join(dir, 'simulator.js'),
+);
 const {scenarios} = require(path.join(dir, 'scenarios.js'));
 const {exchange} = require(path.join(dir, 'exchange.js'));
 const [support, coding, team, assistant] = scenarios;
@@ -165,6 +167,31 @@ for (const [s, statuses] of [
   }
 }
 const pending = act(support, fresh(), 1);
+const partial = act(support, act(support, fresh(), 0), 1);
+const revoked = revoke(partial, support.grants[0]);
+const rejected = revoked.log.at(-1);
+assert.equal(revoked.pending, undefined);
+assert.equal(rejected.requestId, partial.pending.requestId);
+assert.equal(rejected.reason, 'grant_revoked');
+assert.equal(rejected.status, 'Denied');
+assert.equal(rejected.mock, undefined);
+assert.equal(revoked.usage, partial.usage);
+assert.equal(partial.pending.status, 'Pending');
+assert.equal(revoke(revoked, support.grants[0]), revoked);
+assert.equal(act(support, revoked, 1, 'approve'), revoked);
+assert.equal(act(support, revoked, 0).log.at(-1).reason, 'grant_revoked');
+const after = exchange(support, revoked, rejected.action, rejected);
+const before = exchange(support, partial, partial.pending.action, partial.pending);
+assert.equal(after.response.body.id, before.response.body.result.task.id);
+assert.equal(after.response.body.state, 'TASK_STATE_REJECTED');
+assert.equal(after.events.at(-1).event_type, 'grant.revoked');
+const commentPending = act(coding, fresh(), 0);
+const other = revoke(
+  commentPending,
+  coding.grants.find((g) => g.op !== commentPending.pending.action.op),
+);
+assert.equal(other.pending, commentPending.pending);
+assert.equal(act(coding, other, 0, 'approve').log.at(-1).status, 'Approved');
 for (const [change, expected] of [
   [{revoked: [grantKey(support.grants[0])]}, 'grant_revoked'],
   [{incident: true}, 'incident_active'],

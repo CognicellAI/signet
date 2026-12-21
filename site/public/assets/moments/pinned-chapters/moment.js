@@ -48,10 +48,27 @@ export default function (root, opts, lib) {
   let live = false, scrubber = null, k = -1;
   const wide = () => matchMedia('(min-width: 1024px)').matches;
   const fits = () => !lib.reduced() && wide() && innerHeight >= 640;
+  const headings = steps.map(step => step.querySelector('h3'));
+  const controls = headings.map((heading, i) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = heading.textContent;
+    button.onclick = () => {
+      const rect = root.getBoundingClientRect();
+      const offset = (rect.height - innerHeight) * (i + 0.5) / steps.length;
+      scrollTo({top: scrollY + rect.top + offset, behavior: 'smooth'});
+    };
+    return button;
+  });
   const show = i => {
     if (i === k) return;
     k = i;
-    steps.forEach((s, n) => s.classList.toggle('is-on', n === i));
+    steps.forEach((s, n) => {
+      s.classList.toggle('is-on', n === i);
+      controls[n].setAttribute('aria-expanded', String(n === i));
+      figures[n].setAttribute('aria-hidden', String(n !== i));
+      s.querySelector('p').setAttribute('aria-hidden', String(n !== i));
+    });
     figures.forEach((f, n) => { f.classList.toggle('is-on', n === i); f.classList.toggle('is-past', n < i); });
   };
   const go = () => {
@@ -62,11 +79,18 @@ export default function (root, opts, lib) {
     root.classList.add('is-live');
     grid?.setAttribute('data-edge-free', '');   // live the grid is one screen of a two-screen section: the layout check skips it (the rest rows are checked)
     figures.forEach(f => frame.append(f));
+    headings.forEach((heading, i) => heading.replaceChildren(controls[i]));
     show(0);   // step 1 open before the first scroll tick: a scrub that never ticks still shows a step and its visual
   };
   const rest = () => {
     if (!live) return;
     live = false;
+    k = -1;
+    headings.forEach((heading, i) => {
+      heading.textContent = controls[i].textContent;
+      figures[i].removeAttribute('aria-hidden');
+      steps[i].querySelector('p').removeAttribute('aria-hidden');
+    });
     root.classList.remove('is-live');
     grid?.removeAttribute('data-edge-free');
     scrubber?.destroy(); scrubber = null;
