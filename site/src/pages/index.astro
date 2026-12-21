@@ -408,8 +408,9 @@
           <div>
             <h2>Who holds the keys?</h2>
             <p class="lead">
-              Maya pays for every refund. Even when a vendor runs the agent, she
-              needs the final say over what happens in her Stripe account.
+              Whoever bears the blast radius must hold the lock. Maya pays for
+              every refund. Even when a vendor runs the agent, she needs the
+              final say over what happens in her Stripe account.
             </p>
           </div>
           <dl class="models">
@@ -430,15 +431,16 @@
             <div>
               <dt>Enterprise identity provider</dt>
               <dd>
-                Your organization determines who can sign in and which resources
-                they can access.
+                An identity provider can verify who’s calling, including a
+                vendor’s agent. Sign-in alone doesn’t limit the size of a refund.
               </dd>
             </div>
             <div>
               <dt>Signet</dt>
               <dd>
-                You keep the key in a wallet you run. You decide which agent can
-                act, how often and how much it can spend.
+                You keep the key in your wallet. Signet enforces your spending
+                limits on every request, even when you and the vendor use
+                different identity providers.
               </dd>
             </div>
           </dl>
@@ -450,9 +452,11 @@
             <div class="position">
               <h2>Where Signet fits</h2>
               <p class="lead">
-                Keep your agent framework, identity provider and APIs. Signet’s
-                open-source engine checks each action at the point where it
-                would use your credentials.
+                Keep your agent framework, identity provider and APIs. Whether
+                the caller is an outside vendor’s agent, a local coding tool
+                over MCP or a generated internal script, Signet’s open-source
+                Rust engine checks each action at the point where it would use
+                your credentials.
               </p>
               <div class="arch" data-visual aria-hidden="true">
                 <div>
@@ -533,8 +537,10 @@
                 <div>
                   <p>
                     A pack defines which operations an agent can request and
-                    which fields it can receive. Give it access to one GitHub
-                    issue or a single Stripe operation.
+                    which fields it can receive. Signet can call the API with
+                    your key or issue a short-lived capability whose limits
+                    the provider enforces. Revoking the grant stops new requests.
+                    A capability already issued can still be used until it expires.
                   </p>
                   <a href="https://cognicellai.github.io/signet/reference/manifest-and-pack/">
                     Read the pack reference ↗
@@ -551,9 +557,10 @@
                 <div>
                   <p>
                     Send decision events to your monitoring system and trace a
-                    request back to its caller and grant. When you move the
-                    wallet, its did:webvh identity travels with it. A single
-                    active wallet keeps spending limits consistent.
+                    request back to its caller and grant. Software comes and
+                    goes; when you move the wallet, its did:webvh identity,
+                    rules and revocations travel with it. A single active wallet
+                    keeps spending limits consistent.
                   </p>
                   <a href="https://cognicellai.github.io/signet/wallet-owners/run-a-wallet/">
                     Read the operator guide ↗
@@ -566,6 +573,10 @@
       </section>
       <section class="wrap try">
         <h2>Try it yourself</h2>
+        <p class="lead">
+          Software becomes disposable. Authority must remain durable. Use any
+          software without trusting it with everything.
+        </p>
         <div class="btn-row">
           <a class="btn btn--primary" href="/playground/">
             Open Playground
@@ -583,7 +594,7 @@
             Setup guide ↗
           </a>
           <a class="btn secondary" href="https://github.com/CognicellAI/signet">
-            View source ↗
+            View source (MIT / Apache-2.0) ↗
           </a>
         </div>
       </section>

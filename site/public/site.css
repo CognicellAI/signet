@@ -1331,6 +1331,7 @@ details a {
 #ecosystem { min-height: auto; }
 #ecosystem .eco { padding-block: clamp(64px, 8vw, 120px); }
 .try { border-top: 1px solid var(--edge); padding-block: 64px; }
+.try .lead { margin: 12px 0 24px; max-width: 56ch; }
 @media (max-width: 850px) {
   .story-grid { grid-template-columns: 1fr; gap: 32px; }
   .attempts li { font-size: 14px; }
