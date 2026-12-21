@@ -72,6 +72,7 @@ const assert = require('node:assert/strict');
         await result('Ready to test');
       };
       await page.goto(origin);
+      assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), 'https://signetlock.dev/');
       await page.locator('h1').waitFor();
       for (const [price, decision] of [
         [40, 'Needs approval'],
@@ -98,6 +99,7 @@ const assert = require('node:assert/strict');
       await page.locator('#theme').click();
       await page.getByRole('link', {name: 'Try the playground'}).click();
       await page.waitForURL(origin + '/playground/');
+      assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), 'https://signetlock.dev/playground/');
       await page.locator('button[aria-label="light theme"][aria-pressed=true]').waitFor();
       await click('dark theme');
       await see('Simulated');

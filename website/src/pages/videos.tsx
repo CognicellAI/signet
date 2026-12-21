@@ -65,7 +65,7 @@ export default function Videos() {
           <p>
             Follow the <a href={useBaseUrl('/wallet-owners/quickstart/')}>quickstart</a> to watch a
             real wallet enforce bounds locally, or explore the recorded{' '}
-            <a href={useBaseUrl('/playground/')}>playground</a> walkthroughs behind these films.
+            <a href="https://signetlock.dev/playground/">playground</a> walkthroughs behind these films.
             Agent developers: the Python SDK quickstart covers{' '}
             <code>signet-client</code>, the ADK adapter, and A2A 1.0 interop.
           </p>

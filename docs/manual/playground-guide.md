@@ -2,7 +2,7 @@
 title: Try the playground
 ---
 
-Open the [Signet Playground](https://signetlock.vercel.app/playground/) to try an agent request and decide what the wallet should allow. The Playground runs in your browser with sample data. You can start without an account or a wallet.
+Open the [Signet Playground](https://signetlock.dev/playground/) to try an agent request and decide what the wallet should allow. The Playground runs in your browser with sample data. You can start without an account or a wallet.
 
 ## Follow a refund
 
