@@ -342,11 +342,16 @@ async fn run_case_inner(
         .fallback(mock_handler)
         .with_state((queue.clone(), shapes.clone()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin = format!("http://{}", listener.local_addr()?);
+    let credential: Credential = serde_json::from_value(op.account.credential.clone())?;
+    let addr = listener.local_addr()?;
+    let egress = if credential.connection().is_some() {
+        EgressClient::private_pack_fixture(addr.port())?
+    } else {
+        EgressClient::loopback_for_test(&format!("http://{addr}"))?
+    };
     tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
-    let egress = EgressClient::loopback_for_test(&origin)?;
 
     let service: Arc<WalletService> = runtime::open_with_config(
         &wallet_dir,
@@ -358,10 +363,19 @@ async fn run_case_inner(
         },
     )
     .await?;
-    let credential: Credential = serde_json::from_value(op.account.credential.clone())?;
     service
         .connect_account(op.account.handle.clone(), credential)
         .await?;
+    // Simulate owner consent only in this disposable wallet. Live review would
+    // resolve the provider and probe it over TLS, which must never happen here.
+    let handle = &op.account.handle;
+    if let Some(connection) = service.custody.connection(handle).await {
+        let review = connection.review(handle)?;
+        service
+            .custody
+            .set_network_trust(handle, Some(&review.review_id))
+            .await?;
+    }
     pair_agent(&service, &agent).await?;
     // The fixture describes authority for this isolated, disposable wallet.
     let ctx = crate::policy::authoring::ContextData {

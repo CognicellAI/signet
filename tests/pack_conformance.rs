@@ -248,6 +248,43 @@ fn response_manifest() -> Value {
     manifest
 }
 
+#[tokio::test]
+async fn private_pack_checks_credential_and_scope_offline() -> Result<()> {
+    let dir = tempdir()?;
+    let mut manifest = response_manifest();
+    manifest["origin"] = json!("https://tickets.svc.cluster.local");
+    std::fs::write(
+        dir.path().join("sample.ticket.close.v1.json"),
+        serde_json::to_vec(&manifest)?,
+    )?;
+    verify::build_index(dir.path(), "sample", 1)?;
+    let mut doc = json!(verify::fixtures_document(dir.path())?.0);
+    let op = &mut doc["operations"][0];
+    op["account"]["credential"]["network"] = json!({
+        "access": "private", "allowed_addresses": ["10.43.0.99/32"]
+    });
+    let cases = op["cases"].as_array().unwrap();
+    assert_eq!(
+        cases[0]["requests"][0]["expect"]["headers"]["authorization"],
+        "Bearer <TOKEN>"
+    );
+    assert!(
+        cases
+            .iter()
+            .any(|case| case["task_state"] == "TASK_STATE_REJECTED")
+    );
+    let fixtures = dir.path().join("fixtures.json");
+    std::fs::write(&fixtures, serde_json::to_vec(&doc)?)?;
+    let report = verify::verify_pack(dir.path(), &fixtures).await?;
+    assert_eq!(
+        report.status,
+        "pass",
+        "{}",
+        serde_json::to_string_pretty(&report)?
+    );
+    Ok(())
+}
+
 #[test]
 fn response_contract_is_pinned_and_unambiguous() -> Result<()> {
     use signet_core::providers::declarative::DeclarativeAdapter;

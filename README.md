@@ -1,7 +1,7 @@
 # Signet
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-APACHE)
-[![Status: Pre-1.0 (0.3.0)](https://img.shields.io/badge/status-pre--1.0%20(0.3.0)-orange.svg)](CHANGELOG.md)
+[![Status: Pre-1.0 (0.3.1)](https://img.shields.io/badge/status-pre--1.0%20(0.3.1)-orange.svg)](CHANGELOG.md)
 
 [Signet](https://cognicellai.github.io/signet/) · [Videos](https://cognicellai.github.io/signet/videos/) · [Run the manual locally](website/README.md) · [Where Signet fits](docs/comparing-approaches.md) · [Core Engine](docs/architecture/core-engine.md) · [v3 A2A Proposal](docs/v3-a2a-wallet-agent-proposal.md) · [A2A 1.0 Wire Contract](docs/contracts/a2a-v1.md) · [Executive Summary](docs/executive-summary.md) · [Stakeholders](docs/stakeholders.md) · [ADRs](docs/decisions/README.md) · [Delegated Use Contract](delegated-use.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
@@ -80,10 +80,10 @@ Architecture decisions and their tradeoffs are recorded as [ADRs](docs/decisions
 A minimal distroless-style runtime container (`debian:bookworm-slim`, non-root user `65532:65532`) is defined in [`Dockerfile`](Dockerfile) and published to GitHub Container Registry on `main` and release tags:
 
 ```bash
-docker pull ghcr.io/cognicellai/signet:0.3.0
+docker pull ghcr.io/cognicellai/signet:0.3.1
 # Or build locally:
 # docker build -t signet .
-docker run --rm ghcr.io/cognicellai/signet:0.3.0 --help
+docker run --rm ghcr.io/cognicellai/signet:0.3.1 --help
 ```
 
 ## Security & License
