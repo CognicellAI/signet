@@ -68,7 +68,7 @@ export function grantFailure(g: Grant, args: Args, usage: Usage, settings: Setti
   return '';
 }
 const explanations: Record<string, string> = {
-  grant_revoked: 'The owner revoked this grant. Restore it in Policies to try again.',
+  grant_revoked: 'The owner revoked this grant. The agent needs a new grant to continue.',
   grant_calls_exhausted: 'The agent has used every call on this grant.',
   grant_budget_exceeded: 'The refund would put the agent over budget.',
   incident_active: 'The incident switch blocked this request. Turn it off in Policies before trying again.',
@@ -145,6 +145,29 @@ function mock(a: Action, id: string): Mock {
   }
   return {raw: {...output, internal_note: 'Private demo field'}, output};
 }
+// Revocation closes an outstanding task in the same transition as the grant.
+// Keep its original request and usage snapshot in the audit trail.
+export function revoke(session: Session, grant: Grant): Session {
+  const {pending, settings, log} = session;
+  const key = grantKey(grant);
+  if (settings.revoked.includes(key)) return session;
+  const next = {...settings, revoked: [...settings.revoked, key]};
+  if (!pending || pending.action.agent !== grant.agent || pending.action.op !== grant.op)
+    return {...session, settings: next};
+  const rejection: Entry = {
+    ...pending,
+    seq: log.length + 1,
+    time: Date.now(),
+    settings: next,
+    review: true,
+    status: 'Denied',
+    reason: 'grant_revoked',
+    detail:
+      'The owner revoked the grant while this request was waiting for approval. No provider call was made.',
+  };
+  return {...session, settings: next, pending: undefined, log: [...log, rejection]};
+}
+
 export function execute(
   s: Scenario,
   session: Session,

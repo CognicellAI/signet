@@ -1,0 +1,611 @@
+<!doctype html>
+<html
+  lang="en"
+  data-type="software"
+  data-radius="soft"
+  data-buttons="solid"
+  data-motion="on"
+>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="canonical" href={new URL("/", Astro.site).href} />
+    <title>Signet · AI agent access without shared keys</title>
+    <meta
+      name="description"
+      content="Give outside AI agents limited access to your accounts. Signet checks each request against your rules and keeps your credentials under your control."
+    />
+
+    <meta property="og:type" content="website" />
+    <meta
+      property="og:title"
+      content="Signet · AI agent access without shared keys"
+    />
+    <meta
+      property="og:description"
+      content="Your agent can issue a refund without ever seeing your Stripe key."
+    />
+    <meta
+      property="og:image"
+      content={new URL("/share.jpg", Astro.site).href}
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#06080d" />
+    <link rel="icon" href="media/brand.svg" />
+    <link
+      rel="preload"
+      href="media/inter.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <script is:inline>
+      try {
+        document.documentElement.dataset.palette =
+          localStorage.getItem("signet-theme") || "dark";
+      } catch {}
+      document.documentElement.classList.add("m-enter");
+      setTimeout(
+        () => document.documentElement.classList.add("m-enter-done"),
+        700,
+      );
+    </script>
+    <link rel="stylesheet" href="media/theme.css" />
+    <link rel="stylesheet" href="assets/motion/motion.css" />
+    <link rel="stylesheet" href="assets/moments/pinned-chapters/moment.css" />
+    <link rel="stylesheet" href="site.css" />
+    <script is:inline type="module" src="assets/motion/motion.js"></script>
+    <script is:inline type="module" src="assets/moments/moments.js"></script>
+    <script is:inline src="site.js" defer></script>
+  </head>
+  <body>
+    <header class="nav">
+      <a href="#home" class="skip-link">
+        Skip to content
+      </a>
+      <div class="wrap bar">
+        <a class="brand" href="#home">
+          <img src="media/brand.svg" width="37" height="37" alt="" />
+          Signet
+        </a>
+        <nav id="links" aria-label="Main">
+          <a href="#how">How it works</a>
+          <a href="#ecosystem">Ecosystem</a>
+          <a href="/playground/">Playground</a>
+          <a href="https://cognicellai.github.io/signet/">
+            Manual{" "}
+            <svg class="ic">
+              <use href="media/icons.svg#arrow-up-right" />
+            </svg>
+          </a>
+        </nav>
+        <div class="tools">
+          <button id="theme" aria-label="Switch to light mode">
+            <svg class="ic">
+              <use href="media/icons.svg#sun" />
+            </svg>
+          </button>
+          <a class="github" href="https://github.com/CognicellAI/signet">
+            GitHub{" "}
+            <svg class="ic">
+              <use href="media/icons.svg#arrow-up-right" />
+            </svg>
+          </a>
+          <button
+            id="menu"
+            aria-controls="links"
+            aria-expanded="false"
+            aria-label="Menu"
+          >
+            <span></span>
+            <span></span>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main>
+      <section id="home" class="hero" data-enter tabindex="-1">
+        <div class="wrap top">
+          <div class="hero-text">
+            <div class="intro">
+              <h1>
+                AI agent access
+                <br />
+                <em>without shared keys.</em>
+              </h1>
+              <div class="pitch">
+                <p class="lead">
+                  Let a vendor’s AI agent issue refunds without giving it your
+                  Stripe key. Signet checks every request against the limits you
+                  set.
+                </p>
+                <div class="btn-row">
+                  <a class="btn btn--primary" href="/playground/">
+                    <svg class="ic">
+                      <use href="media/icons.svg#play" />
+                    </svg>
+                    Try the playground
+                  </a>
+                  <a
+                    class="btn secondary"
+                    href="https://cognicellai.github.io/signet/wallet-owners/setup/"
+                  >
+                    Set up Signet{" "}
+                    <svg class="ic">
+                      <use href="media/icons.svg#arrow-up-right" />
+                    </svg>
+                  </a>
+                </div>
+              </div>
+            </div>
+            <figure
+              class="stage"
+              data-visual
+              data-enter-media
+              data-state="allow"
+              role="group"
+              aria-label="Refund authorization example"
+            >
+              <img
+                class="traces"
+                src="media/traces.svg"
+                width="1440"
+                height="440"
+                alt=""
+              />
+              <div class="flow">
+                <div class="owner">
+                  <svg class="ic">
+                    <use href="media/icons.svg#shield-check" />
+                  </svg>{" "}
+                  Maya <span>Account owner</span>
+                </div>
+                <div class="authority"></div>
+                <div class="path">
+                  <div class="endpoint">
+                    <span class="avatar">
+                      <svg class="ic">
+                        <use href="media/icons.svg#headset" />
+                      </svg>
+                    </span>
+                    <div>
+                      Support agent<small>External vendor</small>
+                    </div>
+                  </div>
+                  <div class="wire in">
+                    <span id="amount">$18 refund</span>
+                    <i></i>
+                  </div>
+                  <div class="engine">
+                    <img
+                      src="media/lock.svg"
+                      width="244"
+                      height="192"
+                      alt="Signet lock"
+                    />
+                    <div class="seal">
+                      <b>Signet lock</b>
+                      <span>Stripe key sealed</span>
+                    </div>
+                  </div>
+                  <div class="wire out">
+                    <span id="call">API call</span>
+                    <i></i>
+                  </div>
+                  <div class="endpoint provider">
+                    <img
+                      src="media/stripe.svg"
+                      width="70"
+                      height="29"
+                      alt="Stripe"
+                    />
+                    <div>
+                      Stripe API<small id="status">Refund issued</small>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </figure>
+          </div>
+          <div class="trial">
+            <div
+              class="choices"
+              role="group"
+              aria-label="Choose a refund amount"
+            >
+              <span>Refund amount</span>
+              <div class="segments">
+                <button aria-pressed="true" data-price="18">
+                  $18
+                </button>
+                <button aria-pressed="false" data-price="40">
+                  $40
+                </button>
+                <button aria-pressed="false" data-price="120">
+                  $120
+                </button>
+              </div>
+            </div>
+            <output class="outcome" role="status">
+              <strong>
+                <svg class="ic">
+                  <use href="media/icons.svg#circle-check" />
+                </svg>
+                Allowed
+              </strong>
+              <span>Under Maya’s $30 review threshold.</span>
+            </output>
+          </div>
+        </div>
+      </section>
+      <section class="section" id="how" data-moment="pinned-chapters">
+        <div class="wrap mo-pc__grid">
+          <div class="mo-pc__text">
+            <h2>
+              How a refund
+              <br />
+              gets approved
+            </h2>
+            <ol class="mo-pc__steps">
+              <li class="mo-pc__step">
+                <h3>Maya sets the limits</h3>
+                <p>
+                  Maya hires a support vendor. She lets its agent issue up to
+                  five refunds within a $100 budget. Her Signet wallet acts as
+                  the lock. It holds the Stripe key and checks every request.
+                </p>
+                <figure class="mo-pc__visual">
+                  <div class="window">
+                    <div class="title">
+                      <svg class="ic">
+                        <use href="media/icons.svg#shield-check" />
+                      </svg>
+                      Agent grant
+                    </div>
+                    <h4>Support agent</h4>
+                    <dl>
+                      <dt>Operation</dt>
+                      <dd>Issue Stripe refunds</dd>
+                      <dt>Budget</dt>
+                      <dd>$100.00</dd>
+                      <dt>Owner review</dt>
+                      <dd>Above $30.00</dd>
+                      <dt>Call limit</dt>
+                      <dd>5 refunds</dd>
+                    </dl>
+                  </div>
+                </figure>
+              </li>
+              <li class="mo-pc__step">
+                <h3>The agent asks for $40</h3>
+                <p>
+                  The request exceeds Maya’s $30 review threshold. Signet pauses
+                  it for her approval. Maya can approve this refund, but she
+                  can’t override the $100 budget at review.
+                </p>
+                <figure class="mo-pc__visual">
+                  <div class="window">
+                    <div class="title amber">
+                      <svg class="ic">
+                        <use href="media/icons.svg#clock-3" />
+                      </svg>
+                      Owner review
+                    </div>
+                    <h4>$40.00 refund</h4>
+                    <dl>
+                      <dt>Requested by</dt>
+                      <dd>Support agent</dd>
+                      <dt>Review above</dt>
+                      <dd>$30.00</dd>
+                      <dt>Budget left</dt>
+                      <dd>$100.00</dd>
+                      <dt>Decision</dt>
+                      <dd class="amber">Waiting for Maya</dd>
+                    </dl>
+                  </div>
+                </figure>
+              </li>
+              <li class="mo-pc__step">
+                <h3>Stripe issues the refund</h3>
+                <p>
+                  After Maya approves, Signet checks the grant again and
+                  reserves $40 before calling Stripe. The agent gets a receipt.
+                  The customer’s email stays private.
+                </p>
+                <figure class="mo-pc__visual">
+                  <div class="window">
+                    <div class="title green">
+                      <svg class="ic">
+                        <use href="media/icons.svg#circle-check" />
+                      </svg>
+                      Refund receipt
+                    </div>
+                    <h4>Approved by Maya</h4>
+                    <dl>
+                      <dt>Refunded</dt>
+                      <dd>$40.00</dd>
+                      <dt>Budget left</dt>
+                      <dd>$60.00</dd>
+                      <dt>Calls left</dt>
+                      <dd>4 of 5</dd>
+                      <dt>Customer email</dt>
+                      <dd>Withheld</dd>
+                    </dl>
+                  </div>
+                </figure>
+              </li>
+            </ol>
+          </div>
+          <div class="mo-pc__visuals frame"></div>
+        </div>
+      </section>
+      <section class="wrap story-grid" id="hijack">
+        <div>
+          <h2>What if the agent gets hijacked?</h2>
+          <p class="lead">
+            A customer hides instructions in a support ticket. The agent follows
+            them and signs a refund request. The signature is valid. Is the
+            refund allowed?
+          </p>
+          <p class="lead">
+            Signet checks Maya’s rules and remaining budget on every request. No
+            language model makes that decision.
+          </p>
+        </div>
+        <div class="attempts">
+          <h3>Maya’s refund grant</h3>
+          <ul>
+            <li>
+              Refund $5,000 <span>Over budget</span>
+            </li>
+            <li>
+              Read the Stripe key <span>Key stays sealed</span>
+            </li>
+            <li>
+              Keep issuing refunds <span>5 calls, $100 total</span>
+            </li>
+            <li>
+              Request $18 <span id="next-result">Allowed</span>
+            </li>
+          </ul>
+          <p role="status" id="grant-state">
+            Even a hijacked agent can spend within the grant. Maya can stop it without rotating her Stripe key.
+          </p>
+          <button class="btn secondary" id="revoke" disabled>
+            Revoke access
+          </button>
+        </div>
+        <script>
+          import { scenarios } from "../playground/scenarios";
+          import { execute, fresh, revoke } from "../playground/simulator";
+          const control = document.querySelector<HTMLButtonElement>("#revoke")!;
+          const result = document.querySelector<HTMLElement>("#next-result")!;
+          const message = document.querySelector<HTMLElement>("#grant-state")!;
+          const initial = message.textContent;
+          const support = scenarios.find(
+            (s) => s.id === "support-refund-agent",
+          )!;
+          let session = fresh();
+          control.disabled = false;
+          control.onclick = () => {
+            session = session.settings.revoked.length
+              ? fresh()
+              : revoke(session, support.grants[0]);
+            // Evaluate a hypothetical next call without spending the example budget.
+            const next = execute(support, session, 0, support.steps[0]).log[0];
+            const stopped = next.reason === "grant_revoked";
+            result.textContent = stopped ? "Grant revoked" : next.status;
+            result.classList.toggle("stopped", stopped);
+            message.textContent = stopped
+              ? "Signet blocked the next $18 request before it reached Stripe. Earlier refunds still stand."
+              : initial;
+            control.textContent = stopped ? "Reset example" : "Revoke access";
+          };
+        </script>
+      </section>
+      <section class="custody">
+        <div class="wrap story-grid">
+          <div>
+            <h2>Who holds the keys?</h2>
+            <p class="lead">
+              Maya pays for every refund. Even when a vendor runs the agent, she
+              needs the final say over what happens in her Stripe account.
+            </p>
+          </div>
+          <dl class="models">
+            <div>
+              <dt>Agent with a shared key</dt>
+              <dd>
+                The vendor can use the key wherever the provider accepts it,
+                within the key’s permissions.
+              </dd>
+            </div>
+            <div>
+              <dt>Hosted tool hub</dt>
+              <dd>
+                If the hub stores the key, you rely on its controls to limit
+                what the agent can do.
+              </dd>
+            </div>
+            <div>
+              <dt>Enterprise identity provider</dt>
+              <dd>
+                Your organization determines who can sign in and which resources
+                they can access.
+              </dd>
+            </div>
+            <div>
+              <dt>Signet</dt>
+              <dd>
+                You keep the key in a wallet you run. You decide which agent can
+                act, how often and how much it can spend.
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+      <section id="ecosystem">
+        <div class="wrap closing-inner">
+          <div class="eco">
+            <div class="position">
+              <h2>Where Signet fits</h2>
+              <p class="lead">
+                Keep your agent framework, identity provider and APIs. Signet’s
+                open-source engine checks each action at the point where it
+                would use your credentials.
+              </p>
+              <div class="arch" data-visual aria-hidden="true">
+                <div>
+                  <svg class="ic">
+                    <use href="media/icons.svg#bot" />
+                  </svg>
+                  Agent
+                </div>
+                <i></i>
+                <div>
+                  <svg class="ic">
+                    <use href="media/icons.svg#shield-check" />
+                  </svg>
+                  Signet
+                </div>
+                <i></i>
+                <div>
+                  <svg class="ic">
+                    <use href="media/icons.svg#server" />
+                  </svg>
+                  Provider
+                </div>
+              </div>
+              <a
+                class="btn btn--primary"
+                href="https://cognicellai.github.io/signet/"
+              >
+                Read the manual{" "}
+                <svg class="ic">
+                  <use href="media/icons.svg#arrow-up-right" />
+                </svg>
+              </a>
+            </div>
+            <div class="layers">
+              <details name="stack" open>
+                <summary>
+                  Connect an agent
+                  <svg class="ic">
+                    <use href="media/icons.svg#chevron-down" />
+                  </svg>
+                </summary>
+                <div>
+                  <p>
+                    The agent signs the exact request it sends over A2A. The
+                    wallet verifies the signature and checks what that agent can
+                    do. An MCP bridge connects local tools.
+                  </p>
+                  <a href="https://cognicellai.github.io/signet/reference/a2a-wire/">
+                    Read the A2A reference ↗
+                  </a>
+                </div>
+              </details>
+              <details name="stack">
+                <summary>
+                  Apply your organization’s rules
+                  <svg class="ic">
+                    <use href="media/icons.svg#chevron-down" />
+                  </svg>
+                </summary>
+                <div>
+                  <p>
+                    Cedar rules can block an action or send it to you for
+                    review. An external AuthZEN service can veto an allowed
+                    request. It can’t expand the grant.
+                  </p>
+                  <a href="https://cognicellai.github.io/signet/wallet-owners/policies/">
+                    Read about policies ↗
+                  </a>
+                </div>
+              </details>
+              <details name="stack">
+                <summary>
+                  Reach an API
+                  <svg class="ic">
+                    <use href="media/icons.svg#chevron-down" />
+                  </svg>
+                </summary>
+                <div>
+                  <p>
+                    A pack defines which operations an agent can request and
+                    which fields it can receive. Give it access to one GitHub
+                    issue or a single Stripe operation.
+                  </p>
+                  <a href="https://cognicellai.github.io/signet/reference/manifest-and-pack/">
+                    Read the pack reference ↗
+                  </a>
+                </div>
+              </details>
+              <details name="stack">
+                <summary>
+                  Monitor decisions and move hosts
+                  <svg class="ic">
+                    <use href="media/icons.svg#chevron-down" />
+                  </svg>
+                </summary>
+                <div>
+                  <p>
+                    Send decision events to your monitoring system and trace a
+                    request back to its caller and grant. When you move the
+                    wallet, its did:webvh identity travels with it. A single
+                    active wallet keeps spending limits consistent.
+                  </p>
+                  <a href="https://cognicellai.github.io/signet/wallet-owners/run-a-wallet/">
+                    Read the operator guide ↗
+                  </a>
+                </div>
+              </details>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="wrap try">
+        <h2>Try it yourself</h2>
+        <div class="btn-row">
+          <a class="btn btn--primary" href="/playground/">
+            Open Playground
+          </a>
+          <a
+            class="btn secondary"
+            href="https://cognicellai.github.io/signet/videos/signet-explainer-overview.mp4"
+          >
+            Watch the 64-second overview ↗
+          </a>
+          <a
+            class="btn secondary"
+            href="https://cognicellai.github.io/signet/wallet-owners/setup/"
+          >
+            Setup guide ↗
+          </a>
+          <a class="btn secondary" href="https://github.com/CognicellAI/signet">
+            View source ↗
+          </a>
+        </div>
+      </section>
+    </main>
+    <footer class="closing">
+      <div class="wrap">
+        <div class="directory">
+          <a class="brand" href="#home">
+            <img
+              loading="lazy"
+              src="media/brand.svg"
+              width="37"
+              height="37"
+              alt=""
+            />
+            Signet
+          </a>
+          <a href="https://cognicellai.github.io/signet/">Technical manual ↗</a>
+          <a href="https://github.com/CognicellAI/signet">GitHub ↗</a>
+          <a href="https://cognicellai.com/">CognicellAI ↗</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

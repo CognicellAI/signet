@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 440" fill="none" preserveAspectRatio="none">
+<defs>
+<g id="left" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M0 93h151l87 80h93l47 47h143l60 48h87M0 107h144l87 80h93l47 47h141l62 48h86M0 121h137l87 80h92l47 47h141l62 48h82"/>
+<path d="M0 340h123l102-86h158l38-38h116l56-50h71M0 355h129l102-86h161l38-38h113l56-50h58M0 370h135l102-86h163l38-38h112l57-50h54"/>
+<path d="M0 231h63l43-41h76M0 245h68l44-41h69M209 0l66 64h104l91 87h76M288 0l39 34h93l80 72h57l59 55h33M297 440l105-98h104l73-62M226 440l126-119h84l52-50h67M410 440l33-30h96l97-89h52"/>
+<path d="M729 111H616l-58-51H451M0 80h170l61 56h95M68 440l155-138h112M23 290h67l40-36h156"/>
+<g fill="#13293b"><circle cx="546" cy="151" r="4"/><circle cx="451" cy="60" r="4"/><circle cx="326" cy="136" r="4"/><circle cx="335" cy="302" r="4"/><circle cx="182" cy="190" r="4"/><circle cx="443" cy="410" r="4"/><circle cx="488" cy="271" r="4"/></g>
+</g>
+</defs>
+<g color="#178eb4"><use href="#left"/><use href="#left" transform="translate(1440 0) scale(-1 1)"/></g>
+</svg>

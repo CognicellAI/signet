@@ -81,6 +81,7 @@ export function exchange(s: Scenario, session: Session, a: Action, entry?: Entry
           op: a.op,
           payload,
           grant_id,
+          error: e.reason === 'grant_revoked' ? e.reason : undefined,
           artifact: output,
           created_at: seconds(history[0]),
           updated_at: seconds(e),
@@ -123,6 +124,8 @@ export function exchange(s: Scenario, session: Session, a: Action, entry?: Entry
     const task = {...base, ...proof, task_id, context_id: contextId};
     if (e.status === 'Cached')
       return [{event_type: 'task.idempotent_replay', outcome: 'ok', decision: 'replay', ...task}];
+    if (e.review && e.reason === 'grant_revoked')
+      return [{event_type: 'grant.revoked', outcome: 'ok', ...base, grant_version: 2}];
     if (e.reason === 'owner_denied')
       return [{event_type: 'task.denied', outcome: 'denied', decision: 'deny', ...task}];
     const decision = e.status === 'Pending' ? 'step_up' : e.status === 'Denied' ? 'deny' : 'allow';

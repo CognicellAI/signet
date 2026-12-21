@@ -1,4 +1,4 @@
-# Signet site
+# Signet technical manual
 
 From this directory, use Node 22 and run `npm ci`, then `npm start`. Open the local URL printed by Docusaurus under `/signet/`. To preview the production artifact, run `npm run build` and `npm run serve`.
 
@@ -8,27 +8,4 @@ The theme follows the CognicellAI website style guide. Its graphite palette, sys
 
 In repository Settings → Pages, select **GitHub Actions**. The Signet workflow builds pull requests and deploys `website/build` from `main`. Run the workflow manually on `main` to redeploy. The public project URL is `https://cognicellai.github.io/signet/`. Only manual content and imported assets belong in the public artifact.
 
-## Playground
-
-The static simulator in `src/playground/` keeps each scenario in memory. Only UI assets belong under `static/playground/`. Never import native fixtures into the site.
-
-Run these checks from `website/` after installing dependencies.
-
-```sh
-npm run typecheck:playground
-node tests/playground-conformance.cjs
-npm run build
-npx playwright install chromium
-node tests/playground-browser.cjs
-```
-
-The conformance suite compares refund and coding behavior with native wallet recordings in `tests/fixtures/playground/` at the repository root. Retired S3 cases exercise shared grant checks. Security team and executive assistant workflows have separate behavioral tests. Their illustrative integrations are simulations.
-
-From the repository root, install Python jsonschema and verify the recordings with the native verifier.
-
-```sh
-cargo build --locked --example verify_playground_trace --bin signet
-sh website/tests/playground-fixtures.sh
-```
-
-Only to replace the evidence, run `cargo test --locked --test wallet record_playground -- --ignored --nocapture` with disposable credentials and loopback mocks, then repeat verification. Compare behavior and signature validity across recordings. Timestamps and identifiers change on regeneration.
+The [Playground](../site/README.md) ships with the product site. Keep the legacy redirect in `static/playground/index.html` in sync with the navbar and guide.
