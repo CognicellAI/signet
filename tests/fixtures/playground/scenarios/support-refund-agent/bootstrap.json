@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "accounts": [
+    {
+      "handle": "demo-stripe",
+      "template": "stripe"
+    }
+  ],
+  "packs": [],
+  "policies": [
+    {
+      "id": "amount-step-up",
+      "file": "amount-step-up.cedar"
+    },
+    {
+      "id": "incident-kill-switch",
+      "file": "incident-kill-switch.cedar"
+    }
+  ],
+  "grants": [
+    {
+      "scope": "initial",
+      "handle": "demo-stripe"
+    }
+  ]
+}

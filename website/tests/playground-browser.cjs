@@ -6,82 +6,210 @@ const net = require('node:net');
 (async () => {
   const chosen = await new Promise((resolve, reject) => {
     const socket = net.createServer().on('error', reject);
-    socket.listen(0, '127.0.0.1', () => { const value = socket.address().port; socket.close(() => resolve(value)); });
+    socket.listen(0, '127.0.0.1', () => {
+      const value = socket.address().port;
+      socket.close(() => resolve(value));
+    });
   });
-  const server = spawn(process.execPath, ['node_modules/@docusaurus/core/bin/docusaurus.mjs', 'serve', '--host', '127.0.0.1', '--port', String(chosen)], {stdio: 'ignore'});
+  const server = spawn(
+    process.execPath,
+    [
+      'node_modules/@docusaurus/core/bin/docusaurus.mjs',
+      'serve',
+      '--host',
+      '127.0.0.1',
+      '--port',
+      String(chosen),
+    ],
+    {stdio: 'ignore'},
+  );
   let browser;
   try {
     const origin = `http://127.0.0.1:${chosen}`;
     for (let i = 0; ; i++) {
-      try { await fetch(origin + '/signet/playground/'); break; }
-      catch (error) { if (server.exitCode !== null || i === 99) throw error; await new Promise(resolve => setTimeout(resolve, 100)); }
+      try {
+        await fetch(origin + '/signet/playground/');
+        break;
+      } catch (error) {
+        if (server.exitCode !== null || i === 99) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
     }
-    browser = await chromium.launch({headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH && {executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH})});
+    browser = await chromium.launch({
+      headless: true,
+      ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH && {
+        executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+      }),
+    });
     for (const width of [1440, 390]) {
       const page = await browser.newPage({viewport: {width, height: 900}});
-      const requests = [];
-      page.on('request', request => requests.push(request.url()));
+      page.setDefaultTimeout(7000);
+      const requests = [],
+        errors = [];
+      page.on('request', (request) => {
+        requests.push(request.url());
+        if (request.method() !== 'GET') errors.push(request.method());
+      });
+      page.on('response', (r) => {
+        if (r.status() >= 400) errors.push(r.url());
+      });
+      page.on('pageerror', (e) => errors.push(e.message));
+      const click = (name) => page.getByRole('button', {name, exact: true}).click();
+      const nav = (name) => page.getByRole('navigation').getByText(name, {exact: true}).click();
+      const see = (text) => page.locator('main').getByText(text).first().waitFor();
+      const flow = page.getByRole('region', {name: 'Authorization flow'});
+      const result = async (status, called = false) => {
+        await flow.getByRole('status').getByText(status, {exact: true}).waitFor();
+        assert.equal(await flow.locator('[data-output=true]').getAttribute('data-active'), String(called));
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      };
+      const activity = page.getByRole('region', {name: 'Scenario steps'});
+      const step = (n) =>
+        activity
+          .getByRole('button')
+          .nth(n - 1)
+          .click();
+      const picker = page.getByLabel('Scenario', {exact: true});
+      const select = async (id) => {
+        await picker.selectOption(id);
+        await result('Ready to test');
+      };
       await page.goto(origin + '/signet/playground/');
-      await page.getByRole('heading', {name: 'Weekly Finance Close'}).waitFor();
-      assert.equal(await page.getByText('LOCAL RECORDED TRACE').count(), 1);
-      await page.getByRole('button', {name: '10 Tamper body'}).click();
-      assert.equal(await page.getByText('HTTP 401').count(), 1);
-      assert.equal(await page.getByRole('heading', {name: 'Exact request body'}).count(), 1);
-      await page.getByLabel('Scenario').selectOption('support-refund-agent');
-      await page.getByRole('heading', {name: 'Outsourced Support Agent'}).waitFor();
-      await page.getByText('5 calls · budget 10000 cents · grant lasts up to 3600 seconds').waitFor();
-      await page.getByText('Provider response and wallet output').click();
-      assert.equal(await page.getByText(/decoy@example.invalid/).count(), 1);
-      assert.equal(await page.getByRole('heading', {name: 'Wallet output'}).count(), 1);
-      await page.getByLabel('Scenario').selectOption('coding-agent-firewall');
-      await page.getByText('CENGINCIDENTS').first().waitFor();
-      await page.getByRole('button', {name: 'Reject a post to #announcements'}).click();
-      assert.equal(await page.getByText('HTTP 403').count(), 1);
-      await page.getByLabel('Scenario').selectOption('opa-contextual-guardrails');
-      await page.getByRole('heading', {name: 'OPA Policy Guardrails & Obligations'}).waitFor();
-      assert.equal(await page.getByText('TRIGGERED').count(), 1);
-      await page.getByRole('button', {name: 'Same call hard-denied during freeze'}).click();
-      assert.equal(await page.getByText('CHANGE FREEZE ACTIVE · change_freeze=active').count(), 1);
-      assert.equal(await page.getByText('HTTP 403').count(), 1);
-      assert.deepEqual(await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]), [width, width]);
-      assert.equal(requests.filter(url => new URL(url).origin !== origin).length, 0);
-      assert.equal(requests.filter(url => /\.wasm(?:\?|$)/.test(url)).length, 0);
+      await see('Simulated');
+      assert.deepEqual(await picker.locator('option').allTextContents(), [
+        'Customer Support Agent',
+        'Coding Agent Firewall',
+        'Autonomous Security Team',
+        'Executive Assistant',
+      ]);
+      await result('Ready to test');
+      await click('light theme');
+      await click('Lock details');
+      await page
+        .getByRole('dialog')
+        .getByText(/grant limits|remaining usage/)
+        .waitFor();
+      await page.keyboard.press('Escape');
+      await click('Run scenario');
+      await result('Allowed', true);
+      await result('Awaiting approval');
+      await click('Approve');
+      await result('Approved', true);
+      await click('Next step');
+      await click('Retry');
+      await result('Cached');
+      await see('Budget used $58.00 / $100.00');
+      await click('Provider');
+      await see('cached receipt');
+      await click('Events');
+      await see('idempotent_replay');
+      await step(4);
+      await click('Execute');
+      await result('Denied');
+      await step(5);
+      await click('Activate');
+      await result('Updated');
+      await step(6);
+      await click('Execute');
+      await result('Denied');
+      await see('incident_active');
+      assert.ok(await activity.evaluate((el) => el.scrollTop > 0));
+      await nav('Audit log');
+      await page.getByLabel('Filter by decision').selectOption('Denied');
+      assert.equal(await page.getByRole('region', {name: 'History'}).getByRole('button').count(), 2);
+      await click('Reset');
+      const money = page.getByLabel('Refund amount (USD)');
+      await money.fill('22.51');
+      await click('Edit limits');
+      await page.getByLabel('Require review above (USD)').fill('20');
+      await click('Apply amounts');
+      await nav('Playground');
+      await click('Execute');
+      await result('Awaiting approval');
+      await nav('Approvals');
+      await click('Deny');
+      await nav('Playground');
+      await result('Denied');
+      await see('Budget used $0.00 / $100.00');
+      await click('Try again');
+      await money.fill('15');
+      await click('Reset');
+      assert.equal(await money.inputValue(), '18');
+      await select('coding-agent-firewall');
+      await click('Execute');
+      await result('Awaiting approval');
+      await nav('Policies');
+      await click('Revoke github.issue.comment.v1');
+      await nav('Playground');
+      await click('Approve');
+      await result('Denied');
+      await see('grant_revoked');
+      await step(2);
+      await click('Execute');
+      await click('Approve');
+      await result('Approved', true);
+      await click('Provider');
+      await see('private_note');
+      await step(3);
+      await click('Execute');
+      await result('Denied');
+      await select('security-team');
+      await page.getByLabel('Agent', {exact: true}).selectOption('Coding agent');
+      await click('Execute');
+      await result('Denied');
+      await see('no_matching_grant');
+      await step(4);
+      await click('Execute');
+      await result('Denied');
+      await step(5);
+      await click('Execute');
+      await result('Awaiting approval');
+      await click('Approve');
+      await result('Approved', true);
+      await step(8);
+      await click('Execute');
+      await result('Allowed', true);
+      await step(9);
+      await click('Execute');
+      await result('Denied');
+      await select('executive-assistant');
+      await step(4);
+      await page.getByRole('textbox', {name: 'Body', exact: true}).fill('Test the Thursday meeting.');
+      await click('Save draft');
+      await result('Drafted');
+      await click('Next step');
+      assert.equal(await page.getByRole('textbox', {name: 'Body', exact: true}).inputValue(), 'Test the Thursday meeting.');
+      await click('Execute');
+      await result('Awaiting approval');
+      await see('Test the Thursday meeting.');
+      await click('Approve');
+      await result('Approved', true);
+      await click('Next step');
+      await click('Execute');
+      await result('Awaiting approval');
+      await click('Deny');
+      await result('Denied');
+      await click('Cedar');
+      await see('No Cedar code is running');
+      await click('A2A request');
+      await see('illustrative Agent2Agent');
+      await click('dark theme');
+      assert.deepEqual(errors, []);
+      assert.ok(
+        requests.every(
+          (url) => new URL(url).origin === origin && !/trace[.]json|[.]wasm|scenarios\//.test(url),
+        ),
+      );
       await page.close();
     }
-    for (const mode of ['missing', 'rejected']) {
-      const fallbackPage = await browser.newPage();
-      await fallbackPage.addInitScript((mode) => {
-        const subtle = mode === 'missing' ? undefined : {digest: () => Promise.reject(new Error('blocked'))};
-        Object.defineProperty(window.crypto, 'subtle', {value: subtle, configurable: true});
-        Object.defineProperty(window, 'SharedArrayBuffer', {value: undefined, configurable: true});
-      }, mode);
-      await fallbackPage.goto(origin + '/signet/playground/');
-      await fallbackPage.getByRole('heading', {name: 'Weekly Finance Close'}).waitFor();
-      assert.equal(await fallbackPage.evaluate(() => typeof window.SharedArrayBuffer), 'undefined');
-      assert.equal(await fallbackPage.evaluate(() => window.crypto.subtle === undefined), mode === 'missing');
-      assert.equal(await fallbackPage.getByText('LOCAL RECORDED TRACE').count(), 1);
-      await fallbackPage.close();
-    }
-    const page = await browser.newPage();
-    await page.route('**/playground/scenarios/index.json', route => route.fulfill({json: {version: 1, scenarios: ['finbrief-s3', 'test-cartridge']}}));
-    await page.route('**/playground/scenarios/test-cartridge/cartridge.json', route => route.fulfill({json: {
-      id: 'test-cartridge', title: 'Test cartridge', domain: 'Test', description: 'Synthetic test data',
-      actors: {agent: 'Test agent', owner: 'Test owner'}, initial_grant: {target: {repo: 'org/app'}, limit_calls: 1, expires_in: 60},
-    }}));
-    await page.route('**/playground/scenarios/test-cartridge/trace.json', route => route.fulfill({json: {
-      status: 'test', signet_version: 'test', frames: [{beat: 'example', capture: {kind: 'owner', response: {status: 201, body: '{}'}}}],
-    }}));
-    await page.goto(origin + '/signet/playground/');
-    await page.getByRole('heading', {name: 'Weekly Finance Close'}).waitFor();
-    await page.getByLabel('Scenario').selectOption('test-cartridge');
-    await page.getByRole('heading', {name: 'Test cartridge'}).waitFor();
-    await page.getByText('HTTP 201').waitFor();
-    assert.equal(await page.getByText('STEP 1 / 1').count(), 1);
-    assert.equal(await page.getByText(/org\/app/).count(), 1);
-    await page.close();
-    console.log('Recorded walkthrough, responsive layout, and same-origin loading passed');
+    console.log(
+      'Four simulated scenarios, owner controls, responsive layouts and local-only requests passed',
+    );
   } finally {
     await browser?.close();
     server.kill('SIGTERM');
   }
-})().catch(error => { console.error(error); process.exitCode = 1; });
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

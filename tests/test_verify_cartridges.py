@@ -13,12 +13,27 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("verify_cartridges", ROOT / "scripts/verify-cartridges.py")
 verify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verify)
-SCENARIO = ROOT / "website/static/playground/scenarios/finbrief-s3"
+SCENARIO = ROOT / "tests/fixtures/playground/scenarios/finbrief-s3"
 
 
 class TraceVerificationTests(unittest.TestCase):
     def setUp(self):
         self.trace = json.loads((SCENARIO / "trace.json").read_text())
+
+    def test_recorded_cedar_evidence(self):
+        path = SCENARIO.parent / "support-refund-agent"
+        trace = verify.read_json(path / "trace.json")
+        verify.validate_cedar(trace, path)
+        changed = copy.deepcopy(trace)
+        changed["policies"][0]["source"] = "forbid(principal, action, resource);"
+        with self.assertRaisesRegex(ValueError, "Cedar sources"):
+            verify.validate_cedar(changed, path)
+        capture = trace["frames"][-1]["capture"]["response"]
+        export = json.loads(capture["body"])
+        export["events"] = [e for e in export["events"] if e["event_type"] != "pdp.evaluated"]
+        capture["body"] = json.dumps(export)
+        with self.assertRaisesRegex(ValueError, "Cedar verdict mismatch"):
+            verify.validate_cedar(trace, path)
 
     def test_original_trace_passes(self):
         verify.validate_finbrief(self.trace, SCENARIO / "cartridge.json")
@@ -107,7 +122,7 @@ class TraceVerificationTests(unittest.TestCase):
         verifier = ROOT / 'target/debug/examples/verify_playground_trace'
         if not verifier.is_file():
             self.skipTest('build the verify_playground_trace example first')
-        source = ROOT / 'website/static/playground/scenarios/coding-agent-firewall'
+        source = ROOT / 'tests/fixtures/playground/scenarios/coding-agent-firewall'
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / source.name
             shutil.copytree(source, path)
@@ -120,7 +135,7 @@ class TraceVerificationTests(unittest.TestCase):
                 verify.verify_demo_packs(verifier, path)
 
     def test_refund_trace_rejects_pii_and_duplicate_dispatch(self):
-        path = ROOT / "website/static/playground/scenarios/support-refund-agent"
+        path = ROOT / "tests/fixtures/playground/scenarios/support-refund-agent"
         trace = json.loads((path / "trace.json").read_text())
         verify.validate_refund(trace, path / "cartridge.json")
         for mutation in ("pii", "dispatch"):
@@ -139,7 +154,7 @@ class TraceVerificationTests(unittest.TestCase):
             ('coding-agent-firewall', verify.validate_coding, 'POST https://api.github.com/repos/org/app/issues/42/comments'),
         ):
             with self.subTest(scenario=name), tempfile.TemporaryDirectory() as directory:
-                source = ROOT / 'website/static/playground/scenarios' / name
+                source = ROOT / 'tests/fixtures/playground/scenarios' / name
                 path = Path(directory) / name
                 shutil.copytree(source, path)
                 trace = json.loads((path / 'trace.json').read_text())
@@ -151,7 +166,7 @@ class TraceVerificationTests(unittest.TestCase):
                     validator(trace, path / 'cartridge.json')
 
     def test_declared_reason_must_belong_to_its_invocation(self):
-        path = ROOT / 'website/static/playground/scenarios/coding-agent-firewall'
+        path = ROOT / 'tests/fixtures/playground/scenarios/coding-agent-firewall'
         trace = json.loads((path / 'trace.json').read_text())
         verify.validate_declared_invocations(trace, path)
         event_frame = next(frame for frame in trace['frames'] if frame['beat'] == 'security-events')
@@ -164,7 +179,7 @@ class TraceVerificationTests(unittest.TestCase):
             verify.validate_declared_invocations(trace, path)
 
     def test_coding_trace_rejects_unapproved_dispatch(self):
-        path = ROOT / "website/static/playground/scenarios/coding-agent-firewall"
+        path = ROOT / "tests/fixtures/playground/scenarios/coding-agent-firewall"
         trace = json.loads((path / "trace.json").read_text())
         verify.validate_coding(trace, path / "cartridge.json")
         trace["mock_requests"].append("POST https://slack.com/api/chat.postMessage")

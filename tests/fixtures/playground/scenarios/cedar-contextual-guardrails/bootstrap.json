@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "accounts": [
+    {
+      "handle": "demo-s3",
+      "template": "s3"
+    }
+  ],
+  "packs": [],
+  "policies": [
+    {
+      "id": "ttl-clamp",
+      "file": "ttl-clamp.cedar"
+    },
+    {
+      "id": "label-guardrails",
+      "file": "label-guardrails.cedar"
+    },
+    {
+      "id": "change-freeze",
+      "file": "change-freeze.cedar"
+    }
+  ],
+  "grants": [
+    {
+      "scope": "initial",
+      "handle": "demo-s3"
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "accounts": [
+    {
+      "handle": "demo-github",
+      "template": "github"
+    },
+    {
+      "handle": "demo-slack",
+      "template": "http_bearer",
+      "provider": "slack",
+      "origin": "https://slack.com"
+    }
+  ],
+  "packs": [
+    "pack/slack"
+  ],
+  "policies": [
+    {
+      "id": "write-approval",
+      "file": "write-approval.cedar"
+    }
+  ],
+  "grants": [
+    {
+      "scope": "initial",
+      "handle": "demo-github"
+    },
+    {
+      "scope": 0,
+      "handle": "demo-slack"
+    }
+  ]
+}

@@ -22,7 +22,7 @@ except ImportError:
     raise SystemExit("Install the Python jsonschema package to validate cartridges")
 
 ROOT = Path(__file__).resolve().parents[1]
-PLAYGROUND = ROOT / "website/static/playground"
+PLAYGROUND = ROOT / "tests/fixtures/playground"
 SCENARIOS = PLAYGROUND / "scenarios"
 SCHEMA = PLAYGROUND / "cartridge.schema.json"
 
@@ -71,7 +71,7 @@ def validate_metadata(path, schema):
             seen_invocation = True
         if beat["action"] in ("retry_previous", "get_expired_task"):
             require(seen_invocation, f"{path.name}: beat {beat['id']} requires an earlier invocation")
-    require((path / "policy.rego").is_file() and (path / "pack").is_dir(), f"{path.name}: policy or pack missing")
+    require((path / "pack").is_dir(), f"{path.name}: pack missing")
     if cartridge["egress_mode"] == "fetch_mock":
         mocks = read_json(path / "mock-provider.json")
         require(isinstance(mocks, dict) and mocks, f"{path.name}: mock responses missing")
@@ -80,7 +80,10 @@ def validate_metadata(path, schema):
                     f"{path.name}: invalid mock request key {key}")
             require(isinstance(response.get("status"), int) and "body" in response,
                     f"{path.name}: invalid mock response for {key}")
-    jsonschema.validate(read_json(path / "bootstrap.json"), read_json(PLAYGROUND / "bootstrap.schema.json"))
+    bootstrap = read_json(path / "bootstrap.json")
+    jsonschema.validate(bootstrap, read_json(PLAYGROUND / "bootstrap.schema.json"))
+    for rule in bootstrap["policies"]:
+        require((path / rule["file"]).is_file(), f"{path.name}: missing Cedar source")
     return cartridge
 
 
@@ -126,6 +129,67 @@ def validate_declared_invocations(trace, scenario_path):
             require(any(event.get("request_id") == invocation["request_id"] and
                         event.get("reason_code") == expected["reason_code"] for event in events),
                     f"{name}: decision reason is missing for the invocation")
+
+
+def validate_cedar(trace, path):
+    """Check captured policy sources and correlate the wallet's evaluations with wire outcomes."""
+    for name in ("bootstrap", "beats"):
+        digest = hashlib.sha256((path / f"{name}.json").read_bytes()).hexdigest()
+        require(trace.get(f"{name}_sha256") == digest, f"{name} digest mismatch")
+    policies = []
+    for rule in read_json(path / "bootstrap.json")["policies"]:
+        source = (path / rule["file"]).read_bytes()
+        policies.append({"id": rule["id"] + "@1", "source": source.decode(),
+                         "digest": hashlib.sha256(source).hexdigest()})
+    require(trace.get("policies") == policies, "recorded Cedar sources differ from published inputs")
+    revisions = {rule["id"] for rule in policies}
+    frames = trace["frames"]
+    by_beat = {frame["beat"]: frame for frame in frames}
+    events = response_json(by_beat["security-events"])["events"]
+    decisions = {}
+    for event in sorted(events, key=lambda item: item["seq"]):
+        if event["event_type"] != "pdp.evaluated":
+            continue
+        require(event.get("pdp_engine") == "cedar", "unexpected decision engine")
+        decision = event["authorization"]
+        require(decision["verdict"] == event["decision"] and
+                decision["reason_code"] == event["reason_code"] and
+                decision["decision_id"] == event["decision_id"], "inconsistent Cedar decision")
+        require(set(decision["evaluated_policy_revisions"]) <= revisions and
+                set(decision["firing_policy_ids"]) <= revisions | {"grant", "mandatory@1"},
+                "unrecognized Cedar policy revision")
+        decisions.setdefault((event["request_id"], event["surface"]), []).append(decision)
+
+    seen = set()
+    for frame in frames:
+        capture = frame["capture"]
+        response = response_json(frame)
+        if capture["kind"] == "owner":
+            if response.get("state") != "TASK_STATE_COMPLETED":
+                continue
+            request_id, expected = response["request_id"], ["allow"]
+        else:
+            request = json.loads(capture["request"]["body"])
+            if request["method"] != "SendMessage" or capture["response"]["status"] == 401:
+                continue
+            data = request["params"]["message"]["parts"][0]["data"]
+            request_id = data["request_id"]
+            if request_id in seen:
+                continue  # A business retry returns a receipt without another authorization.
+            seen.add(request_id)
+            if capture["response"]["status"] == 403:
+                expected = ["deny"]
+            elif response["result"]["task"]["status"]["state"] == "TASK_STATE_AUTH_REQUIRED":
+                expected = ["deny", "step_up"] if "jit_grant" in data else ["step_up"]
+            else:
+                expected = ["allow"]
+        recorded = decisions.pop((request_id, capture["kind"]), [])
+        require([d["verdict"] for d in recorded] == expected, f"{frame['beat']}: Cedar verdict mismatch")
+        bound = recorded[-1]["mandatory_bounds"]["max_artifact_ttl"]
+        if "ttl-clamp@1" in recorded[-1]["firing_policy_ids"]:
+            artifact = response.get("artifact") or response["result"]["task"]["artifacts"][0]["parts"][0]["data"]
+            require(bound == 30 and 0 < artifact["ttl_seconds"] <= bound, "Cedar link lifetime mismatch")
+    require(not decisions, "unexpected extra Cedar evaluations")
 
 
 def validate_finbrief(trace, cartridge_path):
@@ -349,6 +413,7 @@ def main():
                 validator = validators.get(path.name, validate_generic)
                 validator(trace, path / "cartridge.json")
                 validate_declared_invocations(trace, path)
+                validate_cedar(trace, path)
                 verify_signatures(args.signature_verifier, path / "trace.json")
             print(f"PASS {path.name} ({'metadata' if args.metadata_only else 'recorded trace'})")
         except (ValueError, OSError, KeyError, TypeError, jsonschema.ValidationError) as error:

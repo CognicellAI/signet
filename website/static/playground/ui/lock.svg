@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="244" height="192" viewBox="0 0 244 192">
+<defs>
+<linearGradient id="rim"><stop stop-color="#26f6ff"/><stop offset=".35" stop-color="#1576a4"/><stop offset=".57" stop-color="#81fdff"/><stop offset="1" stop-color="#0bbdcf"/></linearGradient>
+<linearGradient id="slab" x2="0.8" y2="1"><stop stop-color="#103a55"/><stop offset=".5" stop-color="#092038"/><stop offset="1" stop-color="#145879"/></linearGradient>
+<linearGradient id="edge"><stop stop-color="#0b7c99"/><stop offset=".48" stop-color="#0a405e"/><stop offset=".51" stop-color="#146683"/><stop offset="1" stop-color="#062237"/></linearGradient>
+<linearGradient id="metal"><stop stop-color="#3bbbbf"/><stop offset=".14" stop-color="#afffff"/><stop offset=".38" stop-color="#38eef2"/><stop offset=".78" stop-color="#0ebacd"/><stop offset="1" stop-color="#13f6fa"/></linearGradient>
+<linearGradient id="face" x2="0.85" y2="1"><stop stop-color="#9fffff"/><stop offset=".42" stop-color="#25f3f2"/><stop offset="1" stop-color="#00adce"/></linearGradient>
+<filter id="halo" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="5"/></filter>
+<path id="plane" d="M43 111 114 79Q122 75 130 79L201 111Q210 115 201 120L130 152Q122 156 114 152L43 120Q34 115 43 111Z"/>
+<g id="deck">
+<path d="M39 115v7q0 3 5 6l70 32q8 4 16 0l70-32q5-3 5-6v-7" fill="url(#edge)" stroke="#10b8d0" stroke-width=".8"/>
+<use href="#plane" fill="url(#slab)" stroke="url(#rim)" stroke-width="1.4"/>
+<path d="M54 124l48 22M141 146l48-22" stroke="#14ecff" stroke-dasharray="2 4" stroke-opacity=".72"/>
+</g>
+</defs>
+<use href="#deck" y="24" opacity=".62"/>
+<use href="#deck" y="12" opacity=".83"/>
+<use href="#deck"/>
+<use href="#plane" transform="translate(122 115) scale(.84) translate(-122 -115)" fill="#0d354d" stroke="#1595ac" stroke-width=".8"/>
+<path d="M51 115h141M122 83v65M84 100l77 32M161 100l-77 32" stroke="#19ddec" stroke-width=".6" opacity=".6"/>
+<ellipse cx="122" cy="114" rx="47" ry="16" fill="#0af3ff" opacity=".7" filter="url(#halo)"/>
+<g transform="translate(0 -5)">
+<path d="M101 77V50a21 21 0 0 1 42 0v27" fill="none" stroke="#007584" stroke-width="14"/>
+<path d="M101 74V48a21 21 0 0 1 42 0v26" fill="none" stroke="url(#metal)" stroke-width="11"/>
+<path d="M98 70V47a24 24 0 0 1 39-18" fill="none" stroke="#e2ffff" stroke-width="2" opacity=".8"/>
+<rect x="83" y="65" width="78" height="58" rx="11" fill="#047d9d" stroke="#15d7db"/>
+<rect x="83" y="60" width="78" height="58" rx="10" fill="url(#face)" stroke="#99ffff" stroke-width="1.3"/>
+<path d="M85 83V70q0-8 9-8h53" stroke="#eaffff" stroke-width="1.7" fill="none"/>
+<path d="M118 91a8 8 0 1 1 8 0l2 11h-12Z" fill="#073049" stroke="#61fafa"/>
+</g></svg>

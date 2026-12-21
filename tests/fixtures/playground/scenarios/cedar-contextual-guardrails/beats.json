@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "beats": [
+    {
+      "id": "clamped-read",
+      "title": "Limit the link to 30 seconds",
+      "action": "invoke",
+      "args": {
+        "bucket": "ops-audit",
+        "key": "exports/daily-log.csv"
+      },
+      "expect": {
+        "state": "TASK_STATE_COMPLETED",
+        "max_ttl_secs": 30
+      },
+      "explain": "The grant covers the daily log. The Cedar rule caps the lifetime of the signed URL at 30 seconds."
+    },
+    {
+      "id": "narrow-only-proof",
+      "title": "Reject a different file",
+      "action": "invoke",
+      "args": {
+        "bucket": "ops-audit",
+        "key": "exports/secrets-backup.csv"
+      },
+      "expect": {
+        "http_status": 403
+      },
+      "explain": "A Cedar policy that limits link lifetime cannot grant access to a backup outside the approved scope."
+    },
+    {
+      "id": "promote-to-production",
+      "title": "Switch to production",
+      "action": "set_wallet_label",
+      "labels": {
+        "environment": "production"
+      },
+      "expect": {
+        "reason_code": "production_access"
+      },
+      "explain": "The owner sets environment=production on the wallet. The grant stays the same."
+    },
+    {
+      "id": "production-step-up",
+      "title": "Require production approval",
+      "action": "invoke",
+      "args": {
+        "bucket": "ops-audit",
+        "key": "exports/daily-log.csv"
+      },
+      "expect": {
+        "state": "TASK_STATE_AUTH_REQUIRED",
+        "reason_code": "production_access"
+      },
+      "explain": "The production label triggers a step-up. Signet waits for the owner before releasing a link."
+    },
+    {
+      "id": "enable-change-freeze",
+      "title": "Activate the change freeze",
+      "action": "set_wallet_label",
+      "labels": {
+        "environment": "production",
+        "change_freeze": "active"
+      },
+      "expect": {
+        "reason_code": "change_freeze_active"
+      },
+      "explain": "The owner sets change_freeze=active on the wallet."
+    },
+    {
+      "id": "blocked-by-freeze",
+      "title": "Deny access during the freeze",
+      "action": "invoke",
+      "args": {
+        "bucket": "ops-audit",
+        "key": "exports/daily-log.csv"
+      },
+      "expect": {
+        "http_status": 403,
+        "reason_code": "change_freeze_active"
+      },
+      "explain": "The freeze blocks the read even when the production rule would allow owner review."
+    }
+  ],
+  "narration": {
+    "production-step-up-approval": {
+      "title": "Approve the production read",
+      "explain": "The owner approves this request. The 30-second limit still applies."
+    },
+    "security-events": {
+      "explain": "Inspect the original events for the grant, approval and denial."
+    }
+  }
+}

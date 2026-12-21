@@ -1,334 +1,1112 @@
-import React, {useEffect, useState} from 'react';
-import Layout from '@theme/Layout';
+import React, {useEffect, useRef, useState} from 'react';
+import Head from '@docusaurus/Head';
 import useBaseUrl from '@docusaurus/useBaseUrl';
-import styles from './playground.module.css';
+import {scenarios, refund, send} from '../playground/scenarios';
+import type {Action, Grant, Scenario} from '../playground/scenarios';
+import {amount, execute, fresh, grantFor, grantKey, invalid, usageFor, usd} from '../playground/simulator';
+import type {Session, Entry, Settings} from '../playground/simulator';
+import s from './playground.module.css';
 
-type Scope = {target: Record<string, unknown>; limit_calls: number; budget_max?: number | null; expires_in: number; step_up: boolean};
-type Scenario = {operation: string; title: string; domain: string; description: string; actors: {agent: string; owner: string}; initial_grant: Scope; additional_grants?: (Scope & {operation: string})[]};
-type Capture = {kind: string; request?: {body: string; headers: Record<string, string>}; response: {status: number; body: string}};
-type Frame = {beat: string; capture: Capture};
-type Trace = {status: string; signet_version: string; frames: Frame[]; provider_response?: unknown; projected_response?: unknown};
-type Entry = {slug: string; scenario: Scenario};
-type LoadState = {kind: 'loading'} | {kind: 'error'; message: string} | {kind: 'ready'; entries: Entry[]};
-type PolicyDoc = {id: string; file: string; source: string};
-type BootstrapFile = {policies?: {id: string; file: string}[]};
-type TraceState = {kind: 'loading'} | {kind: 'error'; message: string} | {kind: 'ready'; trace: Trace; narration: Record<string, Narration>; policies: PolicyDoc[]};
-type BeatsFile = {beats: {id: string; title: string; explain?: string}[]; narration?: Record<string, Narration>};
-type Narration = {title?: string; explain: string};
-
-function outcome(frame: Frame): 'ok' | 'paused' | 'warn' | 'deny' | 'neutral' {
-  if (frame.capture.response.status === 403) return 'deny';
-  if (frame.capture.response.status === 401) return 'warn';
-  try {
-    const body = JSON.parse(frame.capture.response.body);
-    const task = body?.result?.task ?? body?.task;
-    if (task?.status?.state === 'TASK_STATE_AUTH_REQUIRED') return 'paused';
-    if (body?.state === 'TASK_STATE_COMPLETED') return 'ok';
-  } catch { /* owner-api frames may not be JSON */ }
-  return frame.capture.response.status < 400 ? 'ok' : 'neutral';
+function Icon({name}: {name: string}) {
+  const file = useBaseUrl('/playground/ui/icons.svg');
+  return (
+    <svg
+      aria-hidden="true"
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <use href={file + '#' + name} />
+    </svg>
+  );
 }
 
-function pretty(value: unknown): string {
-  if (typeof value === 'string') {
-    try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; }
-  }
-  return JSON.stringify(value, null, 2);
-}
-function label(beat: string): string { return beat.replace(/-/g, ' ').replace(/^./, c => c.toUpperCase()); }
-async function readJson<T>(url: string): Promise<T> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Could not load scenario (${response.status}).`);
-  return response.json() as Promise<T>;
-}
-
+const sections = ['Playground', 'Approvals', 'Audit log', 'Policies'] as const;
+type Section = (typeof sections)[number];
 export default function Playground() {
-  const root = useBaseUrl('/playground/scenarios/');
-  const [state, setState] = useState<LoadState>({kind: 'loading'});
-  const [selected, setSelected] = useState('');
-  const [traceState, setTraceState] = useState<TraceState>({kind: 'loading'});
-  const [step, setStep] = useState(0);
+  const [selected, setSelected] = useState(scenarios[0].id);
+  const scenario = scenarios.find((x) => x.id === selected)!;
+  const [sessions, setSessions] = useState<Record<string, Session>>(() =>
+    Object.fromEntries(scenarios.map((x) => [x.id, fresh()])),
+  );
+  const [section, setSection] = useState<Section>('Playground');
+  const [theme, setTheme] = useState('dark');
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const index = await readJson<{scenarios: string[]}>(`${root}index.json`);
-      if (!Array.isArray(index.scenarios) || !index.scenarios.length || index.scenarios.some(slug => !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))) throw new Error('No valid scenario is available.');
-      const entries = await Promise.all(index.scenarios.map(async slug => ({slug, scenario: await readJson<Scenario>(`${root}${slug}/cartridge.json`)})));
-      if (!cancelled) { setState({kind: 'ready', entries}); setSelected(entries[0].slug); }
-    })().catch(error => {
-      if (!cancelled) setState({kind: 'error', message: error instanceof Error ? error.message : 'Unable to load the walkthrough.'});
-    });
-    return () => { cancelled = true; };
-  }, [root]);
-  useEffect(() => {
-    if (!selected) return;
-    let cancelled = false;
-    setTraceState({kind: 'loading'});
-    setStep(0);
-    Promise.all([
-      readJson<Trace>(`${root}${selected}/trace.json`),
-      fetch(`${root}${selected}/beats.json`).then(r => r.ok ? r.json() as Promise<BeatsFile> : {beats: []} as BeatsFile),
-      fetch(`${root}${selected}/bootstrap.json`).then(r => r.ok ? r.json() as Promise<BootstrapFile> : {} as BootstrapFile),
-    ]).then(async ([trace, beatsFile, bootstrapFile]) => {
-      if (!Array.isArray(trace.frames) || !trace.frames.length) throw new Error('The recorded walkthrough is empty.');
-      const narration: Record<string, Narration> = {};
-      for (const beat of beatsFile.beats ?? []) narration[beat.id] = beat.explain ? {title: beat.title, explain: beat.explain} : {explain: beat.title};
-      for (const [id, item] of Object.entries(beatsFile.narration ?? {})) narration[id] = {...narration[id], ...item};
-      const policies: PolicyDoc[] = (await Promise.all((bootstrapFile.policies ?? []).map(async pol => {
-        try {
-          const response = await fetch(`${root}${selected}/${pol.file}`);
-          if (!response.ok) return null;
-          return {id: pol.id, file: pol.file, source: (await response.text()).trim()};
-        } catch { return null; }
-      }))).filter((item): item is PolicyDoc => item !== null);
-      if (!cancelled) setTraceState({kind: 'ready', trace, narration, policies});
-    }).catch(error => {
-      if (!cancelled) setTraceState({kind: 'error', message: error instanceof Error ? error.message : 'Unable to load the walkthrough.'});
-    });
-    return () => { cancelled = true; };
-  }, [root, selected]);
-  const entry = state.kind === 'ready' ? state.entries.find(item => item.slug === selected) : undefined;
-  return <Layout title="Playground" description="Explore a recorded Signet wallet exchange">
-    <main className={styles.page}>
-      <header className={styles.intro}><p className={styles.eyebrow}>SIGNET / PLAYGROUND</p><h1>Watch a wallet make the call.</h1><p>Follow a real recorded exchange between an external agent and an owner-controlled wallet. Signet uses no language model to make authorization decisions.</p></header>
-      <div className={styles.banner} role="status"><strong>{traceState.kind === 'ready' && traceState.trace.status === 'ci-recorded' ? 'CI-RECORDED TRACE' : 'LOCAL RECORDED TRACE'}</strong><span> · Demo credentials only · No live wallet is contacted</span></div>
-      {state.kind === 'loading' && <p>Loading the recorded walkthrough…</p>}
-      {state.kind === 'error' && <p role="alert">{state.message}</p>}
-      {state.kind === 'ready' && <div className={styles.picker}><label htmlFor="scenario">Scenario</label><select id="scenario" value={selected} onChange={event => setSelected(event.target.value)}>{state.entries.map(entry => <option key={entry.slug} value={entry.slug}>{entry.scenario.title}</option>)}</select></div>}
-      {traceState.kind === 'loading' && <p>Loading the recorded walkthrough…</p>}
-      {traceState.kind === 'error' && <p role="alert">{traceState.message}</p>}
-      {entry && traceState.kind === 'ready' && <Walkthrough scenario={entry.scenario} trace={traceState.trace} narration={traceState.narration} policies={traceState.policies} step={step} setStep={setStep} />}
-    </main>
-  </Layout>;
+    setTheme(document.documentElement.dataset.theme || 'dark');
+    try {
+      const saved = localStorage.getItem('signet-playground-theme');
+      if (saved) setTheme(saved);
+    } catch {
+      /* Storage is optional for playback. */
+    }
+  }, []);
+  const home = useBaseUrl('/');
+  const brand = useBaseUrl('/img/cognicellai-logo.svg');
+  return (
+    <div className={s.page} data-palette={theme}>
+      <Head>
+        <title>Playground | Signet</title>
+        <meta
+          name="description"
+          content="Try simulated agent requests, change grant limits and review decisions in your browser."
+        />
+      </Head>
+      <header className={s.header}>
+        <div className={s.wrap}>
+          <a href={home} className={s.brand}>
+            <img src={brand} alt="" />
+            Signet
+          </a>
+          <nav aria-label="Playground views">
+            {sections.map((name) => (
+              <button
+                key={name}
+                aria-current={name === section ? 'page' : undefined}
+                onClick={() => setSection(name)}
+              >
+                {name}
+              </button>
+            ))}
+          </nav>
+          <div className={s.themes}>
+            {['light', 'dark'].map((mode) => (
+              <button
+                key={mode}
+                aria-label={mode + ' theme'}
+                aria-pressed={theme === mode}
+                onClick={() => {
+                  setTheme(mode);
+                  try {
+                    localStorage.setItem('signet-playground-theme', mode);
+                  } catch {
+                    /* Keep the preference in memory. */
+                  }
+                }}
+              >
+                <Icon name={mode === 'light' ? 'sun' : 'moon'} />
+              </button>
+            ))}
+          </div>
+        </div>
+      </header>
+      <main className={s.wrap} id="playground">
+        <Console
+          key={selected}
+          scenario={scenario}
+          session={sessions[selected]}
+          save={(session) => setSessions((old) => ({...old, [selected]: session}))}
+          section={section}
+          change={setSection}
+          switchTo={(id) => {
+            setSelected(id);
+            setSection('Playground');
+          }}
+        />
+      </main>
+      <footer className={s.wrap}>
+        <span>
+          <Icon name="shield-check" />
+          Browser simulation · No real credentials or provider calls
+        </span>
+        <span>Changes last until you reload this page</span>
+      </footer>
+    </div>
+  );
 }
-
-type SecurityEvent = {event_type?: string; outcome?: string; reason_code?: string | null; request_id?: string | null; task_id?: string | null};
-type WalletStepState = {
-  callsUsed: Record<string, number>;
-  budgetUsed: Record<string, number>;
-  walletLabels: Record<string, string>;
-  decisionTitle: string;
-  decisionTone: 'ok' | 'warn' | 'deny' | 'neutral';
-  matchedEvent?: SecurityEvent;
-  eventCount: number;
+const panels = ['Decision', 'Cedar', 'A2A request', 'Provider', 'Events'] as const;
+type Panel = (typeof panels)[number];
+const tones = {
+  Allowed: 'ok',
+  Approved: 'ok',
+  Denied: 'deny',
+  Pending: 'warn',
+  Updated: 'neutral',
+  Drafted: 'neutral',
+  Cached: 'neutral',
+  Ready: 'neutral',
+} as const;
+const icons = {
+  Allowed: 'circle-check',
+  Approved: 'circle-check',
+  Denied: 'ban',
+  Pending: 'clock-3',
+  Updated: 'shield-check',
+  Drafted: 'file-text',
+  Cached: 'rotate-ccw',
+  Ready: 'play',
 };
-
-function parseJson(text: string): Record<string, any> | null {
-  try {
-    const parsed = JSON.parse(text);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch { return null; }
-}
-
-function frameMeta(frame: Frame) {
-  const reqBody = frame.capture.request ? parseJson(frame.capture.request.body) : null;
-  const data = reqBody?.params?.message?.parts?.[0]?.data;
-  const resBody = parseJson(frame.capture.response.body);
-  const task = resBody?.result?.task ?? resBody?.result;
-  const taskId: string | undefined = typeof task?.id === 'string' ? task.id : typeof resBody?.id === 'string' ? resBody.id : undefined;
-  const taskState: string | undefined = task?.status?.state ?? resBody?.state;
-  const amountCents: number | undefined = typeof data?.args?.amount_cents === 'number' ? data.args.amount_cents : undefined;
-  return {
-    requestId: typeof data?.request_id === 'string' ? data.request_id : undefined,
-    op: typeof data?.op === 'string' ? data.op : undefined,
-    amountCents,
-    taskId,
-    taskState,
-    resBody,
-  };
-}
-
-function deriveWalletState(frames: Frame[], step: number): WalletStepState {
-  const callsUsed: Record<string, number> = {};
-  const budgetUsed: Record<string, number> = {};
-  const walletLabels: Record<string, string> = {};
-  const taskMeta = new Map<string, {op?: string; amountCents?: number}>();
-  const completedTasks = new Set<string>();
-
-  for (let i = 0; i <= step && i < frames.length; i++) {
-    const meta = frameMeta(frames[i]);
-    if (meta.taskId && meta.op && !taskMeta.has(meta.taskId)) {
-      taskMeta.set(meta.taskId, {op: meta.op, amountCents: meta.amountCents});
-    }
-    const labels = meta.resBody?.authorization?.wallet_labels;
-    if (labels && typeof labels === 'object') {
-      for (const [k, v] of Object.entries(labels)) {
-        if (typeof v === 'string') walletLabels[k] = v;
-      }
-    }
-    if (meta.taskId && meta.taskState === 'TASK_STATE_COMPLETED' && !completedTasks.has(meta.taskId)) {
-      completedTasks.add(meta.taskId);
-      const origin = taskMeta.get(meta.taskId);
-      const op = meta.op ?? origin?.op;
-      const amt = meta.amountCents ?? origin?.amountCents;
-      if (op) {
-        callsUsed[op] = (callsUsed[op] ?? 0) + 1;
-        if (typeof amt === 'number') budgetUsed[op] = (budgetUsed[op] ?? 0) + amt;
-      }
-    }
+function Console({
+  scenario,
+  session,
+  save,
+  section,
+  change,
+  switchTo,
+}: {
+  scenario: Scenario;
+  session: Session;
+  save: (v: Session) => void;
+  section: Section;
+  change: (v: Section) => void;
+  switchTo: (id: string) => void;
+}) {
+  const {steps} = scenario;
+  const {log, pending, settings} = session;
+  const [index, setIndex] = useState(() => log.at(-1)?.step ?? 0);
+  const [selection, setSelection] = useState<number | undefined>(() => log.at(-1)?.seq);
+  const [draft, setDraft] = useState<Action>(steps[index]);
+  const [playing, setPlaying] = useState(false);
+  const [panel, setPanel] = useState<Panel>('Decision');
+  const [filter, setFilter] = useState('All');
+  const [info, setInfo] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  const activity = useRef<HTMLDivElement>(null);
+  const entry = log.find((e) => e.seq === selection);
+  const action = entry?.action ?? draft;
+  const overview = section === 'Playground';
+  const [generation, resetInputs] = useState(0);
+  const next = entry ? index + 1 : index;
+  const finished = next >= steps.length;
+  const isPending = !!pending && pending.seq === entry?.seq;
+  const stepsWithResults = steps.map((step, i) => ({
+    step,
+    i,
+    event: log
+      .slice()
+      .reverse()
+      .find((e) => e.step === i),
+  }));
+  const history = log
+    .filter((e) =>
+      section === 'Approvals' ? e.review || e.status === 'Pending' : filter === 'All' || filter === e.status,
+    )
+    .slice()
+    .reverse();
+  const rows = overview
+    ? stepsWithResults
+    : history.map((event) => ({step: event.action, i: event.step, event}));
+  const agents = Array.from(new Set(scenario.grants.map((g) => g.agent)));
+  function preset(i: number) {
+    const step = steps[i];
+    return step.op === send && !step.kind && steps[i - 1]?.kind === 'draft' && session.draft
+      ? {...step, args: session.draft}
+      : step;
   }
-
-  const eventsFrame = frames.find(item => item.beat === 'security-events');
-  const allEvents: SecurityEvent[] = Array.isArray(parseJson(eventsFrame?.capture.response.body ?? '')?.events)
-    ? (parseJson(eventsFrame!.capture.response.body)!.events as SecurityEvent[])
-    : [];
-
-  const current = frames[step];
-  const curMeta = frameMeta(current);
-  const curOutcome = outcome(current);
-  let matchedEvent: SecurityEvent | undefined;
-  let decisionTitle = 'Allowed';
-  let decisionTone: 'ok' | 'warn' | 'deny' | 'neutral' = curOutcome === 'paused' ? 'warn' : curOutcome;
-
-  if (current.beat === 'security-events') {
-    decisionTitle = `${allEvents.length} audit events exported`;
-    decisionTone = 'neutral';
-  } else if (curMeta.resBody?.authorization?.wallet_labels) {
-    decisionTitle = 'Wallet labels updated';
-    decisionTone = (walletLabels.incident === 'active' || walletLabels.change_freeze === 'active') ? 'deny' : 'warn';
-  } else if (current.beat === 'tamper-body') {
-    matchedEvent = allEvents.find(e => e.reason_code === 'digest_mismatch');
-    decisionTitle = 'Rejected · tampered body';
-    decisionTone = 'deny';
-  } else if (current.beat === 'replay-proof') {
-    matchedEvent = allEvents.find(e => e.reason_code === 'replay_jti');
-    decisionTitle = 'Rejected · replayed proof';
-    decisionTone = 'deny';
-  } else if (current.beat === 'expired-link') {
-    matchedEvent = allEvents.find(e => e.event_type === 'task.expired_view');
-    decisionTitle = 'Expired · URL redacted';
-    decisionTone = 'warn';
-  } else if (current.beat === 'expired-retry' || current.beat === 'network-retry') {
-    matchedEvent = allEvents.find(e => e.event_type === 'task.idempotent_replay' && (!curMeta.requestId || e.request_id === curMeta.requestId));
-    decisionTitle = current.beat === 'expired-retry' ? 'Cached expired task · no re-mint' : 'Idempotent replay · cached receipt';
-    decisionTone = 'ok';
-  } else if (current.capture.kind === 'owner' && (current.beat === 'owner-approval' || current.beat.endsWith('-approval'))) {
-    matchedEvent = allEvents.find(e => e.event_type === 'task.approved' && (!curMeta.taskId || e.task_id === curMeta.taskId));
-    decisionTitle = 'Owner approved · executed';
-    decisionTone = 'ok';
-  } else if (curOutcome === 'paused') {
-    matchedEvent = allEvents.find(e => e.request_id === curMeta.requestId && e.outcome === 'step_up')
-      ?? allEvents.find(e => e.event_type === 'task.auth_required' && e.request_id === curMeta.requestId);
-    decisionTitle = 'Paused · awaiting owner';
-    decisionTone = 'warn';
-  } else if (curOutcome === 'deny') {
-    matchedEvent = allEvents.find(e => e.request_id === curMeta.requestId && e.outcome === 'deny' && e.reason_code && e.reason_code !== 'allow')
-      ?? allEvents.find(e => e.request_id === curMeta.requestId && e.outcome === 'denied');
-    decisionTitle = 'Denied by wallet';
-    decisionTone = 'deny';
-  } else if (curOutcome === 'warn') {
-    matchedEvent = allEvents.find(e => e.event_type === 'a2a.auth_rejected');
-    decisionTitle = 'Rejected at perimeter';
-    decisionTone = 'deny';
-  } else {
-    matchedEvent = allEvents.find(e => e.event_type === 'task.completed' && (!curMeta.taskId || e.task_id === curMeta.taskId))
-      ?? allEvents.find(e => e.request_id === curMeta.requestId);
-    decisionTitle = 'Allowed within grant';
-    decisionTone = 'ok';
+  function choose(i: number, event?: Entry) {
+    setPlaying(false);
+    resetInputs((n) => n + 1);
+    setIndex(i);
+    setSelection(event?.seq);
+    setDraft(event?.action ?? preset(i));
+    setPanel('Decision');
   }
-
-  return {callsUsed, budgetUsed, walletLabels, decisionTitle, decisionTone, matchedEvent, eventCount: allEvents.length};
-}
-
-function formatCents(cents: number): string {
-  return `$${(cents / 100).toFixed(2)}`;
-}
-
-const HEADER_GLOSSARY: [string, string][] = [
-  ['a2a-target-did', 'Binds the request to this wallet DID so it cannot be forwarded to another wallet.'],
-  ['content-digest', 'SHA-256 of the exact request body below — changing a single byte breaks verification.'],
-  ['signature-input', 'Lists the signed headers, the caller’s did:webvh key ID, a single-use nonce, and a ≤120 s window.'],
-  ['signature', 'Ed25519 signature verified against the caller’s DID history before any policy or grant runs.'],
-];
-
-function policyTriggered(policy: PolicyDoc, walletState: WalletStepState, frame: Frame): boolean {
-  const reason = walletState.matchedEvent?.reason_code;
-  if (reason && reason !== 'allow' && policy.source.includes(`"${reason}"`)) return true;
-  const meta = frameMeta(frame);
-  const artifact = meta.resBody?.result?.task?.artifacts?.[0]?.parts?.[0]?.data ?? meta.resBody?.artifact;
-  if (typeof artifact?.ttl_seconds === 'number' && artifact.ttl_seconds < 60 && policy.source.includes('max_ttl_secs')) return true;
-  return false;
-}
-
-function Walkthrough({scenario, trace, narration, policies, step, setStep}: {scenario: Scenario; trace: Trace; narration: Record<string, Narration>; policies: PolicyDoc[]; step: number; setStep: (step: number) => void}) {
-  const frame = trace.frames[step];
-  const said = (id: string): Narration => narration[id] ?? {explain: ''};
-  const outcomeOf = outcome(frame);
-  const walletState = deriveWalletState(trace.frames, step);
-  const nextIsApproval = step + 1 < trace.frames.length && (trace.frames[step + 1].beat === 'owner-approval' || trace.frames[step + 1].beat.endsWith('-approval'));
-  const approval = trace.frames.find(item => item.beat === 'owner-approval' || item.beat.endsWith('-approval'));
-  const events = trace.frames.find(item => item.beat === 'security-events');
-  const allGrants: (Scope & {operation: string})[] = [{operation: scenario.operation, ...scenario.initial_grant}, ...(scenario.additional_grants ?? [])];
-  return <>
-    <div className={styles.scenarioHeading}><div><p className={styles.eyebrow}>{scenario.domain}</p><h2>{scenario.title}</h2><p>{scenario.description}</p></div><span>{trace.signet_version}</span></div>
-    <div className={styles.console}>
-      <section className={styles.panel} aria-labelledby="agent-title"><div className={styles.panelTitle}><span>01</span><h3 id="agent-title">External agent</h3></div><p className={styles.muted}>{scenario.actors.agent} · recorded actions</p>
-        <ol className={styles.steps}>{trace.frames.map((item, index) => {
-          const kind = outcome(item);
-          return <li key={`${item.beat}-${index}`}><button type="button" aria-current={index === step ? 'step' : undefined} onClick={() => setStep(index)}><span className={`${styles.dot} ${styles[`dot_${kind}`]}`} aria-hidden="true" /><span>{String(index + 1).padStart(2, '0')}</span>{said(item.beat).title ?? label(item.beat)}</button></li>;
-        })}</ol>
-        <p className={styles.legend}><span className={`${styles.dot} ${styles.dot_ok}`} /> allowed · <span className={`${styles.dot} ${styles.dot_paused}`} /> paused for owner · <span className={`${styles.dot} ${styles.dot_deny}`} /> denied</p>
-      </section>
-      <section className={styles.panel} aria-labelledby="wire-title"><div className={styles.panelTitle}><span>02</span><h3 id="wire-title">Wire inspector</h3></div>
-        <div className={styles.current}><div><p className={styles.eyebrow}>STEP {step + 1} / {trace.frames.length}</p><h4>{said(frame.beat).title ?? label(frame.beat)}</h4></div><span className={`${styles.status} ${styles[`status_${outcomeOf === 'paused' ? 'warn' : outcomeOf}`]}`}>{outcomeOf === 'paused' ? 'HTTP 200 · paused for owner' : `HTTP ${frame.capture.response.status}`}</span></div>
-        {said(frame.beat).explain && <p className={styles.explain}>{said(frame.beat).explain}</p>}
-        {outcomeOf === 'paused' && <div className={styles.pauseCallout}><span>Task paused (<code>TASK_STATE_AUTH_REQUIRED</code>) — waiting for the owner before any upstream call runs.</span>{nextIsApproval && <button type="button" onClick={() => setStep(step + 1)}>See owner approval →</button>}</div>}
-        {frame.capture.request ? <>
-          <h5>Signed request headers</h5>
-          <pre>{pretty(frame.capture.request.headers)}</pre>
-          <details className={styles.glossary}><summary>What these headers prove</summary><dl>{HEADER_GLOSSARY.filter(([key]) => Object.hasOwn(frame.capture.request!.headers, key)).map(([key, text]) => <div key={key}><dt>{key}</dt><dd>{text}</dd></div>)}</dl></details>
-          <h5>Exact request body</h5>
-          <pre>{pretty(frame.capture.request.body)}</pre>
-        </> : <p className={styles.muted}>This step was sent directly to the loopback Owner Control API (<code>/api/v1</code>).</p>}
-        <h5>Response</h5><pre>{pretty(frame.capture.response.body)}</pre>
-        {trace.provider_response != null && trace.projected_response != null && <details className={styles.diffBox}><summary>Provider response and wallet output <span className={styles.diffHint}>· see stripped fields</span></summary><div className={styles.diff}><div><h5>Demo provider response</h5><pre>{pretty(trace.provider_response)}</pre></div><div><h5>Wallet output</h5><pre>{pretty(trace.projected_response)}</pre></div></div></details>}
-        <div className={styles.navigation}><button type="button" disabled={step === 0} onClick={() => setStep(step - 1)}>Previous</button><button type="button" disabled={step === trace.frames.length - 1} onClick={() => setStep(step + 1)}>Next step →</button></div>
-      </section>
-      <section className={styles.panel} aria-labelledby="owner-title"><div className={styles.panelTitle}><span>03</span><h3 id="owner-title">Owner wallet</h3></div><p className={styles.muted}>{scenario.actors.owner} · step {step + 1} state</p>
-        <div className={`${styles.decisionCard} ${styles[`decision_${walletState.decisionTone}`]}`}>
-          <p className={styles.eyebrow}>DECISION AT THIS STEP</p>
-          <p className={styles.decisionTitle}>{walletState.decisionTitle}</p>
-          {walletState.matchedEvent && <div className={styles.eventMeta}><code>{walletState.matchedEvent.event_type}</code>{walletState.matchedEvent.reason_code && <> · <code>{walletState.matchedEvent.reason_code}</code></>}</div>}
-          {walletState.walletLabels.incident === 'active' && <p className={styles.killBadge}>KILL SWITCH ACTIVE · incident=active</p>}
-          {walletState.walletLabels.change_freeze === 'active' && <p className={styles.killBadge}>CHANGE FREEZE ACTIVE · change_freeze=active</p>}
-          {Object.entries(walletState.walletLabels).filter(([k, v]) => !((k === 'incident' || k === 'change_freeze') && v === 'active')).length > 0 && <div className={styles.labelPills}>{Object.entries(walletState.walletLabels).filter(([k, v]) => !((k === 'incident' || k === 'change_freeze') && v === 'active')).map(([k, v]) => <span key={k} className={styles.labelPill}>{k}={v}</span>)}</div>}
+  function show(name: string) {
+    setPlaying(false);
+    setInfo(name);
+    dialog.current?.showModal();
+  }
+  function reset() {
+    resetInputs((n) => n + 1);
+    save(fresh());
+    setPlaying(false);
+    setIndex(0);
+    setDraft(steps[0]);
+    setSelection(undefined);
+    setPanel('Decision');
+    setFilter('All');
+    change('Playground');
+  }
+  function run(i: number, a: Action, choice?: 'approve' | 'deny', auto = false) {
+    const updated = execute(scenario, session, i, a, choice);
+    if (updated === session) return;
+    const current = updated.log.at(-1)!;
+    save(updated);
+    setIndex(current.step);
+    setSelection(current.seq);
+    setDraft(current.action);
+    setPanel('Decision');
+    setPlaying(auto && !updated.pending && current.step < steps.length - 1);
+  }
+  function play() {
+    if (playing) {
+      setPlaying(false);
+      return;
+    }
+    if (pending) {
+      choose(pending.step, pending);
+      return;
+    }
+    if (finished) return;
+    run(next, entry ? preset(next) : draft, undefined, true);
+  }
+  useEffect(() => {
+    if (!overview) {
+      setPlaying(false);
+      return;
+    }
+    if (!playing || finished || pending) return;
+    const timer = setTimeout(() => run(next, preset(next), undefined, true), 3000);
+    return () => clearTimeout(timer);
+  }, [playing, overview, index, session, selection]);
+  useEffect(() => {
+    const list = activity.current;
+    if (!overview || !list) return;
+    const current = list.querySelector<HTMLButtonElement>('[aria-current="step"]');
+    if (!current) return;
+    const reveal = () => {
+      const top = current.offsetTop - (list.firstElementChild?.clientHeight ?? 0);
+      const bottom = current.offsetTop + current.offsetHeight;
+      if (top < list.scrollTop) list.scrollTop = top;
+      else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    observer.observe(current);
+    return () => observer.disconnect();
+  }, [overview, index, selection]);
+  const status = entry?.status ?? 'Ready';
+  const busy = !!pending && !isPending;
+  const currentGrant = grantFor(scenario, action);
+  const provider = scenario.grants.find((g) => g.op === action.op)?.provider ?? 'Local';
+  const invalidDraft = invalid(draft);
+  return (
+    <>
+      <div className={s.intro}>
+        <h1>{section}</h1>
+        <div className={s.controls}>
+          <button className={s.secondary} onClick={reset}>
+            <Icon name="rotate-ccw" />
+            Reset
+          </button>
+          {overview && (
+            <button
+              className={s.primary}
+              onClick={play}
+              disabled={isPending || (!pending && (finished || (!entry && invalidDraft)))}
+            >
+              <Icon name={playing ? 'clock-3' : 'play'} />
+              {playing
+                ? 'Pause'
+                : pending
+                  ? 'Review request'
+                  : finished
+                    ? 'Complete'
+                    : next === 0
+                      ? 'Run scenario'
+                      : 'Continue'}
+            </button>
+          )}
         </div>
-        <div className={styles.policySection}>
-          <p className={styles.eyebrow}>RECORDED REGO POLICIES</p>
-          <p className={styles.grantHint}>This recording predates ADR-0019. Current wallets evaluate Cedar policies.</p>
-          {policies.length === 0 ? <p className={styles.grantHint}>Recorded default Rego policy (<code>allow</code> unless grant requires step-up).</p> : policies.map(pol => {
-            const active = policyTriggered(pol, walletState, frame);
-            return <details key={`${pol.id}-${step}-${active}`} open={active} className={`${styles.policyCard} ${active ? styles.policyTriggered : ''}`}>
-              <summary><span><code>{pol.id}</code></span>{active && <span className={styles.triggeredTag}>TRIGGERED</span>}</summary>
-              <pre>{pol.source}</pre>
-            </details>;
+      </div>
+      <div className={s.line}>
+        <label className={s.picker}>
+          <Icon name="blocks" />
+          <select value={scenario.id} aria-label="Scenario" onChange={(e) => switchTo(e.target.value)}>
+            {scenarios.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title}
+              </option>
+            ))}
+          </select>
+          <Icon name="chevron-down" />
+        </label>
+        <button className={s.simulated} onClick={() => show('About this simulation')}>
+          <i />
+          Simulated
+        </button>
+      </div>
+      <p className={s.story}>{scenario.description}</p>
+      {section === 'Policies' ? (
+        <Policies {...{settings, scenario, session}} update={(v) => save({...session, settings: v})} />
+      ) : (
+        <>
+          {overview && <Flow {...{scenario, session, action, entry, provider, show}} />}
+          <div className={s.lower}>
+            <section className={s.panel}>
+              <div className={s.line}>
+                <h2>
+                  {overview
+                    ? 'Scenario activity'
+                    : section === 'Approvals'
+                      ? 'Owner reviews'
+                      : 'Activity history'}
+                </h2>
+                {overview ? (
+                  <button
+                    onClick={() => {
+                      setFilter('All');
+                      change('Audit log');
+                    }}
+                  >
+                    Audit log ({log.length}) <Icon name="chevron-right" />
+                  </button>
+                ) : section === 'Audit log' ? (
+                  <select
+                    aria-label="Filter by decision"
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                  >
+                    {['All', ...Array.from(new Set(log.map((e) => e.status)))].map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <span>{pending ? '1 pending' : 'No pending requests'}</span>
+                )}
+              </div>
+              <div
+                ref={activity}
+                className={s.rows}
+                data-scroll={overview}
+                role="region"
+                aria-label={overview ? 'Scenario steps' : 'History'}
+                tabIndex={0}
+              >
+                <div className={s.row}>
+                  <span>{overview ? 'Step' : 'Event'}</span>
+                  <span>{overview ? 'Action' : 'Request'}</span>
+                  <span>Decision</span>
+                </div>
+                {rows.map(({step, i, event}) => {
+                  const result = event?.status ?? 'Ready';
+                  const active = overview ? index === i : selection === event?.seq;
+                  return (
+                    <button
+                      key={overview ? i : event?.seq}
+                      className={s.row}
+                      aria-current={active ? 'step' : undefined}
+                      onClick={() => {
+                        choose(i, event);
+                        if (section === 'Approvals' && event?.seq === pending?.seq) change('Playground');
+                      }}
+                    >
+                      <span>{String(overview ? i + 1 : event?.seq).padStart(2, '0')}</span>
+                      <span>{event?.action.title ?? step.title}</span>
+                      <span className={s[tones[result]]}>
+                        <Icon name={icons[result]} />
+                        {result}
+                      </span>
+                      <Icon name="chevron-right" />
+                    </button>
+                  );
+                })}
+                {!rows.length && (
+                  <p>
+                    {section === 'Approvals'
+                      ? 'Requests that require review will appear here.'
+                      : 'Run a request to start the audit log.'}
+                  </p>
+                )}
+              </div>
+            </section>
+            <section className={s.panel}>
+              <div className={s.line}>
+                <h2>{isPending ? 'Pending approval' : entry ? 'Selected result' : 'Try an action'}</h2>
+                <small>
+                  Step {index + 1} / {steps.length}
+                </small>
+              </div>
+              <div className={s.step} aria-live="polite">
+                <h3>{action.title}</h3>
+                <p>{entry?.detail ?? action.hint}</p>
+                {entry ? (
+                  <>
+                    <strong className={s[tones[status]]}>
+                      <Icon name={icons[status]} />
+                      {status}
+                    </strong>
+                    {isPending && <Review action={action} />}
+                    {entry.status === 'Pending' && !isPending && (
+                      <p>This request has already been reviewed.</p>
+                    )}
+                  </>
+                ) : (
+                  <Editor
+                    key={generation + '-' + index}
+                    {...{agents, draft}}
+                    update={(v) => {
+                      setPlaying(false);
+                      setDraft(v);
+                    }}
+                  />
+                )}
+              </div>
+              <div className={s.actions}>
+                {isPending ? (
+                  <>
+                    <button className={s.reject} onClick={() => run(index, action, 'deny')}>
+                      Deny
+                    </button>
+                    <button className={s.primary} onClick={() => run(index, action, 'approve')}>
+                      Approve
+                    </button>
+                  </>
+                ) : busy ? (
+                  <button
+                    onClick={() => {
+                      choose(pending!.step, pending);
+                      change('Playground');
+                    }}
+                  >
+                    Review pending request
+                  </button>
+                ) : !overview ? (
+                  <button onClick={() => change('Playground')}>Back to Playground</button>
+                ) : entry ? (
+                  <>
+                    <button
+                      onClick={() => {
+                        choose(index);
+                        setDraft(entry.action);
+                      }}
+                    >
+                      Try again
+                    </button>
+                    {finished ? (
+                      <button onClick={reset}>Start over</button>
+                    ) : (
+                      <button className={s.primary} onClick={() => choose(index + 1)}>
+                        Next step <Icon name="arrow-right" />
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button onClick={() => change('Policies')}>Edit limits</button>
+                    <button className={s.primary} disabled={invalidDraft} onClick={() => run(index, draft)}>
+                      {draft.kind === 'draft'
+                        ? 'Save draft'
+                        : draft.kind === 'incident'
+                          ? 'Activate'
+                          : draft.kind === 'retry'
+                            ? 'Retry'
+                            : 'Execute'}
+                      <Icon name="arrow-right" />
+                    </button>
+                  </>
+                )}
+              </div>
+            </section>
+          </div>
+          <section className={s.panel} aria-label="Decision inspector">
+            <div className={s.tabs}>
+              {panels.map((name) => (
+                <button
+                  key={name}
+                  aria-pressed={panel === name}
+                  onClick={() => {
+                    setPlaying(false);
+                    setPanel(name);
+                  }}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+            <Inspector {...{panel, action, entry, provider, session}} grant={currentGrant} />
+          </section>
+        </>
+      )}
+      <dialog ref={dialog} className={s.dialog} aria-label={info}>
+        <div className={s.line}>
+          <h2>{info}</h2>
+          <button onClick={() => dialog.current?.close()}>Close</button>
+        </div>
+        <p>
+          {info === 'Wallet owner'
+            ? `${scenario.owner} controls grants, incident restrictions and individual reviews.`
+            : info === 'Provider scope'
+              ? `${provider} is a local mock. No message, payment or code change leaves this page.`
+              : info === 'Agent grants'
+                ? `Each operation belongs to a specific agent. A grant held by one agent cannot be borrowed by another.`
+                : info === 'Lock details'
+                  ? 'The simulator checks the caller, allowed target, remaining usage and owner restrictions before returning a mock result.'
+                  : 'These exercises model selected Signet behaviors in your browser. No live wallet, provider, signature verification or Cedar interpreter is running. Use fictional information only.'}
+        </p>
+        {scenario.grants
+          .filter((g) => info !== 'Agent grants' || g.agent === action.agent)
+          .map((g) => (
+            <GrantSummary key={grantKey(g)} grant={g} usage={usageFor(session, g)} settings={settings} />
+          ))}
+      </dialog>
+    </>
+  );
+}
+function Review({action}: {action: Action}) {
+  return (
+    <dl className={s.review}>
+      <dt>Agent</dt>
+      <dd>{action.agent}</dd>
+      {Object.entries(action.args).map(([key, v]) => (
+        <React.Fragment key={key}>
+          <dt>{key === 'amount_cents' ? 'Amount' : key}</dt>
+          <dd>{key === 'amount_cents' ? usd(Number(v)) : String(v)}</dd>
+        </React.Fragment>
+      ))}
+    </dl>
+  );
+}
+function Editor({agents, draft, update}: {agents: string[]; draft: Action; update: (a: Action) => void}) {
+  const keys = draft.op === refund ? ['amount_cents'] : Object.keys(draft.args);
+  function edit(k: string, value: string) {
+    const numeric = typeof draft.args[k] === 'number';
+    const args = {...draft.args, [k]: k === 'amount_cents' ? amount(value) : numeric ? Number(value) : value};
+    update({...draft, args, title: k === 'amount_cents' ? 'Refund ' + usd(Number(args[k])) : draft.title});
+  }
+  if (draft.kind === 'retry' || draft.kind === 'incident') return null;
+  return (
+    <div className={s.form}>
+      {agents.length > 1 && (
+        <label>
+          Agent
+          <select
+            aria-label="Agent"
+            value={draft.agent}
+            onChange={(e) => update({...draft, agent: e.target.value})}
+          >
+            {agents.map((agent) => (
+              <option key={agent}>{agent}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {keys.map((k) => {
+        const name = k === 'amount_cents' ? 'Refund amount (USD)' : k[0].toUpperCase() + k.slice(1);
+        const value = draft.args[k];
+        return (
+          <label key={k}>
+            {name}
+            {k === 'body' || k === 'text' ? (
+              <textarea rows={2} value={value} onChange={(e) => edit(k, e.target.value)} />
+            ) : k === 'amount_cents' ? (
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                defaultValue={Number(value) / 100}
+                onChange={(e) => edit(k, e.target.value)}
+              />
+            ) : (
+              <input
+                type={typeof value === 'number' ? 'number' : 'text'}
+                value={value}
+                onChange={(e) => edit(k, e.target.value)}
+              />
+            )}
+          </label>
+        );
+      })}
+      {invalid(draft) && (
+        <small className={s.deny}>
+          Enter valid values in every field. Use positive amounts with up to two decimal places.
+        </small>
+      )}
+    </div>
+  );
+}
+function Flow({
+  scenario,
+  session,
+  action,
+  entry,
+  provider,
+  show,
+}: {
+  scenario: Scenario;
+  session: Session;
+  action: Action;
+  entry?: Entry;
+  provider: string;
+  show: (title: string) => void;
+}) {
+  const base = useBaseUrl('/playground/ui/');
+  const status = entry?.status ?? 'Ready';
+  const tone = tones[status];
+  const owner = !!entry?.review || status === 'Pending' || status === 'Updated';
+  const grant = grantFor(scenario, action);
+  const settings = entry?.settings ?? session.settings;
+  const usage = entry?.usage ?? (grant ? usageFor(session, grant) : {calls: 0, spent: 0});
+  const used = grant
+    ? grant.op === refund
+      ? usd(usage.spent) + ' of ' + usd(settings.budget)
+      : usage.calls + ' of ' + Math.min(settings.limit, grant.limit) + ' calls'
+    : 'No grant';
+  const local = action.kind === 'draft';
+  const providerCalled = !!entry?.mock;
+  const inbound = !!entry && !entry.review && !local && status !== 'Updated';
+  const cached = status === 'Cached';
+  const key = entry?.seq ?? 0;
+  const members = Array.from(new Set(scenario.grants.map((g) => g.agent)));
+  const providers = Array.from(new Set(scenario.grants.map((g) => g.provider)));
+  return (
+    <section className={s.map} aria-label="Authorization flow" data-tone={tone === 'deny' ? 'bad' : tone}>
+      <div className={s.line}>
+        <h2>Authorization flow</h2>
+        <button onClick={() => show('Lock details')}>
+          Lock details <Icon name="arrow-up-right" />
+        </button>
+      </div>
+      <div className={s.scene}>
+        <div className={s.governance} data-active={owner}>
+          <button className={s.owner} onClick={() => show('Wallet owner')}>
+            <Icon name="shield-check" />
+            {scenario.owner}
+            <span>Wallet owner</span>
+            <Icon name="chevron-right" />
+          </button>
+          <div key={key} className={s.authority} data-direction={status === 'Pending' ? 'up' : 'down'}>
+            <span>
+              {status === 'Pending'
+                ? 'Review requested'
+                : entry?.review
+                  ? status === 'Approved'
+                    ? 'Approval granted'
+                    : 'Review finished'
+                  : settings.incident
+                    ? 'Incident active'
+                    : 'Grants & policies'}
+            </span>
+          </div>
+        </div>
+        <button className={s.node} onClick={() => show('Agent grants')}>
+          <b>
+            <Icon name={action.op === refund ? 'headset' : 'bot'} />
+          </b>
+          <span>
+            {action.agent}
+            <small>{local ? 'Local draft' : used}</small>
+          </span>
+          <Icon name="chevron-right" />
+        </button>
+        <div
+          key={'request' + key}
+          className={s.route}
+          data-active={inbound}
+          data-blocked={status === 'Denied'}
+          data-direction={cached ? 'back' : 'forward'}
+        >
+          <span>
+            {local
+              ? 'Draft only'
+              : cached
+                ? 'Receipt'
+                : status === 'Updated'
+                  ? ''
+                  : entry?.review
+                    ? 'Reviewed request'
+                    : 'Request'}
+          </span>
+          {inbound && <i />}
+        </div>
+        <button className={s.lock} aria-label="Signet lock" onClick={() => show('Lock details')}>
+          <img src={base + 'lock.svg'} alt="" />
+        </button>
+        <div
+          key={'provider' + key}
+          className={s.route}
+          data-active={providerCalled}
+          data-direction="forward"
+          data-output="true"
+        >
+          <span>{providerCalled ? 'API call' : ''}</span>
+          {providerCalled && <i />}
+        </div>
+        <button
+          className={s.node}
+          data-provider={providerCalled ? 'called' : entry ? 'idle' : 'ready'}
+          onClick={() => show('Provider scope')}
+        >
+          {provider === 'Stripe' ? (
+            <img src={base + 'stripe.svg'} alt="" />
+          ) : (
+            <b>
+              <Icon name="server" />
+            </b>
+          )}
+          <span>
+            {provider}
+            <small>{providerCalled ? 'Executed' : entry ? 'No call' : 'Simulated API'}</small>
+          </span>
+          <Icon name="chevron-right" />
+        </button>
+        <div className={s.flowStatus} role="status">
+          <strong>Signet lock</strong>
+          <span>
+            <Icon name={icons[status]} />
+            {status === 'Pending' ? 'Awaiting approval' : status === 'Ready' ? 'Ready to test' : status}
+          </span>
+        </div>
+      </div>
+      {providers.length > 1 && (
+        <div className={s.roster}>
+          {members.length > 1 && (
+            <span>
+              {members.map((m) => (
+                <b key={m} data-active={m === action.agent}>
+                  {m}
+                </b>
+              ))}
+            </span>
+          )}
+          <span>
+            {providers.map((p) => (
+              <b key={p} data-active={p === provider}>
+                {p}
+              </b>
+            ))}
+          </span>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function GrantSummary({
+  grant,
+  usage,
+  settings,
+}: {
+  grant: Grant;
+  usage: {calls: number; spent: number};
+  settings: Settings;
+}) {
+  return (
+    <div className={s.grant}>
+      <h4>
+        {grant.agent} · {grant.provider}
+      </h4>
+      <p>
+        {grant.op} ·{' '}
+        {Object.entries(grant.scope)
+          .map(([k, v]) => k + ' = ' + v)
+          .join(' · ')}
+      </p>
+      <p>
+        {settings.revoked.includes(grantKey(grant)) ? 'Revoked · ' : ''}Calls used {usage.calls} /{' '}
+        {Math.min(grant.limit, settings.limit)}
+      </p>
+      {grant.op === refund && (
+        <>
+          <p>
+            Budget used {usd(usage.spent)} / {usd(settings.budget)}
+          </p>
+          <progress aria-label="Budget used" max={settings.budget} value={usage.spent} />
+        </>
+      )}
+    </div>
+  );
+}
+function Policies({
+  settings,
+  scenario,
+  session,
+  update,
+}: {
+  settings: Settings;
+  scenario: Scenario;
+  session: Session;
+  update: (s: Settings) => void;
+}) {
+  const dollars = scenario.grants.some((g) => g.op === refund);
+  const [budget, setBudget] = useState(String(settings.budget / 100));
+  const [threshold, setThreshold] = useState(String(settings.threshold / 100));
+  const valid =
+    amount(budget) > 0 &&
+    amount(budget) >= usageFor(session, scenario.grants[0]).spent &&
+    (amount(threshold) > 0 || threshold === '0');
+  return (
+    <div className={s.lower}>
+      <section className={s.panel}>
+        <div className={s.body}>
+          <h2>Owner controls</h2>
+          <p>
+            Changes apply to this scenario, including requests still awaiting approval. Completed actions stay
+            in the audit log.
+          </p>
+          <div className={s.form}>
+            {dollars && (
+              <>
+                <label>
+                  Refund budget (USD)
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={budget}
+                    onChange={(e) => setBudget(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Require review above (USD)
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={threshold}
+                    onChange={(e) => setThreshold(e.target.value)}
+                  />
+                </label>
+                {!valid && (
+                  <small className={s.deny}>
+                    Use valid amounts. The budget must be positive and cover existing spend.
+                  </small>
+                )}
+                <button
+                  className={s.secondary}
+                  disabled={
+                    !valid || (amount(budget) === settings.budget && amount(threshold) === settings.threshold)
+                  }
+                  onClick={() => update({...settings, budget: amount(budget), threshold: amount(threshold)})}
+                >
+                  Apply amounts
+                </button>
+                <p>
+                  Current budget {usd(settings.budget)} · Review above {usd(settings.threshold)}
+                </p>
+              </>
+            )}
+            <label>
+              Call ceiling per grant
+              <select
+                value={settings.limit}
+                onChange={(e) => update({...settings, limit: Number(e.target.value)})}
+              >
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <option key={n} value={n}>
+                    {n} {n === 1 ? 'call' : 'calls'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {scenario.grants.some((g) => g.review === 'write_needs_approval') && (
+              <label className={s.check}>
+                <input
+                  type="checkbox"
+                  checked={settings.reviewWrites}
+                  onChange={(e) => update({...settings, reviewWrites: e.target.checked})}
+                />
+                Review GitHub and Slack writes
+              </label>
+            )}
+            <label className={s.check}>
+              <input
+                type="checkbox"
+                checked={settings.incident}
+                onChange={(e) => update({...settings, incident: e.target.checked})}
+              />
+              Incident switch · block new writes
+            </label>
+            <p>
+              These controls simulate selected Cedar restrictions. The browser does not execute Cedar source.
+              Email sends and merges always need individual review.
+            </p>
+          </div>
+        </div>
+      </section>
+      <section className={s.panel}>
+        <div className={s.body}>
+          <h2>Agent grants</h2>
+          <p>Revoking a grant stops its next use. Restoring it keeps the usage counters.</p>
+          {scenario.grants.map((g) => {
+            const k = grantKey(g);
+            const revoked = settings.revoked.includes(k);
+            return (
+              <div className={s.permission} key={k}>
+                <GrantSummary grant={g} usage={usageFor(session, g)} settings={settings} />
+                <button
+                  className={s.secondary}
+                  aria-label={(revoked ? 'Restore ' : 'Revoke ') + g.op}
+                  onClick={() =>
+                    update({
+                      ...settings,
+                      revoked: revoked ? settings.revoked.filter((x) => x !== k) : [...settings.revoked, k],
+                    })
+                  }
+                >
+                  {revoked ? 'Restore' : 'Revoke'}
+                </button>
+              </div>
+            );
           })}
         </div>
-        <div className={styles.scope}>
-          <p className={styles.eyebrow}>GRANT USAGE THROUGH STEP {step + 1}</p>
-          {allGrants.map((grant, idx) => {
-            const usedCalls = walletState.callsUsed[grant.operation] ?? 0;
-            const callPct = Math.min(100, Math.round((usedCalls / Math.max(1, grant.limit_calls)) * 100));
-            const usedBudget = walletState.budgetUsed[grant.operation] ?? 0;
-            const budgetPct = grant.budget_max ? Math.min(100, Math.round((usedBudget / grant.budget_max) * 100)) : 0;
-            return <div key={`${grant.operation}-${idx}`} className={idx > 0 ? styles.extraGrant : undefined}>
-              <p className={styles.grantOp}>{grant.operation}</p>
-              <pre>{pretty(grant.target)}</pre>
-              <p>{grant.limit_calls} calls{grant.budget_max != null ? ` · budget ${grant.budget_max} cents` : ''} · grant lasts up to {grant.expires_in} seconds</p>
-              <div className={styles.meterRow}><span>Calls used</span><span>{usedCalls} / {grant.limit_calls}</span></div>
-              <div className={styles.meterTrack}><div className={`${styles.meterFill} ${usedCalls >= grant.limit_calls ? styles.meterFull : ''}`} style={{width: `${callPct}%`}} /></div>
-              {grant.budget_max != null && <>
-                <div className={styles.meterRow}><span>Budget used</span><span>{formatCents(usedBudget)} / {formatCents(grant.budget_max)}</span></div>
-                <div className={styles.meterTrack}><div className={`${styles.meterFill} ${usedBudget >= grant.budget_max ? styles.meterFull : ''}`} style={{width: `${budgetPct}%`}} /></div>
-              </>}
-              <p className={styles.grantHint}>{grant.step_up ? 'Every use requires approval.' : 'The grant does not require approval on every use; policies may require it.'}</p>
-            </div>;
-          })}
-        </div>
-        <p className={styles.muted}>The wallet evaluated each request against the approved scope and kept the demo credential sealed.</p>
-        {approval && <details><summary>Owner approval response</summary><pre>{pretty(approval.capture.response.body)}</pre></details>}
-        {events && <details><summary>All recorded security events ({walletState.eventCount})</summary><pre>{pretty(events.capture.response.body)}</pre></details>}
-        <p className={styles.note}>These are recorded controls and responses. They cannot approve, revoke, or invoke a live wallet.</p>
       </section>
     </div>
-  </>;
+  );
+}
+const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+function Inspector({
+  panel,
+  action,
+  entry,
+  grant,
+  session,
+  provider,
+}: {
+  panel: Panel;
+  action: Action;
+  entry?: Entry;
+  grant?: Grant;
+  session: Session;
+  provider: string;
+}) {
+  const settings = entry?.settings ?? session.settings;
+  const usage = entry?.usage ?? (grant && usageFor(session, grant));
+  const local = action.kind === 'draft' || action.kind === 'incident';
+  const receipt = entry?.cached ? session.log[entry.cached - 1].mock?.output : undefined;
+  const review = grant?.review;
+  return (
+    <div className={s.body}>
+      {panel === 'Decision' && (
+        <div className={s.split}>
+          <div>
+            <h3 className={s[tones[entry?.status ?? 'Ready']]}>{entry?.status ?? 'Before execution'}</h3>
+            <p>
+              {entry?.detail ??
+                (local
+                  ? action.hint
+                  : 'The lock checks who is asking, which target the grant covers and how much authority remains. Execute to see the outcome.')}
+            </p>
+            {entry && (
+              <code>
+                {entry.requestId} · {entry.reason}
+              </code>
+            )}
+          </div>
+          {local ? (
+            <p>
+              {action.kind === 'draft'
+                ? 'Drafting takes place inside the assistant. Sending requires a separate grant.'
+                : 'An owner action changes the wallet’s policy context.'}
+            </p>
+          ) : grant && usage ? (
+            <GrantSummary grant={grant} usage={usage} settings={settings} />
+          ) : (
+            <p>
+              This agent has no grant for {provider} · {action.op}.
+            </p>
+          )}
+        </div>
+      )}
+      {panel === 'Cedar' && (
+        <>
+          <p className={s.explainer}>
+            This teaching model illustrates how Cedar restrictions narrow a grant. The rules below are
+            plain-language descriptions. No Cedar code is running.
+          </p>
+          <h3>{entry?.reason ?? 'Rules for this action'}</h3>
+          {local || action.kind === 'retry' ? (
+            <p>This step does not request new authority.</p>
+          ) : (
+            <>
+              <p>
+                Require an active grant for this agent, operation and target. Enforce the remaining call
+                limit.
+              </p>
+              {action.op === refund && (
+                <p>
+                  Reject spending over {usd(settings.budget)} in total. Require approval above{' '}
+                  {usd(settings.threshold)} per refund.
+                </p>
+              )}
+              {review && (
+                <p>
+                  {review === 'write_needs_approval' && !settings.reviewWrites
+                    ? 'Owner review for in-scope posts is off.'
+                    : 'Require fresh owner approval for each request.'}
+                </p>
+              )}
+              {grant?.write && (
+                <p>
+                  Incident switch ·{' '}
+                  {settings.incident
+                    ? 'On. All new writes are blocked.'
+                    : 'Off. Turn it on in Policies to block writes.'}
+                </p>
+              )}
+            </>
+          )}
+        </>
+      )}
+      {panel === 'A2A request' && (
+        <>
+          <p className={s.explainer}>
+            {local
+              ? 'This is a local action. It sends no agent request.'
+              : 'This illustrative Agent2Agent message shows the caller, operation and exact arguments. It contains no real signature or credentials.'}
+          </p>
+          <pre>
+            {pretty(
+              local
+                ? action.args
+                : {
+                    agent: action.agent,
+                    request_id: entry?.requestId ?? 'preview',
+                    op: action.op,
+                    args: action.args,
+                  },
+            )}
+          </pre>
+        </>
+      )}
+      {panel === 'Provider' && (
+        <>
+          <p className={s.explainer}>
+            {entry?.mock
+              ? 'Compare the mock provider response with the fields released to the agent. The wallet keeps private fields out of the reply.'
+              : receipt
+                ? 'The agent received this cached receipt without another provider call.'
+                : `No call to ${provider} was made for this step. All providers in this Playground are fictional stand-ins.`}
+          </p>
+          {entry?.mock && (
+            <div className={s.split}>
+              <div>
+                <h4>Mock provider response</h4>
+                <pre>{pretty(entry.mock.raw)}</pre>
+              </div>
+              <div>
+                <h4>Wallet output</h4>
+                <pre>{pretty(entry.mock.output)}</pre>
+              </div>
+            </div>
+          )}
+          {receipt && <pre>{pretty(receipt)}</pre>}
+        </>
+      )}
+      {panel === 'Events' && (
+        <>
+          <p className={s.explainer}>
+            Follow the request ID from the initial decision through review or retry. These events are local to
+            your browser session.
+          </p>
+          {entry ? (
+            <pre>
+              {pretty(
+                session.log
+                  .filter((e) => e.requestId === entry.requestId)
+                  .map((e) => ({
+                    event: e.seq,
+                    request_id: e.requestId,
+                    agent: e.action.agent,
+                    operation: e.action.op,
+                    outcome: e.status,
+                    reason: e.reason,
+                    provider_called: !!e.mock,
+                    calls_used: e.usage.calls,
+                    budget_spent_cents: e.usage.spent,
+                  })),
+              )}
+            </pre>
+          ) : (
+            <p>Execute an action to create an event.</p>
+          )}
+        </>
+      )}
+    </div>
+  );
 }

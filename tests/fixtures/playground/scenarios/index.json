@@ -4,6 +4,6 @@
     "finbrief-s3",
     "support-refund-agent",
     "coding-agent-firewall",
-    "opa-contextual-guardrails"
+    "cedar-contextual-guardrails"
   ]
 }

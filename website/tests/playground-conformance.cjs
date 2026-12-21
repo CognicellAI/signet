@@ -1,0 +1,145 @@
+// Compile the same pure TS modules as Pages, without requiring a browser or wallet.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {execFileSync} = require('node:child_process');
+const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'signet-sim-'));
+process.on('exit', () => fs.rmSync(dir, {recursive: true, force: true}));
+execFileSync(
+  process.execPath,
+  [
+    require.resolve('typescript/bin/tsc'),
+    'src/playground/simulator.ts',
+    '--module',
+    'commonjs',
+    '--target',
+    'es2022',
+    '--strict',
+    '--skipLibCheck',
+    '--outDir',
+    dir,
+  ],
+  {stdio: 'inherit'},
+);
+const {execute, grantFailure, grantKey, fresh, usageFor, amount} = require(path.join(dir, 'simulator.js'));
+const {scenarios} = require(path.join(dir, 'scenarios.js'));
+const [support, coding, team, assistant] = scenarios;
+const fixture = (id, file) =>
+  JSON.parse(
+    fs.readFileSync(
+      path.join(__dirname, '../../tests/fixtures/playground/scenarios', id, file + '.json'),
+      'utf8',
+    ),
+  );
+const response = (f) => JSON.parse(f.capture.response.body);
+const request = (f) => JSON.parse(f.capture.request.body).params.message.parts[0].data;
+const decisions = (t) =>
+  response(t.frames.find((f) => f.beat === 'security-events')).events.filter(
+    (e) => e.event_type === 'pdp.evaluated',
+  );
+for (const s of [support, coding]) {
+  const t = fixture(s.id, 'trace'),
+    native = decisions(t);
+  const beats = fixture(s.id, 'beats').beats;
+  let session = fresh(),
+    cursor = 0,
+    dispatches = 0;
+  const grant = fixture(s.id, 'cartridge').initial_grant;
+  assert.equal(grant.limit_calls, s.grants[0].limit);
+  if (s === support) assert.equal(grant.budget_max, session.settings.budget);
+  for (const f of t.frames) {
+    if (f.beat === 'security-events') continue;
+    const approval = f.beat.endsWith('-approval');
+    const step = approval ? cursor - 1 : cursor++;
+    const action = s.steps[step];
+    if (!approval) assert.equal(f.beat, beats[step].id);
+    const before = session;
+    session = execute(s, session, step, action, approval ? 'approve' : undefined);
+    const entry = session.log.at(-1);
+    const body = response(f);
+    if (action.kind === 'incident') {
+      assert.equal(session.settings.incident, body.authorization.wallet_labels.incident === 'active');
+      continue;
+    }
+    const data = approval ? body : request(f);
+    assert.equal(data.op, action.op);
+    assert.deepEqual(entry.action.args, approval ? data.payload.args : data.args);
+    if (action.kind === 'retry') {
+      assert.equal(entry.status, 'Cached');
+      assert.equal(entry.requestId, before.log.at(-1).requestId);
+      assert.deepEqual(before.usage, session.usage);
+    } else {
+      const expected = native.find((e) => e.request_id === data.request_id && e.surface === f.capture.kind);
+      assert.equal(entry.reason, expected.reason_code, f.beat);
+      assert.equal(
+        entry.status,
+        {allow: approval ? 'Approved' : 'Allowed', step_up: 'Pending', deny: 'Denied'}[expected.decision],
+        f.beat,
+      );
+      if (entry.mock) {
+        dispatches++;
+        assert.deepEqual(entry.mock.output, body.artifact ?? body.result.task.artifacts[0].parts[0].data);
+      }
+    }
+    assert.equal(dispatches, f.capture.mock_requests.filter((v) => v.startsWith('POST ')).length, f.beat);
+  }
+  assert.equal(cursor, s.steps.length);
+  if (s === support) assert.deepEqual(usageFor(session, s.grants[0]), {calls: 2, spent: 5800});
+  console.log('Native decision, usage and output parity:', s.title);
+}
+// Retired S3 traces exercise only shared grant checks. No URL signing in the simulator.
+for (const [id, beats] of [
+  ['finbrief-s3', ['payroll-injection', 'second-read', 'quota-exhausted']],
+  ['cedar-contextual-guardrails', ['clamped-read', 'narrow-only-proof']],
+]) {
+  const t = fixture(id, 'trace'),
+    g = fixture(id, 'cartridge').initial_grant;
+  for (const beat of beats) {
+    const data = request(t.frames.find((f) => f.beat === beat));
+    const d = decisions(t).find((e) => e.request_id === data.request_id).authorization;
+    const failure = grantFailure(
+      {op: data.op, scope: g.target, limit: g.limit_calls},
+      {...data.args},
+      {calls: d.evidence.used_calls, spent: 0},
+      fresh().settings,
+    );
+    assert.equal(failure || 'allow', d.reason_code, beat);
+  }
+}
+const act = (s, state, i, choice) => execute(s, state, i, s.steps[i], choice);
+for (const [s, statuses] of [
+  [team, ['Allowed', 'Allowed', 'Allowed', 'Denied', 'Pending', 'Allowed', 'Allowed', 'Allowed', 'Denied']],
+  [assistant, ['Allowed', 'Allowed', 'Allowed', 'Drafted', 'Pending', 'Pending']],
+]) {
+  let state = fresh();
+  for (const [i, status] of statuses.entries()) {
+    state = act(s, state, i);
+    assert.equal(state.log.at(-1).status, status, s.steps[i].title);
+    if (state.pending) {
+      const approved = act(s, state, 0, 'approve');
+      assert.deepEqual(approved.log.at(-1).action, s.steps[i]);
+      assert.equal(approved.log.at(-1).status, 'Approved');
+      assert.equal(act(s, approved, i, 'approve'), approved);
+      state = approved;
+    }
+  }
+}
+const pending = act(support, fresh(), 1);
+for (const [change, expected] of [
+  [{revoked: [grantKey(support.grants[0])]}, 'grant_revoked'],
+  [{incident: true}, 'incident_active'],
+  [{budget: 3000}, 'grant_budget_exceeded'],
+]) {
+  const result = act(support, {...pending, settings: {...pending.settings, ...change}}, 1, 'approve');
+  assert.equal(result.log.at(-1).reason, expected);
+  assert.deepEqual(result.usage, {});
+}
+assert.equal(act(assistant, act(assistant, fresh(), 4), 4, 'deny').log.at(-1).reason, 'owner_denied');
+for (const [value, cents] of [
+  ['0.01', 1],
+  ['0.001', 0],
+  ['-1', 0],
+  ['12.34', 1234],
+])
+  assert.equal(amount(value), cents);
+console.log('Shared grant checks, simulated workflows and owner review tests passed');
