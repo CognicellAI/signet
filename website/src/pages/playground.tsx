@@ -163,6 +163,7 @@ function Console({
   const [playing, setPlaying] = useState(false);
   const [panel, setPanel] = useState<Panel>('Decision');
   const [filter, setFilter] = useState('All');
+  const [scope, setScope] = useState('');
   const [info, setInfo] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const activity = useRef<HTMLDivElement>(null);
@@ -205,7 +206,8 @@ function Console({
     setDraft(event?.action ?? preset(i));
     setPanel('Decision');
   }
-  function show(name: string) {
+  function show(name: string, target = '') {
+    setScope(target);
     setPlaying(false);
     setInfo(name);
     dialog.current?.showModal();
@@ -522,7 +524,7 @@ function Console({
           {info === 'Wallet owner'
             ? `${scenario.owner} controls grants, incident restrictions and individual reviews.`
             : info === 'Provider scope'
-              ? `${provider} is a local mock. No message, payment or code change leaves this page.`
+              ? `${scope} is a local mock. No message, payment or code change leaves this page.`
               : info === 'Agent grants'
                 ? `Each operation belongs to a specific agent. A grant held by one agent cannot be borrowed by another.`
                 : info === 'Lock details'
@@ -530,6 +532,7 @@ function Console({
                   : 'These exercises model selected Signet behaviors in your browser. No live wallet, provider, signature verification or Cedar interpreter is running. Use fictional information only.'}
         </p>
         {scenario.grants
+          .filter((g) => !scope || g.provider === scope)
           .filter((g) => info !== 'Agent grants' || g.agent === action.agent)
           .map((g) => (
             <GrantSummary key={grantKey(g)} grant={g} usage={usageFor(session, g)} settings={settings} />
@@ -623,7 +626,7 @@ function Flow({
   action: Action;
   entry?: Entry;
   provider: string;
-  show: (title: string) => void;
+  show: (title: string, target?: string) => void;
 }) {
   const base = useBaseUrl('/playground/ui/');
   const status = entry?.status ?? 'Ready';
@@ -644,6 +647,11 @@ function Flow({
   const key = entry?.seq ?? 0;
   const members = Array.from(new Set(scenario.grants.map((g) => g.agent)));
   const providers = Array.from(new Set(scenario.grants.map((g) => g.provider)));
+  const routes = providers.map((name, i) => {
+    const y = ((i + 0.5) * 100) / providers.length;
+    return {name, path: 'M0 50 C50 50 50 ' + y + ' 100 ' + y};
+  });
+  const activeRoute = providerCalled && routes.find((r) => r.name === provider);
   return (
     <section className={s.map} aria-label="Authorization flow" data-tone={tone === 'deny' ? 'bad' : tone}>
       <div className={s.line}>
@@ -652,7 +660,7 @@ function Flow({
           Lock details <Icon name="arrow-up-right" />
         </button>
       </div>
-      <div className={s.scene}>
+      <div className={s.scene} data-multi={providers.length > 1}>
         <div className={s.governance} data-active={owner}>
           <button className={s.owner} onClick={() => show('Wallet owner')}>
             <Icon name="shield-check" />
@@ -707,34 +715,77 @@ function Flow({
         <button className={s.lock} aria-label="Signet lock" onClick={() => show('Lock details')}>
           <img src={base + 'lock.svg'} alt="" />
         </button>
-        <div
-          key={'provider' + key}
-          className={s.route}
-          data-active={providerCalled}
-          data-direction="forward"
-          data-output="true"
-        >
-          <span>{providerCalled ? 'API call' : ''}</span>
-          {providerCalled && <i />}
-        </div>
-        <button
-          className={s.node}
-          data-provider={providerCalled ? 'called' : entry ? 'idle' : 'ready'}
-          onClick={() => show('Provider scope')}
-        >
-          {provider === 'Stripe' ? (
-            <img src={base + 'stripe.svg'} alt="" />
-          ) : (
-            <b>
-              <Icon name="server" />
-            </b>
-          )}
-          <span>
-            {provider}
-            <small>{providerCalled ? 'Executed' : entry ? 'No call' : 'Simulated API'}</small>
-          </span>
-          <Icon name="chevron-right" />
-        </button>
+        {providers.length > 1 ? (
+          <>
+            <svg
+              className={s.branches}
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+              data-output="true"
+              data-active={providerCalled}
+            >
+              {routes.map(({name, path}) => (
+                <path key={name} d={path} vectorEffect="non-scaling-stroke" />
+              ))}
+              {activeRoute && (
+                <g key={key} data-destination={provider}>
+                  <path d={activeRoute.path} vectorEffect="non-scaling-stroke" />
+                  <path d={activeRoute.path} pathLength="100" className={s.pulse} />
+                </g>
+              )}
+            </svg>
+            <div className={s.endpoints}>
+              {providers.map((name) => {
+                const target = !local && name === provider;
+                const called = target && providerCalled;
+                return (
+                  <button
+                    key={name}
+                    className={s.node}
+                    onClick={() => show('Provider scope', name)}
+                    data-provider={called ? 'called' : target ? 'ready' : 'idle'}
+                  >
+                    <Icon name={called ? 'circle-check' : 'server'} />
+                    <span>{name}</span>
+                    {target && <small>{called ? 'Executed' : entry ? 'No call' : 'Target'}</small>}
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <>
+            <div
+              key={'provider' + key}
+              className={s.route}
+              data-active={providerCalled}
+              data-direction="forward"
+              data-output="true"
+            >
+              <span>{providerCalled ? 'API call' : ''}</span>
+              {providerCalled && <i />}
+            </div>
+            <button
+              className={s.node}
+              data-provider={providerCalled ? 'called' : entry ? 'idle' : 'ready'}
+              onClick={() => show('Provider scope', provider)}
+            >
+              {provider === 'Stripe' ? (
+                <img src={base + 'stripe.svg'} alt="" />
+              ) : (
+                <b>
+                  <Icon name="server" />
+                </b>
+              )}
+              <span>
+                {provider}
+                <small>{providerCalled ? 'Executed' : entry ? 'No call' : 'Simulated API'}</small>
+              </span>
+              <Icon name="chevron-right" />
+            </button>
+          </>
+        )}
         <div className={s.flowStatus} role="status">
           <strong>Signet lock</strong>
           <span>
@@ -743,24 +794,13 @@ function Flow({
           </span>
         </div>
       </div>
-      {providers.length > 1 && (
+      {members.length > 1 && (
         <div className={s.roster}>
-          {members.length > 1 && (
-            <span>
-              {members.map((m) => (
-                <b key={m} data-active={m === action.agent}>
-                  {m}
-                </b>
-              ))}
-            </span>
-          )}
-          <span>
-            {providers.map((p) => (
-              <b key={p} data-active={p === provider}>
-                {p}
-              </b>
-            ))}
-          </span>
+          {members.map((m) => (
+            <b key={m} data-active={m === action.agent}>
+              {m}
+            </b>
+          ))}
         </div>
       )}
     </section>

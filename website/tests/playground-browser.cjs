@@ -63,6 +63,31 @@ const net = require('node:net');
         assert.equal(await flow.locator('[data-output=true]').getAttribute('data-active'), String(called));
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
       };
+      const destinations = async (names, called) => {
+        const nodes = flow.locator('[data-provider]');
+        assert.deepEqual(await nodes.locator('span').allTextContents(), names);
+        assert.deepEqual(
+          await flow.locator('[data-provider=called] span').allTextContents(),
+          called ? [called] : [],
+        );
+        assert.deepEqual(
+          await flow
+            .locator('[data-destination]')
+            .evaluateAll((paths) => paths.map((p) => p.dataset.destination)),
+          called ? [called] : [],
+        );
+        const owner = await flow.getByRole('button', {name: /Wallet owner/}).boundingBox();
+        const status = await flow.getByRole('status').boundingBox();
+        for (const box of await nodes.evaluateAll((els) =>
+          els.map((el) => el.getBoundingClientRect().toJSON()),
+        )) {
+          for (const other of [owner, status]) {
+            assert.ok(
+              box.x >= other.x + other.width || box.y >= other.y + other.height || box.bottom <= other.y,
+            );
+          }
+        }
+      };
       const activity = page.getByRole('region', {name: 'Scenario steps'});
       const step = (n) =>
         activity
@@ -148,6 +173,7 @@ const net = require('node:net');
       await click('Execute');
       await click('Approve');
       await result('Approved', true);
+      await destinations(['GitHub', 'Slack'], 'Slack');
       await click('Provider');
       await see('private_note');
       await step(3);
@@ -169,26 +195,48 @@ const net = require('node:net');
       await step(8);
       await click('Execute');
       await result('Allowed', true);
+      await destinations(['Linear', 'Gitea', 'Slack', 'Twilio'], 'Twilio');
       await step(9);
       await click('Execute');
       await result('Denied');
       await select('executive-assistant');
+      const services = ['Google Calendar', 'Salesforce', 'Slack', 'Gmail'];
+      await destinations(services);
+      await flow.getByRole('button', {name: 'Gmail'}).click();
+      await page
+        .getByRole('dialog')
+        .getByText(/Gmail is a local mock/)
+        .waitFor();
+      await click('Close');
+      for (let i = 0; i < 3; i++) {
+        await step(i + 1);
+        await click('Execute');
+        await result('Allowed', true);
+        await destinations(services, services[i]);
+      }
       await step(4);
       await page.getByRole('textbox', {name: 'Body', exact: true}).fill('Test the Thursday meeting.');
       await click('Save draft');
       await result('Drafted');
+      await destinations(services);
       await click('Next step');
-      assert.equal(await page.getByRole('textbox', {name: 'Body', exact: true}).inputValue(), 'Test the Thursday meeting.');
+      assert.equal(
+        await page.getByRole('textbox', {name: 'Body', exact: true}).inputValue(),
+        'Test the Thursday meeting.',
+      );
       await click('Execute');
       await result('Awaiting approval');
+      await destinations(services);
       await see('Test the Thursday meeting.');
       await click('Approve');
       await result('Approved', true);
+      await destinations(services, 'Gmail');
       await click('Next step');
       await click('Execute');
       await result('Awaiting approval');
       await click('Deny');
       await result('Denied');
+      await destinations(services);
       await click('Cedar');
       await see('No Cedar code is running');
       await click('A2A request');
