@@ -739,6 +739,9 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
                 if first {
                     (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
                 } else {
+                    // Cross the three-second decision deadline deterministically.
+                    // Persisting the renewed token alone can do this under load.
+                    tokio::time::sleep(std::time::Duration::from_millis(3100)).await;
                     (StatusCode::OK, Json(json!({
                         "token_type":"bearer", "access_token":"renewed", "expires_in":3600
                     })))
@@ -969,6 +972,34 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
                     serde_json::from_value(json!({}))?,
                 )
                 .await?;
+            let recovered = if charge == "ch_refresh" {
+                assert_eq!(recovered.error.as_deref(), Some("pre_dispatch_failure"));
+                assert_eq!(calls.load(Ordering::SeqCst), before);
+                let current = svc
+                    .list_grants()
+                    .await?
+                    .into_iter()
+                    .find(|g| g.id == grant.id)
+                    .unwrap();
+                assert_eq!((current.used_calls, current.budget_spent), (0, 0));
+                // A fresh request and fresh consent now use the persisted token.
+                let (status, next) = send_a2a_rpc(
+                    &client,
+                    &base,
+                    &bob,
+                    &wallet.did,
+                    &frame("fresh-after-renewal", "ch_ok"),
+                    REQUEST_PROOF_TYP,
+                )
+                .await?;
+                assert_eq!(status, StatusCode::OK);
+                let task = &next["result"]["task"];
+                assert_eq!(task["status"]["state"], STATE_AUTH_REQUIRED);
+                svc.approve_task(task["id"].as_str().unwrap(), Default::default())
+                    .await?
+            } else {
+                recovered
+            };
             assert_eq!(recovered.state, STATE_COMPLETED);
             assert_eq!(calls.load(Ordering::SeqCst), before + 1);
         } else {

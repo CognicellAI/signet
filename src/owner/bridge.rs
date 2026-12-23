@@ -119,9 +119,20 @@ pub(super) async fn dispatch(
             ["grants", g, "revoke"] => (Action::Revoke, *g),
             _ => return api_error(StatusCode::FORBIDDEN, "bridge access denied"),
         };
+        let audit_rejection = || {
+            svc.owner_failure(
+                trace,
+                "owner",
+                "bridge.decision_rejected",
+                "invalid_decision",
+                None,
+                None,
+            )
+        };
         let Ok(Json(ReviewedJson(proof))) =
             Json::<ReviewedJson<Proof>>::from_request(req, st).await
         else {
+            audit_rejection();
             return api_error(StatusCode::FORBIDDEN, "signed decision required");
         };
         let target = target.to_owned();
@@ -136,7 +147,13 @@ pub(super) async fn dispatch(
         .await;
         return match result {
             Ok(Ok(response)) => Json(response).into_response(),
-            Ok(Err(err)) => decision_error(&err),
+            Ok(Err(err)) => {
+                let response = decision_error(&err);
+                if response.status() == StatusCode::FORBIDDEN {
+                    audit_rejection();
+                }
+                response
+            }
             Err(_) => unavailable(),
         };
     }

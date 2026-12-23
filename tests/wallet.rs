@@ -998,6 +998,8 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     for field in [
         "owner.csrf_blocked",
         "owner.auth_rejected",
+        "bridge.decision_rejected",
+        "invalid_decision",
         "a2a.host_rejected",
         "a2a.rate_limited",
         "agent.did_refreshed",

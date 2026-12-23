@@ -627,6 +627,15 @@ async fn bridge_move_keeps_evidence_but_fences_transport_and_queued_consent() ->
 // before it can reply. Recover through normal wallet startup and HTTP only.
 #[test]
 fn bridge_interrupted_write_recovers_unknown_once() -> Result<()> {
+    interrupted_write(false)
+}
+
+#[test]
+fn owner_interrupted_write_recovers_without_relay() -> Result<()> {
+    interrupted_write(true)
+}
+
+fn interrupted_write(owner: bool) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -668,7 +677,11 @@ fn bridge_interrupted_write_recovers_unknown_once() -> Result<()> {
         assert_eq!(review["approval_summary"]["amount_cents"],4000);
         let proof=sign(&signing,&decision(&review,"approve"),"EdDSA");
         let url=format!("{path}/approve");
-        let attempt=request(&w,key,Method::POST,&url).json(&proof);
+        let attempt=if owner {
+            request(&w,&w.service.owner_token,Method::POST,&url).json(&json!({}))
+        } else {
+            request(&w,key,Method::POST,&url).json(&proof)
+        };
         tokio::spawn(attempt.send());
         tokio::time::timeout(std::time::Duration::from_secs(10),dispatched.notified()).await?;
         Ok::<_,anyhow::Error>((w,key.to_owned(),url,proof,grant.id))
@@ -681,28 +694,40 @@ fn bridge_interrupted_write_recovers_unknown_once() -> Result<()> {
             let dir = w._dir.path().join("wallet");
             w.client = reqwest::Client::new();
             restart(&mut w, &dir).await?;
-            let first = submit(&w, &token, &url, &proof)
-                .await?
-                .error_for_status()?
-                .json::<Value>()
-                .await?;
+            // A local owner must be able to retrieve evidence before any relay retry.
+            let local = view(
+                &w,
+                &w.service.owner_token,
+                url.strip_suffix("/approve").unwrap(),
+            )
+            .await?;
             let receipt = verify(
                 &w,
-                first["receipt"].as_str().unwrap(),
+                local["receipt"].as_str().unwrap(),
                 "signet.decision.receipt.v1",
             )?;
             assert_eq!(receipt["task_state"], "TASK_STATE_FAILED");
             assert_eq!(receipt["outcome_unknown"], true);
-            assert_eq!(
-                submit(&w, &token, &url, &proof)
+            assert_eq!(w.counts(&grant).await?, 1);
+            assert_eq!(w.service.list_grants().await?[0].budget_spent, 4000);
+            if owner {
+                assert_eq!(receipt["approver_id"], "local");
+            } else {
+                let first = submit(&w, &token, &url, &proof)
                     .await?
                     .error_for_status()?
                     .json::<Value>()
-                    .await?,
-                first
-            );
-            assert_eq!(w.counts(&grant).await?, 1);
-            assert_eq!(w.service.list_grants().await?[0].budget_spent, 4000);
+                    .await?;
+                assert_eq!(local["receipt"], first["receipt"]);
+                assert_eq!(
+                    submit(&w, &token, &url, &proof)
+                        .await?
+                        .error_for_status()?
+                        .json::<Value>()
+                        .await?,
+                    first
+                );
+            }
             assert_eq!(writes.load(Ordering::SeqCst), 1);
             Ok(())
         })

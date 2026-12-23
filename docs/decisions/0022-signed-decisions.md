@@ -10,6 +10,6 @@ Bind approvals to a live challenge and revocations to a wallet installation epoc
 
 ## Consequences
 
-Store one day of recovery evidence in SQLite alongside the authorization transaction. This adds local writes and a retention obligation. It allows a disconnected approver to recover a signed observation without repeating an effect. Telemetry remains disposable. Signing follows the terminal transition so custody and provider delays do not extend a database writer lock. A crash can leave a reserved decision awaiting signature on authenticated retry.
+Store one day of recovery evidence in SQLite alongside the authorization transaction. This adds local writes and a retention obligation. It allows a disconnected approver to recover a signed observation without repeating an effect. Telemetry remains disposable. Signing follows the terminal transition so custody and provider delays do not extend a database writer lock. A crash can leave a reserved decision awaiting signature on startup or authenticated retry.
 
 Use the [deployment and wire contract](../contracts/signed-decisions.md) and [conformance tests](../../tests/support/bridge.rs) to check transport isolation, review binding, recovery, exposure and portability.

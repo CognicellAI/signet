@@ -506,34 +506,47 @@ impl WalletService {
     }
 }
 impl WalletService {
+    // Run only after startup has classified interrupted writes. Owner decisions
+    // have no externally held envelope to retry after a crash.
+    pub(crate) async fn finish_interrupted_receipts(&self) -> Result<()> {
+        for row in self.pack_store.unsigned_receipts().await? {
+            self.seal_observation(serde_json::from_str(&row)?).await?;
+        }
+        Ok(())
+    }
+
+    async fn seal_observation(&self, mut claims: Value) -> Result<(Value, String)> {
+        if let Some(id) = claims["task_id"].as_str() {
+            let t = self
+                .store
+                .get_task(id)
+                .await?
+                .context("missing decided task")?;
+            ensure!(
+                t.state != STATE_WORKING && t.is_terminal(),
+                DecisionError::InProgress
+            );
+            claims["task_state"] = json!(t.state);
+            claims["outcome_unknown"] = json!(t.error.as_deref() == Some("outcome_unknown"));
+            claims["artifact_exposure_until"] = json!(t.artifact_expires_at);
+        }
+        claims["wallet_scid"] = json!(self.store.wallet_scid());
+        claims["wallet_did"] = json!(self.store.wallet_did());
+        claims["wallet_version_id"] = json!(self.wallet_version()?);
+        let signed = self.custody.sign_jws(RECEIPT, &claims).await?;
+        self.pack_store.seal_receipt(&signed, &claims).await
+    }
+
     // A missing signature after a crash is recoverable from the durable
     // reservation and terminal task. This path can never dispatch a provider call.
     pub(crate) async fn recover_receipt(&self, c: &Command) -> Result<Option<Value>> {
-        let Some((mut claims, signed)) = self.pack_store.receipt_entry(c).await? else {
+        let Some((claims, signed)) = self.pack_store.receipt_entry(c).await? else {
             return Ok(None);
         };
         let (claims, jws) = if let Some(jws) = signed {
             (claims, jws)
         } else {
-            if let Some(id) = claims["task_id"].as_str() {
-                let t = self
-                    .store
-                    .get_task(id)
-                    .await?
-                    .context("missing decided task")?;
-                ensure!(
-                    t.state != STATE_WORKING && t.is_terminal(),
-                    DecisionError::InProgress
-                );
-                claims["task_state"] = json!(t.state);
-                claims["outcome_unknown"] = json!(t.error.as_deref() == Some("outcome_unknown"));
-                claims["artifact_exposure_until"] = json!(t.artifact_expires_at);
-            }
-            claims["wallet_scid"] = json!(self.store.wallet_scid());
-            claims["wallet_did"] = json!(self.store.wallet_did());
-            claims["wallet_version_id"] = json!(self.wallet_version()?);
-            let signed = self.custody.sign_jws(RECEIPT, &claims).await?;
-            self.pack_store.seal_receipt(c, &signed, &claims).await?
+            self.seal_observation(claims).await?
         };
         let response = if c.action == Action::Revoke {
             json!({"status":claims["status"],"grant_id":claims["grant_id"],"revoked_at":claims["revoked_at"],

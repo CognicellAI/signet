@@ -234,9 +234,16 @@ impl SqlitePolicyStore {
         )))
     }
 
+    pub(crate) async fn unsigned_receipts(&self) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT claims_json FROM decision_receipts WHERE receipt_jws IS NULL AND expires_at>?",
+        )
+        .bind(identity::now())
+        .fetch_all(&self.pool)
+        .await?)
+    }
     pub(crate) async fn seal_receipt(
         &self,
-        c: &Command,
         signed: &str,
         claims: &Value,
     ) -> Result<(Value, String)> {
@@ -246,7 +253,7 @@ impl SqlitePolicyStore {
         let row=sqlx::query("UPDATE decision_receipts SET claims_json=CASE WHEN receipt_jws IS NULL THEN ? ELSE claims_json END,
             receipt_jws=COALESCE(receipt_jws,?) WHERE approver_id=? AND jti=? AND envelope_sha256=? AND expires_at>?
             RETURNING claims_json,receipt_jws")
-          .bind(serde_json::to_string(claims)?).bind(signed).bind(&c.actor).bind(&c.jti).bind(&c.hash)
+          .bind(serde_json::to_string(claims)?).bind(signed).bind(claims["approver_id"].as_str()).bind(claims["decision_jti"].as_str()).bind(claims["decision_sha256"].as_str())
           .bind(identity::now()).fetch_one(&mut *tx).await?;
         tx.commit().await?;
         Ok((serde_json::from_str(row.try_get(0)?)?, row.try_get(1)?))

@@ -68,7 +68,7 @@ Critically, **bridge tokens never receive raw `OwnerTask` / `TaskRecord` structs
 
 | Route | Bridge response projection | Explicitly excluded |
 |---|---|---|
-| `GET /api/v1/wallet` | `BridgeWalletView` (`wallet_did`, `wallet_scid`, `wallet_version_id`, `status`) | Local paths, settings, PDP credentials |
+| `GET /api/v1/wallet` | `BridgeWalletView` (`wallet_did`, `wallet_scid`, `wallet_version_id`, `wallet_epoch`, `status`) | Local paths, settings, PDP credentials |
 | `GET /api/v1/tasks` · `GET /api/v1/tasks/{id}` *(new)* | `BridgeTaskView` (`task_id`, `state`, `action`, `op`, `grant_id`, `agent_did`, `request_digest`, `approval_current`, `approval_summary`, `outcome_unknown`, `created_at`, `expires_at`, `approval_request_jws` when pending) | **`artifact` (e.g. S3 presigned URLs)**, **`credential_handle`**, raw `payload`, raw provider errors |
 | `GET /api/v1/grants` | `BridgeGrantView` (`grant_id`, `grant_version`, `agent_did`, `op`, `target_summary`, `limit_calls`, `used_calls`, `budget_max`, `used_budget`, `expires_at`, `revoked_at`, `artifact_exposure_until`) | `credential_handle`, raw secret/network pins |
 | `GET /api/v1/agents` | `BridgeAgentView` (`agent_did`, `app_origin`, `account_label`, `connected_at`) | Internal auth state |
@@ -167,6 +167,7 @@ Whenever a task enters `STATE_AUTH_REQUIRED` under an existing standing grant, `
 ```json
 {
   "type": "signet.grant.revoke.v1",
+  "wallet_epoch": "<current wallet installation epoch>",
   "wallet_scid": "<immutable wallet SCID>",
   "wallet_did": "did:webvh:...",
   "grant_id": "grt_01J...",

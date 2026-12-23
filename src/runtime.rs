@@ -619,7 +619,7 @@ impl WalletService {
         Ok(())
     }
 
-    fn owner_failure(
+    pub(crate) fn owner_failure(
         &self,
         trace: &TraceContext,
         category: &'static str,
@@ -2690,7 +2690,7 @@ pub async fn open_with_config(
     let (notifier, events) = BroadcastWebhookNotifier::new(config.approval_webhook)?;
     let registry = sqlite.capability_registry().await?;
     let sqlite = Arc::new(sqlite);
-    Ok(Arc::new(WalletService {
+    let service = Arc::new(WalletService {
         store: sqlite.clone(),
         pack_store: sqlite,
         authoring_lock: Mutex::new(()),
@@ -2704,7 +2704,9 @@ pub async fn open_with_config(
         notifier: Arc::new(notifier),
         refresh_gate: Mutex::new(DidRefreshGate::default()),
         telemetry,
-    }))
+    });
+    service.finish_interrupted_receipts().await?;
+    Ok(service)
 }
 
 pub async fn open(
