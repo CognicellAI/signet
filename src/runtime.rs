@@ -42,6 +42,7 @@ use std::{
 };
 use tokio::sync::{Mutex, broadcast};
 
+use crate::decisions::{Action, Command};
 const REFRESH_BACKOFF: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,7 +230,7 @@ pub struct WalletService {
     pub store: Arc<dyn PolicyStore>,
     pub custody: Arc<dyn CustodyBackend>,
     registry: std::sync::RwLock<CapabilityRegistry>,
-    pack_store: Arc<SqlitePolicyStore>,
+    pub(crate) pack_store: Arc<SqlitePolicyStore>,
     pub(crate) authoring_lock: Mutex<()>,
     pub egress: EgressClient,
     pub public_history: std::sync::RwLock<String>,
@@ -731,7 +732,11 @@ impl WalletService {
     }
 
     pub async fn revoke_grant_traced(&self, id: &str, trace: &TraceContext) -> Result<()> {
-        let result = self.revoke_grant_inner(id, trace).await;
+        self.local_revoke(id, trace).await.map(|_| ())
+    }
+    pub(crate) async fn revoke_with(&self, cmd: &Command, trace: &TraceContext) -> Result<()> {
+        let id = cmd.target.as_str();
+        let result = self.revoke_grant_inner(cmd, trace).await;
         if result.is_err() {
             self.owner_failure(
                 trace,
@@ -744,10 +749,13 @@ impl WalletService {
         }
         result
     }
-    async fn revoke_grant_inner(&self, id: &str, trace: &TraceContext) -> Result<()> {
+    async fn revoke_grant_inner(&self, cmd: &Command, trace: &TraceContext) -> Result<()> {
+        let id = cmd.target.as_str();
         let child = trace.child();
         let start_ns = now_unix_ns();
-        self.store.revoke_grant(id).await?;
+        if !self.store.record_revocation(cmd).await? {
+            return Ok(());
+        }
         let revoked = self
             .store
             .list_grants()
@@ -2324,7 +2332,19 @@ impl WalletService {
         approval: TaskApproval,
         trace: &TraceContext,
     ) -> Result<TaskRecord> {
-        let result = self.approve_task_inner(task_id, approval, trace).await;
+        self.local_task(Action::Approve, task_id, approval, trace)
+            .await
+            .map(|v| v.0)
+    }
+    pub(crate) async fn approve_with(
+        &self,
+        cmd: &Command,
+        approval: TaskApproval,
+        trace: &TraceContext,
+    ) -> Result<TaskRecord> {
+        let task_id = cmd.target.as_str();
+        // Leave stack space for Cedar during concurrent confirmations.
+        let result = Box::pin(self.approve_task_inner(cmd, approval, trace)).await;
         if let Err(err) = &result {
             let reason = if let Some(denial) = err.downcast_ref::<crate::policy::PolicyDenied>() {
                 denial.0.as_str()
@@ -2346,10 +2366,11 @@ impl WalletService {
     }
     async fn approve_task_inner(
         &self,
-        task_id: &str,
+        cmd: &Command,
         approval: TaskApproval,
         trace: &TraceContext,
     ) -> Result<TaskRecord> {
+        let task_id = cmd.target.as_str();
         let registry = self.registry();
         let child = trace.child();
         let start_ns = now_unix_ns();
@@ -2386,7 +2407,7 @@ impl WalletService {
         let evaluator = self.policy_evaluation(&policy_trace);
         let approved = retry_authorization(|| {
             self.store
-                .approve_task(task_id, &approval, &registry, &evaluator)
+                .approve_task(cmd, &approval, &registry, &evaluator)
         })
         .await;
         self.telemetry.record_span(SpanRecord {
@@ -2482,13 +2503,22 @@ impl WalletService {
         task_id: &str,
         trace: &TraceContext,
     ) -> Result<TaskRecord> {
+        self.local_task(Action::Deny, task_id, TaskApproval::default(), trace)
+            .await
+            .map(|v| v.0)
+    }
+    pub(crate) async fn deny_with(
+        &self,
+        cmd: &Command,
+        trace: &TraceContext,
+    ) -> Result<TaskRecord> {
         let child = trace.child();
         let start_ns = now_unix_ns();
         let denied = self
             .store
             .transition_task(
                 TaskTransition::Deny {
-                    task_id: task_id.to_owned(),
+                    command: Box::new(cmd.clone()),
                 },
                 &self.registry(),
             )
@@ -2634,6 +2664,7 @@ pub async fn open_with_config(
         .instance_lock
         .lock()
         .map_err(|_| anyhow!("writer lock unavailable"))? = Some(Arc::new(instance_lock));
+    sqlite.activate_bridge(&public_history).await?;
     if let Some(vis) = config.visibility {
         sqlite.update_settings(None, Some(vis)).await?;
     }

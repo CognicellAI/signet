@@ -17,7 +17,9 @@ use sqlx::{
 };
 use std::{collections::BTreeMap, path::Path};
 
+use crate::decisions::{Action, Command, DecisionError};
 pub mod authoring;
+pub(crate) mod bridge;
 pub(crate) mod pdp_store;
 use crate::pdp::RequestFacts;
 pub(crate) use pdp_store::AuthorizationChanged;
@@ -545,7 +547,7 @@ impl std::error::Error for StandingGrantOverrides {}
 #[derive(Debug, Clone)]
 pub enum TaskTransition {
     Deny {
-        task_id: String,
+        command: Box<Command>,
     },
     Cancel {
         task_id: String,
@@ -712,7 +714,12 @@ pub trait PolicyStore: authoring::AuthoringStore {
     ) -> Result<GrantSummary>;
     async fn list_grants(&self) -> Result<Vec<GrantSummary>>;
     async fn grant_revisions(&self, id: &str) -> Result<Vec<GrantSummary>>;
-    async fn revoke_grant(&self, grant_id: &str) -> Result<()>;
+    async fn revoke_grant(&self, grant_id: &str) -> Result<()> {
+        self.record_revocation(&Command::local(Action::Revoke, grant_id))
+            .await
+            .map(|_| ())
+    }
+    async fn record_revocation(&self, command: &Command) -> Result<bool>;
     async fn revoke_grants_for_credential(
         &self,
         credential_handle: &str,
@@ -730,7 +737,7 @@ pub trait PolicyStore: authoring::AuthoringStore {
     async fn list_tasks(&self, filter: TaskFilter) -> Result<Vec<TaskRecord>>;
     async fn approve_task(
         &self,
-        task_id: &str,
+        command: &Command,
         approval: &TaskApproval,
         registry: &CapabilityRegistry,
         evaluator: &PolicyEvaluation<'_>,
@@ -849,6 +856,9 @@ impl SqlitePolicyStore {
             );
             sqlx::query("SELECT permit_source,permit_digest,usage_version,attachments,budget_unit FROM grant_revisions LIMIT 0").execute(&mut *tx).await?;
         }
+        sqlx::raw_sql(include_str!("../migrations/002_bridge.sql"))
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         crate::vault::set_owner_only_file(path)?;
 
@@ -1563,7 +1573,8 @@ impl PolicyStore for SqlitePolicyStore {
         rows.iter().map(Self::row_to_grant).collect()
     }
 
-    async fn revoke_grant(&self, grant_id: &str) -> Result<()> {
+    async fn record_revocation(&self, command: &Command) -> Result<bool> {
+        let grant_id = command.target.as_str();
         let now = identity::now();
         let (mut tx, _lease) = self.begin_write().await?;
         let res = sqlx::query(
@@ -1575,7 +1586,20 @@ impl PolicyStore for SqlitePolicyStore {
         .bind(&self.wallet_scid)
         .execute(&mut *tx)
         .await?;
-        ensure!(res.rows_affected() == 1, "unknown or already revoked grant");
+        let changed = res.rows_affected() == 1;
+        if !changed {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM grants WHERE id=? AND wallet_scid=? AND revoked=1)",
+            )
+            .bind(grant_id)
+            .bind(&self.wallet_scid)
+            .fetch_one(&mut *tx)
+            .await?;
+            ensure!(exists, DecisionError::UnknownGrant);
+        }
+        command
+            .reserve(&mut tx, None, Some(grant_id), changed)
+            .await?;
         sqlx::query(
             "UPDATE tasks SET state=?1, error='grant_revoked', updated_at=?2
              WHERE grant_id=?3 AND state=?4",
@@ -1587,7 +1611,7 @@ impl PolicyStore for SqlitePolicyStore {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(changed)
     }
 
     async fn revoke_grants_for_credential(
@@ -1852,11 +1876,12 @@ impl PolicyStore for SqlitePolicyStore {
 
     async fn approve_task(
         &self,
-        task_id: &str,
+        command: &Command,
         approval: &TaskApproval,
         registry: &CapabilityRegistry,
         evaluator: &PolicyEvaluation<'_>,
     ) -> Result<TaskRecord> {
+        let task_id = command.target.as_str();
         let now = identity::now();
         let mut read = self.pool.begin().await?;
         let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
@@ -2032,6 +2057,9 @@ impl PolicyStore for SqlitePolicyStore {
             Self::approval_grant(&task, approval, registry, adapter.as_ref(), now)?;
             grant.insert(&mut tx, now).await?;
         }
+        command
+            .reserve(&mut tx, Some(&task), Some(&grant.id), false)
+            .await?;
         let issuing = task.action == "request_grant";
         let artifact = if issuing {
             let effective = EffectiveGrant {
@@ -2079,21 +2107,25 @@ impl PolicyStore for SqlitePolicyStore {
         let (mut tx, _lease) = self.begin_write().await?;
 
         match transition {
-            TaskTransition::Deny { task_id } => {
+            TaskTransition::Deny { command } => {
+                let task_id = &command.target;
                 let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
-                    .bind(&task_id)
+                    .bind(task_id)
                     .bind(&self.wallet_scid)
                     .fetch_optional(&mut *tx)
                     .await?
                     .ok_or_else(|| anyhow!("unknown task"))?;
                 let task = Self::row_to_task(&row)?;
                 ensure!(task.state == STATE_AUTH_REQUIRED, "task is not pending");
+                command
+                    .reserve(&mut tx, Some(&task), task.grant_id.as_deref(), false)
+                    .await?;
                 sqlx::query(
                     "UPDATE tasks SET state=?1, error='owner_denied', updated_at=?2 WHERE id=?3",
                 )
                 .bind(STATE_REJECTED)
                 .bind(now)
-                .bind(&task_id)
+                .bind(task_id)
                 .execute(&mut *tx)
                 .await?;
                 if task.grant_id.is_none() {
@@ -2107,7 +2139,7 @@ impl PolicyStore for SqlitePolicyStore {
                     .await?;
                 }
                 let updated = sqlx::query("SELECT * FROM tasks WHERE id=?1")
-                    .bind(&task_id)
+                    .bind(task_id)
                     .fetch_one(&mut *tx)
                     .await?;
                 tx.commit().await?;
@@ -2241,6 +2273,10 @@ impl SqlitePolicyStore {
         .bind(STATE_AUTH_REQUIRED)
         .fetch_all(&mut *tx)
         .await?;
+        sqlx::query("DELETE FROM decision_receipts WHERE expires_at<=?")
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
         let n = sqlx::query("DELETE FROM nonces WHERE expires_at <= ?1")
             .bind(now)
             .execute(&mut *tx)

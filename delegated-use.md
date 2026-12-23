@@ -99,3 +99,7 @@ Run `cargo test --test wallet standing_` for signed consent, replay, grant-only 
 | Changed identity or account | A new agent document version invalidates pending consent even when the key ID is unchanged. Disconnecting a credential cancels pending requests that could select it. Reconnecting cannot revive them. |
 | Dispatch after preparation | Expiry, revocation or policy changes prevent the next effect. Release the call and spend if no operation started. Keep both after a partial dispatch. |
 | Artifact signing | Recompute the remaining finite lifetime at the signing timestamp after custody waits. Reject expired authority and clock rollback. |
+
+## Untrusted coordination conformance
+
+Follow the [signed decision contract](docs/contracts/signed-decisions.md). Run the [bridge cases](tests/support/bridge.rs) for scoped access, live stream withdrawal, authenticated display, key and policy changes, interrupted dispatch, identical retry, exposure, restore and both transfer modes. The collector case in [wallet tests](tests/wallet.rs) checks token, proof, receipt and artifact exclusion.

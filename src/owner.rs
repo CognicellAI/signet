@@ -2,8 +2,11 @@
 //!
 //! No HTML templates, no browser cookies (`127.0.0.1` cross-port cookie risk eliminated).
 //! Every request must pass strict `Host` validation, reject cross-site browser `Origin` /
-//! `Sec-Fetch-Site` headers, and present `Authorization: Bearer <owner_token>` verified in
+//! `Sec-Fetch-Site` headers, and present an owner or scoped bridge bearer verified in
 //! constant time.
+
+mod bridge;
+use crate::decisions::Action;
 
 use crate::{
     identity::SignedConnectRequest,
@@ -132,6 +135,7 @@ async fn guard(
     let method = req.method().clone();
     let start = now_unix_ns();
     let headers = req.headers();
+    let mut bridge_id = None;
     let rejection = if !host_allowed(headers, &st.allowed_hosts) {
         Some(("owner.csrf_blocked", "host_rejected", StatusCode::FORBIDDEN))
     } else if !browser_headers_safe(headers) {
@@ -145,7 +149,22 @@ async fn guard(
             StatusCode::FORBIDDEN,
         ))
     } else {
-        bearer_error(headers, &st.service.owner_token)
+        let err = bearer_error(headers, &st.service.owner_token);
+        if err == Some("invalid_owner_token")
+            && let Some(raw) = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|h| h.to_str().ok())
+            && let Some(token) = raw.strip_prefix("Bearer brg_")
+        {
+            bridge_id = st
+                .service
+                .pack_store
+                .authenticate_bridge(token)
+                .await
+                .ok()
+                .flatten();
+        }
+        err.filter(|_| bridge_id.is_none())
             .map(|r| ("owner.auth_rejected", r, StatusCode::UNAUTHORIZED))
     };
     let response = if let Some((event, reason, status)) = rejection {
@@ -182,6 +201,9 @@ async fn guard(
                 "missing or invalid owner bearer token"
             },
         )
+    } else if let Some(id) = bridge_id {
+        // A bridge never enters the administrative router, including on newly added routes.
+        bridge::dispatch(&st, id, req, &trace).await
     } else {
         req.extensions_mut().insert(trace.clone());
         next.run(req).await
@@ -775,17 +797,16 @@ async fn revoke_grant(
     axum::Extension(trace): axum::Extension<TraceContext>,
     Path(id): Path<String>,
 ) -> Response {
-    match st.service.revoke_grant_traced(&id, &trace).await {
-        Ok(()) => Json(json!({ "revoked": id })).into_response(),
-        Err(_) => api_error(
-            StatusCode::BAD_REQUEST,
-            "grant is unknown or already revoked",
-        ),
+    match st.service.local_revoke(&id, &trace).await {
+        Ok(result) => Json(result).into_response(),
+        Err(e) => bridge::decision_error(&e),
     }
 }
 
 #[derive(Serialize)]
 struct OwnerTask {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval_request_jws: Option<String>,
     proposed_target: Option<Value>,
     required_acknowledgements: Vec<String>,
     metered: bool,
@@ -855,7 +876,18 @@ async fn list_tasks(State(st): State<OwnerState>, Query(filter): Query<TaskFilte
                 } else {
                     None
                 };
+                let approval_request_jws = if approval_current {
+                    st.service
+                        .approval_review(&task)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|r| r.jws)
+                } else {
+                    None
+                };
                 rows.push(OwnerTask {
+                    approval_request_jws,
                     proposed_target,
                     required_acknowledgements,
                     metered,
@@ -872,14 +904,24 @@ async fn list_tasks(State(st): State<OwnerState>, Query(filter): Query<TaskFilte
     }
 }
 
+fn owner_decision_response(task: TaskRecord, receipt: Value) -> Response {
+    let mut response = json!(task);
+    response["receipt"] = receipt;
+    Json(response).into_response()
+}
+
 async fn approve_task(
     State(st): State<OwnerState>,
     axum::Extension(trace): axum::Extension<TraceContext>,
     Path(id): Path<String>,
     Json(ReviewedJson(approval)): Json<ReviewedJson<TaskApproval>>,
 ) -> Response {
-    match st.service.approve_task_traced(&id, approval, &trace).await {
-        Ok(task) => Json(task).into_response(),
+    match st
+        .service
+        .local_task(Action::Approve, &id, approval, &trace)
+        .await
+    {
+        Ok((task, receipt)) => owner_decision_response(task, receipt),
         Err(err) if err.is::<crate::policy::AuthZenUnavailable>() => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
             &crate::policy::AuthZenUnavailable.to_string(),
@@ -902,8 +944,12 @@ async fn deny_task(
     axum::Extension(trace): axum::Extension<TraceContext>,
     Path(id): Path<String>,
 ) -> Response {
-    match st.service.deny_task_traced(&id, &trace).await {
-        Ok(task) => Json(task).into_response(),
+    match st
+        .service
+        .local_task(Action::Deny, &id, TaskApproval::default(), &trace)
+        .await
+    {
+        Ok((task, receipt)) => owner_decision_response(task, receipt),
         Err(_) => api_error(StatusCode::BAD_REQUEST, "task is not awaiting approval"),
     }
 }
@@ -966,6 +1012,11 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
     };
     let api: Router<OwnerState> = Router::new()
         .route("/wallet", get(get_wallet))
+        .route("/approvers", get(bridge::approvers).post(bridge::enroll))
+        .route("/approvers/{id}", delete(bridge::remove_approver))
+        .route("/bridge-tokens", get(bridge::list).post(bridge::issue))
+        .route("/bridge-tokens/{id}", delete(bridge::revoke))
+        .route("/tasks/{id}", get(bridge::owner_task))
         .route(
             "/packs",
             get(list_packs)

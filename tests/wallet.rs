@@ -745,6 +745,39 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
         STATE_AUTH_REQUIRED
     );
 
+    // A transport cannot create authority or obtain a signed request for JIT consent.
+    let token_info: Value = client
+        .post(format!("{owner_base}/bridge-tokens"))
+        .bearer_auth(&svc.owner_token)
+        .json(&json!({"label":"telemetry-check"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let transport = token_info["token"].as_str().unwrap();
+    let jit_view: Value = client
+        .get(format!("{owner_base}/tasks/{task_id}"))
+        .bearer_auth(transport)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(jit_view["approval_current"], false);
+    assert!(jit_view["approval_request_jws"].is_null());
+    let rejected_proof = "rejected-bridge-proof.must-never-appear.in-otel";
+    assert_eq!(
+        client
+            .post(format!("{owner_base}/tasks/{task_id}/approve"))
+            .bearer_auth(transport)
+            .json(&json!({"jws":rejected_proof}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
     // Alice narrows `limit_calls` from 2 -> 1 and approves via Owner Control API.
     let approve_resp = client
         .post(format!("{owner_base}/tasks/{task_id}/approve"))
@@ -769,6 +802,16 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
         .await?;
     assert_eq!(approve_resp.status(), StatusCode::OK);
     let approved_task: Value = approve_resp.json().await?;
+    let local_receipt = approved_task["receipt"].as_str().unwrap();
+    let (header, claims) = identity::inspect::<Value>(local_receipt)?;
+    identity::verify(
+        local_receipt,
+        &header,
+        "signet.decision.receipt.v1",
+        &wallet_hist,
+    )?;
+    assert_eq!(claims["approver_id"], "local");
+    assert_eq!(claims["grant_id"], approved_task["grant_id"]);
     assert_eq!(approved_task["state"], STATE_COMPLETED);
     let grant_id = approved_task["grant_id"].as_str().unwrap().to_owned();
 
@@ -979,6 +1022,9 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
         "alice-secret-key-material",
         "AKIAALICEDEMO",
         svc.owner_token.as_str(),
+        transport,
+        rejected_proof,
+        local_receipt,
         bad_proof,
     ] {
         assert!(

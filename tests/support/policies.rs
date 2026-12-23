@@ -2213,3 +2213,6 @@ async fn pending_consent_rejects_changed_identity_even_with_same_key_id() -> Res
     assert!(w.service.list_grants().await?.is_empty());
     Ok(())
 }
+
+#[path = "bridge.rs"]
+mod bridge;
