@@ -10,7 +10,7 @@ use age::{scrypt, secrecy::SecretString};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::{ConnectOptions as _, Connection as _, SqlitePool};
 use std::{fs, io::Write, path::Path};
 use zeroize::Zeroizing;
 
@@ -109,6 +109,20 @@ pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: boo
         .await?;
     set_owner_only_file(&db)?;
     store.pool.close().await;
+    // Sanitize only the offline copy. Repack it so even free SQLite pages
+    // cannot carry transport verifiers or active review challenges.
+    let mut snapshot = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&db)
+        .connect()
+        .await?;
+    crate::policy::bridge::forget_installation(&mut snapshot).await?;
+    let db = temp.path().join("portable.sqlite");
+    sqlx::query("VACUUM INTO ?")
+        .bind(db.to_str().context("invalid bundle path")?)
+        .execute(&mut snapshot)
+        .await?;
+    snapshot.close().await?;
+    set_owner_only_file(&db)?;
     ensure!(
         fs::metadata(&db)?.len() + fs::metadata(dir.join("wallet.age"))?.len() < LIMIT / 2,
         "wallet exceeds v3 bundle size limit"
@@ -255,6 +269,7 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
     }
     let now = identity::now();
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
+    crate::policy::bridge::forget_installation(&mut tx).await?;
     sqlx::query("UPDATE agents SET refreshed=0")
         .execute(&mut *tx)
         .await?;

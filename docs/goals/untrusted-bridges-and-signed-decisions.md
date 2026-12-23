@@ -1,0 +1,13 @@
+# Implement untrusted bridges in Signet
+
+Implement Signet's untrusted-bridge prerequisites for Signet Cloud in the Signet repository. Save an executable goal prompt in docs/goals and deliver S1–S5 from docs/proposals/untrusted-bridges-and-signed-decisions.md. Keep wallet authority and owner consent independent of all coordinators. Deliver scoped revocable bridge access with safe projections, wallet-signed current review requests, enrolled approver verification for bounded existing-grant decisions and revocations, atomic replay protection and recoverable signed receipts, plus portability, isolation guidance and conformance tests. Preserve local administration, Cedar/AuthZEN, accounting and single-writer safety. Reuse the existing Rust/SQLite stack. Exclude Cloud, connector, Lab and demo implementation. Verify through the API including negative, restart, exposure and handoff cases, document contracts and any limitations, run repository checks, and report evidence.
+
+Work in small testable increments against [the proposal](../proposals/untrusted-bridges-and-signed-decisions.md) and [delegated use](../../delegated-use.md). Preserve unrelated work. Keep the owner API on loopback and the agent path unchanged. Use existing custody keys and the existing policy writer. No generic workflow layer, new server, or vendor dependency.
+
+1. **S1 · Loopback API and event stream.** Exercise token issue, listing, rotation by revocation and reissue, allowlisted projections and default denial. Test real artifacts and enforce a separate OS identity through deployment instructions.
+2. **S2 · Review.** Verify wallet signatures independently against DID history. Bind the displayed facts and fresh challenge to one pending standing-grant task. Invalidate stale reviews after authority changes.
+3. **S3 · Consent.** Verify enrolled Ed25519 and WebAuthn decisions, path, action, wallet, scope and freshness inside Signet. Reject stale, forged, unsigned and authority-widening commands. Preserve current policy rechecks.
+4. **S4 · Recovery.** Exercise approval, denial and revocation through the API. Authenticate retries, reserve the command with the state transition, return the same signed receipt across restart, reject conflicting reuse and never repeat dispatch. Distinguish unknown outcomes and outstanding exposure.
+5. **S5 · Portability.** Test host move, domain rename and restore. Keep enrolled keys and bounded evidence, fence the source on handoff, discard local transport access and invalidate queued consent. Check telemetry for secrets.
+
+Run focused tests after each change. At handoff report formatting, lint, suite results, any limitations and how an independent client can verify the records. Keep Cloud delivery gated on demonstrated behavior.
