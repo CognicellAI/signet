@@ -238,8 +238,7 @@ async fn simulation_preserves_independent_grant_facts() -> Result<()> {
         malformed["draft"] = draft;
         let error = simulate(&registry, &settings, &[], &malformed, Some(String::new()))
             .await
-            .err()
-            .expect("invalid draft must fail before policy parsing");
+            .expect_err("invalid draft must fail before policy parsing");
         assert_eq!(error.to_string(), "draft must be an object");
     }
     let check = async |v: &Value| simulate(&registry, &settings, &[], v, None).await;
