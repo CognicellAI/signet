@@ -23,3 +23,9 @@ Until Signet releases v1.0.0, do not maintain backwards compatibility. Replace s
 - For consequential implementation choices, consult the [ADR index](docs/decisions/README.md). Record the tradeoff and how to verify it. Treat **Proposed** as open, **Accepted** as agreed, and linked implementation or test evidence as the basis for claiming a capability works.
 - For observability, audit signals, and OTLP telemetry changes, consult the [OpenTelemetry observability proposal](docs/proposals/opentelemetry-observability.md) and [ADR-0008](docs/decisions/0008-wallet-security-observability.md).
 - For engine boundaries, read [Core Engine Architecture](docs/architecture/core-engine.md). For manifest execution, see [ADR-0009](docs/decisions/0009-declarative-capability-manifests.md). For policy evaluation, approval, or grant enforcement changes, read [ADR-0019](docs/decisions/0019-authoritative-pdp.md).
+
+## Developing Signet alongside Signet Cloud
+
+Treat Cloud and Enterprise Lab feedback as input to Signet design. When a customer decision requires a missing wallet fact or control, improve the smallest generally useful Signet primitive and test it locally. Call out additional opportunities with an example and an acceptance check. Keep Signet independently operable without Cloud or Lab.
+
+Preserve owner consent and wallet enforcement. Review bridge disclosure separately from owner access. Test both the intended result and what an untrusted caller cannot see or do. Document contract changes for downstream consumers so they can update their pins and conformance tests.
