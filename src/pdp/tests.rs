@@ -233,6 +233,15 @@ async fn simulation_preserves_independent_grant_facts() -> Result<()> {
     let settings = PolicySettings::default();
     let sample = |op| sample_input("wallet", &settings, registry.get(op)?.as_ref(), None);
     let input = sample(PRESIGN_GET)?;
+    for draft in [json!([]), json!("invalid"), json!(false), json!(1)] {
+        let mut malformed = input.clone();
+        malformed["draft"] = draft;
+        let error = simulate(&registry, &settings, &[], &malformed, Some(String::new()))
+            .await
+            .err()
+            .expect("invalid draft must fail before policy parsing");
+        assert_eq!(error.to_string(), "draft must be an object");
+    }
     let check = async |v: &Value| simulate(&registry, &settings, &[], v, None).await;
     assert_eq!(check(&input).await?.decision.verdict, Allow);
     for (field, bad) in [

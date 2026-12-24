@@ -181,6 +181,7 @@ pub async fn simulate(
         if fields.is_null() {
             fields = json!({"policy_id":"draft","policy_revision":"1","enabled":true});
         }
+        ensure!(fields.is_object(), "draft must be an object");
         fields["source"] = json!(source);
         serde_json::from_value::<Publication>(fields)?.project(registry, &mut policies)?;
     }
