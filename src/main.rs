@@ -49,6 +49,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum PackCommand {
+    /// Install an unsigned example bundle in an isolated development wallet.
+    AddDevelopment {
+        /// Qualified example name, e.g. example/stripe
+        name: String,
+        #[arg(long)]
+        version: u32,
+        #[arg(long, required_unless_present = "live", conflicts_with = "live")]
+        bundle: Option<PathBuf>,
+        /// Fetch the pinned example directly from registry.signetlock.dev.
+        #[arg(long)]
+        live: bool,
+        /// Exact bundle digest from independently reviewed source
+        #[arg(long)]
+        confirm_sha256: String,
+    },
     Add {
         directory: PathBuf,
         #[arg(long)]
@@ -194,6 +209,9 @@ enum Command {
     },
     /// Create a portable wallet or standalone signing identity and write its public DID history.
     Init {
+        /// Opt a new, empty --dir into unsigned Registry development imports.
+        #[arg(long, conflicts_with = "agent_jwk_stdin")]
+        development: bool,
         #[arg(long)]
         address: String,
         #[arg(long)]
@@ -334,6 +352,37 @@ fn resolve_wallet_dir(dir: Option<PathBuf>) -> Result<PathBuf> {
     anyhow::bail!("--dir or SIGNET_DIR is required when HOME is unset")
 }
 
+mod development_registry;
+/// The caller must enforce wallet mode before installation.
+async fn verify_development(
+    path: Option<&Path>,
+    name: &str,
+    version: u32,
+    pin: &str,
+) -> Result<signet_core::packs::VerifiedPack> {
+    use signet_core::packs::{Bundle, Index, MAX_BUNDLE_BYTES, read_limited, strict_json};
+    let bytes = match path {
+        Some(file) => read_limited(file, MAX_BUNDLE_BYTES)?,
+        None => development_registry::download(name, version, pin).await?,
+    };
+    ensure!(
+        identity::sha256_hex(&bytes) == pin,
+        "bundle SHA-256 mismatch"
+    );
+    let bundle: Bundle = serde_json::from_value(strict_json(&bytes)?)?;
+    let index: Index = serde_json::from_value(bundle.index.clone())?;
+    ensure!(
+        name == format!("example/{}", index.pack_id) && index.version == version,
+        "development pack name or version mismatch"
+    );
+    ensure!(
+        bundle.index.get("publisher_did") == Some(&Value::Null)
+            && bundle.index.get("signatures").is_none(),
+        "development requires an unsigned example"
+    );
+    bundle.verify(None, true, None).await
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let c = Cli::parse();
@@ -358,6 +407,17 @@ async fn main() -> Result<()> {
             command.clone(),
         )
         .await;
+    }
+    if matches!(
+        &c.cmd,
+        Command::Init {
+            development: true,
+            ..
+        } | Command::Pack {
+            command: PackCommand::AddDevelopment { .. }
+        }
+    ) {
+        ensure!(c.dir.is_some(), "development requires an explicit --dir");
     }
     let dir = resolve_wallet_dir(c.dir)?;
     if let Command::Policy { command } = &c.cmd {
@@ -471,6 +531,7 @@ async fn main() -> Result<()> {
             unreachable!("owner commands are dispatched before wallet setup")
         }
         Command::Init {
+            development,
             address,
             service_url,
             p256,
@@ -487,6 +548,12 @@ async fn main() -> Result<()> {
                 builder.recursive(true).create(&dir)?;
             }
             ensure_owner_only_dir(&dir)?;
+            if development {
+                ensure!(
+                    fs::read_dir(&dir)?.next().is_none(),
+                    "development requires an empty wallet directory"
+                );
+            }
             let key = if agent_jwk_stdin {
                 use didwebvh_rs::prelude::Secret;
                 let jwk: Value = serde_json::from_reader(std::io::stdin().take(4096))
@@ -505,6 +572,7 @@ async fn main() -> Result<()> {
             let did = key.did.clone();
             let history = key.history.clone();
             Vault {
+                development,
                 identity: Some(key),
                 ..Default::default()
             }
@@ -676,23 +744,38 @@ async fn main() -> Result<()> {
             let summary = service.connect_account(handle, credential).await?;
             println!("{}", serde_json::to_string(&summary)?);
         }
-        Command::Pack {
-            command:
+        Command::Pack { command } => {
+            let (pack, development) = match command {
                 PackCommand::Add {
                     directory,
                     publisher,
                     allow_unsigned,
                     history_dir,
-                },
-        } => {
-            let pack = signet_core::packs::Bundle::from_dir(&directory)?
-                .verify(publisher.as_deref(), allow_unsigned, history_dir.as_deref())
-                .await?;
+                } => (
+                    signet_core::packs::Bundle::from_dir(&directory)?
+                        .verify(publisher.as_deref(), allow_unsigned, history_dir.as_deref())
+                        .await?,
+                    None,
+                ),
+                PackCommand::AddDevelopment {
+                    name,
+                    version,
+                    bundle,
+                    live: _,
+                    confirm_sha256,
+                } => (
+                    verify_development(bundle.as_deref(), &name, version, &confirm_sha256).await?,
+                    Some((name, confirm_sha256)),
+                ),
+            };
             let _lock = transfer::lock(&dir)?;
             transfer::active(&dir)?;
-            let id = Vault::open(&dir.join("wallet.age"), &pass)?
-                .identity
-                .context("missing wallet identity")?;
+            let vault = Vault::open(&dir.join("wallet.age"), &pass)?;
+            ensure!(
+                development.is_none() || vault.development,
+                "requires a development wallet created with init --development"
+            );
+            let id = vault.identity.context("missing wallet identity")?;
             let store = SqlitePolicyStore::open(
                 &dir.join("policy.sqlite"),
                 id.did.clone(),
@@ -700,10 +783,15 @@ async fn main() -> Result<()> {
                 None,
             )
             .await?;
-            println!(
-                "{}",
-                serde_json::to_string(&store.install_pack(pack, None).await?.0)?
-            );
+            let receipt = store.install_pack(pack, None).await?.0;
+            if let Some((name, digest)) = development {
+                println!(
+                    "{}",
+                    serde_json::json!({"trust":"development","publisher_verified":false,"name":name,"bundle_sha256":digest,"receipt":receipt})
+                );
+            } else {
+                println!("{}", serde_json::to_string(&receipt)?);
+            }
         }
         Command::Manifest {
             command: ManifestCommand::Inspect { .. },

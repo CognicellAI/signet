@@ -215,6 +215,9 @@ pub fn set_owner_only_file(path: &Path) -> Result<()> {
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct Vault {
+    /// Explicit opt-in at creation. Legacy wallets default to normal mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub development: bool,
     pub identity: Option<crate::identity::LocalIdentity>,
     pub credentials: BTreeMap<String, Credential>,
 }

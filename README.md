@@ -26,6 +26,8 @@ Signet v3 pairs **one lightweight deterministic Rust core (`signet`, zero LLM in
 
 Reviewed manifests can be installed in a wallet without rebuilding Signet. The [manifest guide](packs/README.md) covers installation, provider authorization, GitHub REST operations, and OAuth-backed Linear MCP operations. Agents invoke the wallet directly over signed A2A. [Verified create, approval, read and app handoff](docs/operations/acceptance.md#declarative-manifests-on-main)
 
+[Registry development imports](docs/operations/development-registry.md) require a fresh development wallet and an independent bundle digest.
+
 ## Where Signet fits
 
 Several architectural patterns keep raw credentials out of AI agents. Signet focuses on **owner-controlled custody and deterministic cross-org delegation** over open standards:
