@@ -10,11 +10,11 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo build --release --locked --bin signet
 SIGNET=./target/release/signet
 
-"$SIGNET" --dir ./alice init \
+"$SIGNET" --dir ./alice wallet create \
   --address https://wallet.example.org/alice \
   --service-url http://127.0.0.1:8090/a2a
 
-"$SIGNET" --dir ./alice serve \
+"$SIGNET" --dir ./alice wallet start --owner 127.0.0.1:8091 \
   --public-url http://127.0.0.1:8090 \
   --visibility full \
   --allowed-host wallet.example.org,localhost,127.0.0.1
@@ -29,7 +29,7 @@ TOKEN=$(cat ./alice/owner.token)
 WALLET_DID=$(curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8091/api/v1/wallet | jq -r .wallet_did)
 
 # Bob initializes an external P-256 did:webvh agent (with preRotation + portable: true)
-AGENT_DID=$("$SIGNET" --dir ./bob init --address https://bob.example.org/support --p256)
+AGENT_DID=$("$SIGNET" --dir ./bob wallet create --address https://bob.example.org/support --p256)
 
 # Browser-mediated Connect: Bob signs `{ proof_jws, payload_json }` using the generic request-integrity proof;
 # Alice inspects (repeatable, consumes no nonce) & confirms in her Wallet UI

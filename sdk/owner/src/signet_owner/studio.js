@@ -225,7 +225,7 @@
         const choices = [["","Every time"]];
         for (const [k,v] of Object.entries(op.input_schema.properties))
             if (v.enum || v.type === "boolean") choices.push(["choice:"+k,"When "+k+" equals"]);
-        if (op.meta.budget_field) choices.push(["amount","When amount exceeds (budget units)"]);
+        if (op.meta.budget_field) choices.push(["amount","When amount exceeds"]);
         options(el("condition"),choices);
         operand();
         const attrs = op.cedar_schema[""].actions[op.operation].appliesTo.context.attributes;
@@ -237,7 +237,8 @@
         const condition = value("condition");
         el("operand").replaceChildren();
         if (condition === "amount") {
-            field(el("operand"),"Threshold",{type:"integer",minimum:0},true);
+            field(el("operand"),op.money && ["ask","deny"].includes(value("effect")) ? "Threshold in currency" : "Threshold in units",{type:"integer",minimum:0},true);
+            el("operand").querySelector("input").step = "any";
             if (op.money?.units) {
                 const label = node("label","Threshold unit");
                 const select = node("select");
@@ -283,10 +284,10 @@
         highlight();
         invalidate();
     }
-    function produce() {
+    async function produce() {
         if (!value("pid") || !value("rev")) fail("Choose an ID and revision first.");
         const effect = value("effect"), condition = value("condition");
-        const terms = [];
+        let choice = null;
         const operand = el("operand").querySelector("[data-name]");
         if (operand && !operand.value) fail("Choose a condition value.");
         if (condition === "amount") {
@@ -294,25 +295,35 @@
             if (checked("issue") && money() && money().unit !== unit)
                 fail("Choose a threshold unit that matches the new grant.");
             if (!unit) fail("Choose a verified unit in the grant scope or specify one in Native Cedar.");
-            terms.push("context.cost.unit == "+literal(unit),"context.cost.amount > "+number(operand.value,"threshold"));
+            if (effect === "ask" || effect === "deny") {
+                const target = {};
+                if (op.money?.selector) {
+                    const match = Object.entries(op.money.units).find(([,m]) => m.unit === unit);
+                    if (!match) fail("Choose a valid unit.");
+                    target[op.money.selector] = match[0];
+                }
+                const draft = await api("draft",{kind:"threshold", operation:op.operation,
+                    target, value:operand.value, policy_id:value("pid"), revision:value("rev"), review:effect==="ask"});
+                return draft.change.policy.source;
+            }
+            choice = number(operand.value,"threshold");
         }
         if (condition.startsWith("choice:")) {
-            const k = condition.slice(7);
-            const spec = op.input_schema.properties[k];
-            if (!op.input_schema.required?.includes(k)) terms.push("context.args has "+literal(k));
-            const choice = spec.type === "string" ? operand.value : exactJSON(operand.value);
-            terms.push(access(k)+" == "+literal(choice));
+            const spec = op.input_schema.properties[condition.slice(7)];
+            choice = spec.type === "string" ? operand.value : exactJSON(operand.value);
         }
-        if (effect === "ask") terms.push(guard());
-        const bounded = op.obligations.includes(effect);
-        let annotation = effect === "ask" ? '@effect("step_up")\n' : "";
-        if (bounded) annotation = "@"+effect+"("+literal(String(number(value("bound"),effect)))+")\n";
-        return annotation+(bounded ? "permit" : "forbid")+"(principal, action == "+actionLiteral()+", resource)"+
-            (terms.length ? " when {\n    "+terms.join(" &&\n    ")+"\n}" : "")+";";
+        const draft = await api("draft",{kind:"restriction",operation:op.operation,
+            policy_id:value("pid"),revision:value("rev"),effect,condition,operand:choice,
+            bound:op.obligations.includes(effect) ? number(value("bound"),effect) : null,
+            unit:thresholdUnit()});
+        return draft.change.policy.source;
     }
-    function compile() {
+    async function compile() {
         if (source && source !== generated) fail("Preserve this source in Native Cedar.");
-        generated = produce();
+        const before = controls();
+        const result = await produce();
+        if (before !== controls()) fail("Policy fields changed. Generate again.");
+        generated = result;
         generatedUnit = thresholdUnit();
         compiledInputs = controls();
         setSource(generated);
@@ -329,7 +340,7 @@
         if (op.meta.budget_field && !checked("unlimited-budget")) {
             if (!value("budget")) fail("Enter a budget or explicitly choose No budget limit.");
             const m = money();
-            if (m) g.budget_max = (await api("amount",{value:value("budget"),digits:m.digits})).amount;
+            if (m) g.budget_max = (await api("draft",{kind:"amount",operation:op.operation,target:g.target,value:value("budget")})).amount;
             else if (op.unit && !op.money) g.budget_max = number(value("budget"),"total budget");
             else fail("The operation has no verified unit for this selection.");
         }
@@ -501,8 +512,20 @@
     function impact(plan) {
         const box = el("impact");
         box.replaceChildren();
+        box.append(node("p",(wallet.profile || "Local wallet")+" · "+wallet.wallet_did));
         for (const msg of [...plan.errors,...plan.warnings]) box.append(node("p",msg));
         const g = plan.issued;
+        if (plan.authority) {
+            const facts = plan.authority;
+            box.append(node("p","Account mode · "+(plan.account_verification?.mode || "unknown")));
+            for (const b of facts.template_bounds) {
+                const message = b.effect === "deny" ? "Deny" : "Ask for approval";
+                box.append(node("p",message+" above "+b.above+" "+b.unit+" · "+b.revision));
+            }
+            if (facts.additional_rules.length) box.append(node("p","Additional rules · "+facts.additional_rules.join(", ")));
+            if (facts.potential_overlap.length) box.append(node("p","Other grants for this caller and operation · "+facts.potential_overlap.join(", ")));
+            if (plan.inspection?.summary) detail(box,"Installed operation",plan.inspection.summary);
+        }
         if (g) {
             const m = op.money?.units ? Object.values(op.money.units).find(item => item.unit === g.budget_unit) : op.money;
             if (m && g.budget_max != null) {
@@ -511,6 +534,7 @@
                 const fraction = m.digits ? "."+String(total % divisor).padStart(m.digits,"0") : "";
                 box.append(node("p","Total across calls · "+m.currency+" "+String(total / divisor)+fraction));
             }
+            if (plan.agent.account_label) box.append(node("p","Caller · "+g.agent_did));
             box.append(node("h3",(plan.agent.account_label || g.agent_did)+" · "+g.op+" via "+g.credential_handle));
             box.append(node("p",(g.limit_calls == null ? "No call limit" : g.limit_calls+" calls")+" · "+(g.budget_max == null ? (op.meta.budget_field ? "No budget limit" : "Not metered") : g.budget_max+" "+g.budget_unit+" in total")+" · "+(g.expires_utc || "Until revoked")));
             box.append(node("p","Fixed by you · "+pretty(g.target)));
@@ -527,7 +551,7 @@
             if (applies && published.source === generated && compiledInputs === controls()) {
                 const label = id => el(id).selectedOptions[0].textContent;
                 box.append(node("p",label("effect")+" · "+label("condition")+" "+(el("operand").querySelector("[data-name]")?.value || "")+
-                    (generatedUnit ? " "+generatedUnit : "")+
+                    (generatedUnit ? " "+(money()?.currency || generatedUnit) : "")+
                     (op.obligations.includes(value("effect")) ? " · "+value("bound") : "")));
             }
             box.append(node("p","Approval cannot raise the limit or extend access."));
@@ -599,6 +623,14 @@
             if (run.results.some(r => r.mismatches?.length)) el("impact").prepend(node("p","Expectations changed. Check the suite above before confirming."));
         }
         if (version !== generation) return;
+        if (result.authorization_challenge) {
+            detail(el("impact"),"Independent signing challenge",result.authorization_challenge);
+            const proof = node("textarea");
+            proof.id = "decision-proof";
+            const label = node("label","Signed authorization proof from enrolled approver");
+            label.append(proof);
+            el("impact").append(label);
+        }
         review = result;
         el("commit").disabled = false;
     }
@@ -610,7 +642,8 @@
             if (!input.checked) { el("commit").disabled=false; fail("Confirm each uncapped limit first."); }
             (acknowledgements[input.dataset.consent] ??= []).push(input.value);
         }
-        const confirmed = await api("confirm",{acknowledgements,change:review.change,review_digest:review.review_digest,
+        const proof = review.authorization_challenge ? exactJSON(value("decision-proof")) : undefined;
+        const confirmed = await api("confirm",{proof,acknowledgements,change:review.change,review_digest:review.review_digest,
             confirm_delete:review.change.delete ? value("confirmation") : null});
         invalidate();
         const receipt = el("receipt");
@@ -690,7 +723,7 @@
                 if (input) input.value = operandValue;
                 el("bound").value = limit;
                 if (el("amount-unit")) el("amount-unit").value = unit || "";
-                if (produce() === source) {
+                if (await produce() === source) {
                     generated = source;
                     generatedUnit = thresholdUnit();
                     compiledInputs = controls();

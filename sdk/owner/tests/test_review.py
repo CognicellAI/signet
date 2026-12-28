@@ -1,10 +1,5 @@
-import asyncio
-from unittest.mock import AsyncMock
-
 import pytest
 
-from signet_owner import OwnerError
-from signet_owner import cli
 from signet_owner.review import PENDING, review_task
 
 
@@ -51,72 +46,13 @@ def test_standing_grant_review_uses_matched_scope_and_limits():
     assert "Requested call limit" not in rows
 
 
-def test_terminal_retries_local_input_and_reconciles_stale_decisions(monkeypatch, capsys):
-    client = AsyncMock()
-    task = pending()
-    monkeypatch.setattr(cli.time, "time", lambda: 123)
-    async def events():
-        yield {"kind": "reconcile", "tasks": [task], "recent_events": []}
-    client.events = events
-    client.accounts.return_value = [{"handle": "fixture", "operations": [task["op"]]}]
-    client.agents.return_value = client.grants.return_value = client.recent_events.return_value = []
-    client.approve.side_effect = OwnerError(400, "Decision already made")
-    client.tasks.return_value = [pending(id="next")]
-    replies = iter(["a", "invalid", "n", "fixture", "nonnumeric", "a", "fixture", "d"])
-    monkeypatch.setattr(cli, "prompt", lambda _: next(replies))
-    asyncio.run(cli.watch(client))
-    client.approve.assert_awaited_once_with("task", {"credential_handle": "fixture"}, acknowledgements=[], reviewed_at=123)
-    client.tasks.assert_awaited_once_with(state=PENDING)
-    client.deny.assert_awaited_once_with("next")
-    output = capsys.readouterr()
-    assert "Approved" not in output.out
-    assert "Decision already made" in output.err
-
-
-def test_terminal_step_up_offers_only_supported_actions(monkeypatch):
-    client = AsyncMock()
-    prompts = []
-    replies = iter(["n", "a"])
-
-    def answer(prompt):
-        prompts.append(prompt)
-        return next(replies)
-
-    monkeypatch.setattr(cli, "prompt", answer)
-    outcome = asyncio.run(cli.prompt_decision(client, pending(grant_id="grant"), [], grant_available=True, reviewed_at=123))
-    assert outcome == "Approved"
-    assert all("narrow" not in prompt for prompt in prompts)
-    client.approve.assert_awaited_once_with("task", {})
-
-
 def test_review_identifies_all_step_up_revisions_before_consent():
     task = pending(decision={"step_up_policy_ids": ["mandatory@1", "review@3"]})
     assert dict(review_task(task, None, None))["Approval required by"] == "mandatory@1, review@3"
 
 
-def test_cli_no_implicit_review(monkeypatch):
-    client = AsyncMock()
-    client.__aenter__.return_value = client
-    client.prepare.return_value = {"review_digest": "digest", "references": [], "required_acknowledgements": {}}
-    monkeypatch.setattr(cli, "OwnerClient", lambda **kwargs: client)
-    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
-    args = cli.command_parser().parse_args(["policies", "rm", "review"])
-    with pytest.raises(ValueError):
-        asyncio.run(cli.run(args))
-    client.confirm.assert_not_awaited()
-    args = cli.command_parser().parse_args(["policies", "rm", "review", "--review-digest", "digest",
-                                            "--confirm-delete", "review"])
-    client.confirm.return_value = {}
-    asyncio.run(cli.run(args))
-    client.confirm.assert_awaited_once_with({"delete":"review"}, "digest", confirm_delete="review", acknowledgements={})
-
-
-def test_checked_amounts_and_cutoffs():
-    from signet_owner.authoring import cutoff, minor_units
-    assert minor_units("2000.01", 2) == 200001
-    for invalid in ["0.001", "2e3", "-1", "999999999999999999"]:
-        with pytest.raises(ValueError):
-            minor_units(invalid, 2)
+def test_checked_cutoffs():
+    from signet_owner.authoring import cutoff
     assert cutoff("2026-12-19T00:00", "America/Chicago")["utc"] == "2026-12-19T06:00:00+00:00"
     for invalid in ["2026-03-08T02:15","2026-11-01T01:15"]:
         with pytest.raises(ValueError):
@@ -157,18 +93,6 @@ def test_duplicate_grant_keys_cannot_be_collapsed_by_the_companion():
         read_json('{"grant":{"limit_calls":1,"limit_calls":null}}')
 
 
-def test_terminal_standing_consent_requires_each_dimension(monkeypatch):
-    client = AsyncMock()
-    task = pending(jit_grant={"reason":"watch","requested_limit":None,"requested_budget_max":None,
-                              "requested_ttl_secs":None}, required_acknowledgements=["no_call_limit","no_expiry"])
-    for answers, expected in [(["n","y","n"],"Skipped"),(["n","y","y"],"Approved")]:
-        replies = iter(["a", "fixture", *answers])
-        monkeypatch.setattr(cli, "prompt", lambda _: next(replies))
-        assert asyncio.run(cli.prompt_decision(client, task, ["fixture"], grant_available=False, reviewed_at=123)) == expected
-    client.approve.assert_awaited_once_with("task", {"credential_handle":"fixture"},
-                                          acknowledgements=["no_call_limit","no_expiry"], reviewed_at=123)
-
-
 @pytest.mark.parametrize("metered", [False, True])
 def test_standing_explanations_keep_metering_and_usage(metered):
     from signet_owner.review import explain
@@ -182,23 +106,3 @@ def test_standing_explanations_keep_metering_and_usage(metered):
         assert "81" in rows["Budget"] and "No budget limit" in rows["Budget"]
     else:
         assert rows["Budget"] == "Not metered"
-
-
-def test_delayed_terminal_confirmation_keeps_the_review_deadline(monkeypatch):
-    client = AsyncMock()
-    task = pending()
-    async def events():
-        yield {"kind":"reconcile", "tasks":[task], "recent_events":[]}
-    client.events = events
-    client.accounts.return_value = [{"handle":"fixture", "operations":[task["op"]]}]
-    client.agents.return_value = client.grants.return_value = []
-    answers = iter(["a", "fixture"])
-    clock = [100]
-    monkeypatch.setattr(cli.time, "time", lambda: clock[0])
-    def answer(_):
-        clock[0] += 20
-        return next(answers)
-    monkeypatch.setattr(cli, "prompt", answer)
-    asyncio.run(cli.watch(client))
-    assert clock[0] == 140
-    assert client.approve.await_args.kwargs["reviewed_at"] == 100

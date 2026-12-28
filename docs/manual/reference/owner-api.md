@@ -1,7 +1,7 @@
 ---
 title: Owner Control API (:8091)
 ---
-The Owner Control API (`127.0.0.1:8091/api/v1/*`) is strictly loopback-only. Every request under `/api/v1` must:
+The Owner Control API uses owner.sock on Unix. Explicit --owner enables loopback TCP. The Unix HTTP Host is 127.0.0.1:8091. Every request under `/api/v1` must:
 1. Pass `Authorization: Bearer <owner.token>` (read from the wallet directory).
 2. Send a valid loopback `Host` header (`127.0.0.1:8091` or `localhost:8091`).
 3. Omit browser `Origin` headers and cross-site `Sec-Fetch-Site` headers (`none` only).
@@ -18,11 +18,13 @@ The default request body limit is **64 KiB**. Pack installation accepts **1 MiB*
 | `POST /api/v1/packs` | Verify and atomically install an inline pack bundle (`<= 1 MiB`, `<= 32` ops) on a running wallet without replacing native ops. |
 | `GET /api/v1/policies` | List immutable Cedar revisions (`policy_id`, `policy_revision`, `source`, `enabled`). |
 | `GET /api/v1/authorization/describe` | Read versioned operation and Cedar schemas. |
+| `POST /api/v1/authorization/draft` | Expand an amount, threshold, restriction or grant from installed operation metadata without granting authority. |
 | `POST /api/v1/authorization/validate` | Validate one exact revision without saving. |
 | `POST /api/v1/authorization/prepare` | Review grant issuance, publication, deletion or binding changes. |
 | `POST /api/v1/policies/simulate` | Compare current and proposed state or run synthetic fixtures. |
 | `POST /api/v1/authorization/confirm` | Commit the exact reviewed change with its digest. |
 | `GET /api/v1/accounts` | List connected provider handles (`handle`, `provider`, `operations`). Private and loopback accounts also return `network_approved`. |
+| `POST /api/v1/accounts/{handle}/verify` | Send {} for a no-egress preview. Return the review_id once within 120 seconds for the reviewed read. Unsupported accounts cannot be verified. |
 | `POST /api/v1/accounts/{handle}/network/preview` | Check the configured IPs and TLS without credentials. Returns the origin, addresses, CA fingerprint, approval state and `review_id`. |
 | `POST /api/v1/accounts/{handle}/network` | Confirm with `{"review_id":"…"}`. Rechecks the destination. Stale or unsuccessful confirmations return 409. |
 | `DELETE /api/v1/accounts/{handle}/network` | Withdraw network approval and invalidate prior review IDs. The credential and grants remain. |
@@ -81,7 +83,7 @@ The change may instead include a `grant` object with `agent_did`, `credential_ha
 
 ### Run wallet-backed cases
 
-Send this document to `POST /policies/simulate`, or use `signet-approve authorization simulate suite.json`. An empty change uses current state. To simulate the change above put that complete object under `change`. A new grant can be selected with `"$new"`.
+Send this document to `POST /policies/simulate`, or use `signet grant simulate suite.json`. An empty change uses current state. To simulate the change above put that complete object under `change`. A new grant can be selected with `"$new"`.
 
 ~~~json
 {
@@ -163,3 +165,9 @@ Read the returned task state. A narrower scope that excludes the operation canno
   "scopes": ["read"]
 }
 ```
+
+## Independent authorization confirmation
+
+An enrolled approver needs the distinct action `authorization.confirm`. Enrollment activates required proof for prepared owner changes. Revocation of the last such key does not enable bearer-only confirmation. Arrange a recovery approver before revocation. Treat this development feature as unsuitable for real-money use on a shared workstation.
+
+Review the full prepared change. Use the returned authorization_challenge exactly, adding only approver_id and a unique jti. Its type is signet.authorization.confirm.v1. The wallet binds wallet_scid, prepared_digest, prior_snapshot_digest, acknowledgements, challenge and exp. The signer must independently establish that the reviewed change is intended. Supply the Ed25519 JWS or enrolled WebAuthn proof object in proof alongside the original confirmation fields. The challenge expires after five minutes. After a lost response, replay the identical signed confirmation to recover the receipt within 24 hours. Never change the input or reuse the same identifier for a different action. Task receipts and grants have distinct purposes. This endpoint remains owner-only.

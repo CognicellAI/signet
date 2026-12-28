@@ -3,7 +3,7 @@ on:
   push:
     tags: ['mcp-bridge-v*']
   pull_request:
-    paths: ['bridges/mcp/**', 'bridge/menubar/**', 'tests/callers/**', '.github/workflows/mcp-bridge.yml']
+    paths: ['src/owner_cli/**', 'src/owner_cli.rs', 'src/main.rs', 'sdk/typescript/**', 'bridges/mcp/**', 'bridge/menubar/**', 'tests/callers/**', '.github/workflows/mcp-bridge.yml']
 permissions:
   contents: read
 jobs:
@@ -23,6 +23,13 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - if: runner.os == 'macOS'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - if: runner.os == 'macOS'
+        working-directory: sdk/typescript
+        run: npm ci --ignore-scripts && npm run build
       - if: runner.os == 'macOS'
         name: Check bridge with only the wallet endpoint reachable
         run: |

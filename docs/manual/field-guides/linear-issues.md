@@ -8,13 +8,13 @@ Use a test Linear workspace and team where you can consent to both read and writ
 
 ## 1. Install the pack and connect through PKCE
 
-Follow [public wallet setup](expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history) through `init` on the owner machine. Install the checked-in unsigned pack while the wallet is stopped. The pack pins `linear.issue.create.v2` and `linear.issue.read.v3`.
+Follow [public wallet setup](expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history) through `wallet create` on the owner machine. Install the checked-in unsigned pack while the wallet is stopped. The pack pins `linear.issue.create.v2` and `linear.issue.read.v3`.
 
 ~~~sh
 "$core" --dir "$wallet" pack add packs/linear --allow-unsigned
 ~~~
 
-Start `serve` and [pair the caller](expose-wallet.md#3-pair-from-a-second-machine). Use the owner shell for OAuth. Register a disposable public OAuth client at the Linear MCP issuer with the exact loopback callback. The issuer publishes its registration endpoint, supported methods and scopes in its [authorization-server metadata](https://mcp.linear.app/.well-known/oauth-authorization-server).
+Run `signet wallet start` and [pair the caller](expose-wallet.md#3-pair-from-a-second-machine). Use the owner shell for OAuth. Register a disposable public OAuth client at the Linear MCP issuer with the exact loopback callback. The issuer publishes its registration endpoint, supported methods and scopes in its [authorization-server metadata](https://mcp.linear.app/.well-known/oauth-authorization-server).
 
 ~~~sh
 client_id=$(curl --fail-with-body -sS \
@@ -59,7 +59,7 @@ On the owner, inspect `owner "$owner_api/tasks?state=TASK_STATE_AUTH_REQUIRED"`.
 ~~~sh
 task_id='paste the create task ID'
 printf '%s\n' '{"credential_handle":"linear-guide","limit_calls":2,"expires_in":600,"step_up":false}' > "$work/approval.json"
-signet-approve --dir "$wallet" tasks approve "$task_id" --approval "$work/approval.json" | jq '{id,state,grant_id}'
+signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 approval approve "$task_id" --approval "$work/approval.json" | jq '{id,state,grant_id}'
 ~~~
 
 On the caller, supply the same task ID to `field task`. Record the grant ID for the reader-role test, and use the precise `id` from the artifact for the read.
@@ -75,7 +75,7 @@ printf '%s\n' "$created" | jq '.artifact | {id,title,url}'
 
 On the owner, install a Cedar rule and set the caller's `role` label in the disposable wallet.
 
-Install the [Owner Companion CLI](https://github.com/CognicellAI/signet/tree/main/sdk/owner) on the owner machine. Review each wallet-wide change in the terminal before confirming.
+Use the current signet binary on the owner machine. Review each wallet-wide change in the terminal before confirming.
 
 ~~~sh
 cat > "$work/linear-reader.cedar" <<'CEDAR'
@@ -83,7 +83,7 @@ cat > "$work/linear-reader.cedar" <<'CEDAR'
 forbid(principal,action == Action::"linear.issue.create.v2",resource)
 when { context.agent_labels.contains("role=reader") };
 CEDAR
-signet-approve --dir "$wallet" policies put linear-reader "$work/linear-reader.cedar" --revision 1 --wallet-wide
+signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 policy create --id linear-reader --file "$work/linear-reader.cedar" --revision 1 --wallet-wide
 jq -cn --arg did "$agent_did" '{agent_labels:{($did):{role:"reader"}}}' |
   owner -X PUT --data-binary @- "$owner_api/settings"
 ~~~
@@ -106,7 +106,7 @@ field invoke --op linear.issue.read.v3 --args "$read_args" \
   --jit '{"reason":"Read the issue just created","requested_budget_max":null,"requested_limit":2,"requested_ttl_secs":600,"step_up":false}'
 ~~~
 
-Review the exact ID and approve on the owner with `signet-approve --dir "$wallet" watch` using the read task ID. Run `field task "$task_id"` on the caller. Its artifact should match the create's ID, title and URL. Save the returned `grant_id` as `read_grant`.
+Review the exact ID and approve on the owner with `signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 approval watch` using the read task ID. Run `field task "$task_id"` on the caller. Its artifact should match the create's ID, title and URL. Save the returned `grant_id` as `read_grant`.
 
 ## 4. Revoke and verify
 
@@ -141,7 +141,7 @@ Delete or archive the test issue in Linear. Revoke the OAuth connection in Linea
 
 ~~~sh
 owner -X DELETE "$owner_api/accounts/linear-guide"
-signet-approve --dir "$wallet" policies rm linear-reader
+signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 policy delete linear-reader
 ~~~
 
 Follow the [public wallet teardown](expose-wallet.md#teardown).

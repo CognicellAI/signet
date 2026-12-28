@@ -1,4 +1,4 @@
-//! End-to-end test of the `signet-owner` CLI: pack install, account
+//! End-to-end test of the `signet` CLI: pack install, account
 //! connect, pairing, listings, grants, signed invocations, step-up
 //! approval, and revocation — all through the real owner API and public
 //! A2A surface, driven entirely by the CLI binary.
@@ -38,7 +38,12 @@ fn init_creates_private_wallet_and_missing_parents() -> Result<()> {
         .arg(&wallet)
         .arg("--passphrase-file")
         .arg(passfile)
-        .args(["init", "--address", "https://wallet.example.org"]);
+        .args([
+            "wallet",
+            "create",
+            "--address",
+            "https://wallet.example.org",
+        ]);
     let first = init.output()?;
     anyhow::ensure!(
         first.status.success(),
@@ -84,7 +89,6 @@ fn run_cli(dir: &Path, owner_addr: &SocketAddr, args: &[&str]) -> Result<Value> 
         .arg(dir)
         .arg("--owner-url")
         .arg(format!("http://{owner_addr}/api/v1"))
-        .arg("owner")
         .args(args)
         .output()?;
     let stdout = String::from_utf8(output.stdout)?;
@@ -156,7 +160,7 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
     };
 
     // 1. Wallet snapshot through the CLI.
-    let wallet_view = run_cli(&wallet_dir, &owner_addr, &["wallet"])?;
+    let wallet_view = run_cli(&wallet_dir, &owner_addr, &["wallet", "status"])?;
     assert_eq!(wallet_view["wallet_did"], json!(wallet.did));
 
     // 2. Live pack install + list + digest-bound plain inspection through the CLI.
@@ -165,19 +169,19 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
         &wallet_dir,
         &owner_addr,
         &[
-            "packs",
-            "add",
+            "pack",
+            "install",
             pack_dir.to_str().unwrap(),
             "--allow-unsigned",
         ],
     )?;
     assert_eq!(receipt["pack_id"], json!("slack"));
-    let packs = run_cli(&wallet_dir, &owner_addr, &["packs", "ls"])?;
+    let packs = run_cli(&wallet_dir, &owner_addr, &["pack", "list"])?;
     assert!(packs.to_string().contains("slack"));
     let inspection = run_cli(
         &wallet_dir,
         &owner_addr,
-        &["inspect", "slack.chat.post.v1", "--plain"],
+        &["pack", "describe", "slack.chat.post.v1", "--plain"],
     )?;
     assert!(
         inspection["stdout"]
@@ -193,8 +197,8 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
         &wallet_dir,
         &owner_addr,
         &[
-            "accounts",
-            "add",
+            "account",
+            "connect",
             "slack",
             "--provider",
             "slack",
@@ -204,7 +208,7 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
             token_file.to_str().unwrap(),
         ],
     )?;
-    let accounts = run_cli(&wallet_dir, &owner_addr, &["accounts", "ls"])?;
+    let accounts = run_cli(&wallet_dir, &owner_addr, &["account", "list"])?;
     assert!(
         accounts.to_string().contains("slack"),
         "slack account missing: {accounts}"
@@ -238,7 +242,10 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
         &wallet_dir,
         &owner_addr,
         &[
+            "agent",
             "pair",
+            "--confirm-did",
+            &agent.did,
             "--request",
             request_file.to_str().unwrap(),
             "--out",
@@ -256,14 +263,19 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
         &wallet_dir,
         &owner_addr,
         &[
-            "listings",
+            "agent",
+            "listing",
             "set",
             &agent.did,
             "slack.chat.post.v1",
             "slack.conversations.history.v1",
         ],
     )?;
-    let listings = run_cli(&wallet_dir, &owner_addr, &["listings", "get", &agent.did])?;
+    let listings = run_cli(
+        &wallet_dir,
+        &owner_addr,
+        &["agent", "listing", "list", &agent.did],
+    )?;
     assert!(listings.to_string().contains("slack.chat.post.v1"));
 
     // The same resolved expiry must survive review and explicit confirmation.
@@ -281,9 +293,9 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
             &wallet_dir,
             &owner_addr,
             &[
-                "grants",
+                "grant",
                 "create",
-                "--from",
+                "--cli-input-json",
                 file.to_str().unwrap(),
                 "--review-digest",
                 review["review_digest"].as_str().unwrap(),
@@ -294,7 +306,7 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
     };
     // 6. Create a channel-pinned grant directly from CLI flags.
     let grant = issue(&[
-        "grants",
+        "grant",
         "create",
         "--agent",
         &agent.did,
@@ -366,7 +378,7 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
 
     // 8. Step-up path: standing grant with default step-up, invoke pauses, CLI approves.
     let step_grant = issue(&[
-        "grants",
+        "grant",
         "create",
         "--agent",
         &agent.did,
@@ -418,8 +430,12 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
     // Owner approves through the CLI; the pause clears (the upstream is a
     // fake token in this harness, so completion itself is covered by the
     // live Slack evidence rather than here).
-    run_cli(&wallet_dir, &owner_addr, &["tasks", "approve", &step_task])?;
-    let tasks_after = run_cli(&wallet_dir, &owner_addr, &["tasks", "ls"])?;
+    run_cli(
+        &wallet_dir,
+        &owner_addr,
+        &["approval", "approve", &step_task],
+    )?;
+    let tasks_after = run_cli(&wallet_dir, &owner_addr, &["approval", "list"])?;
     let approved_state = tasks_after["tasks"]
         .as_array()
         .and_then(|list| {
@@ -438,9 +454,9 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
     let _ = run_cli(
         &wallet_dir,
         &owner_addr,
-        &["grants", "revoke", &step_grant_id],
+        &["grant", "revoke", &step_grant_id],
     );
-    let grants = run_cli(&wallet_dir, &owner_addr, &["grants", "ls"])?;
+    let grants = run_cli(&wallet_dir, &owner_addr, &["grant", "list"])?;
     assert!(grants.to_string().contains("revoked"));
 
     // Silence unused warnings for the a2a harness handle.
@@ -456,16 +472,12 @@ fn duplicate_target_keys_are_rejected_before_contacting_the_wallet() -> Result<(
     std::fs::write(&file, duplicate)?;
     std::fs::write(dir.path().join("owner.token"), "fixture")?;
     for target in [duplicate.to_string(), format!("@{}", file.display())] {
-        for (bin, sub) in [
-            (env!("CARGO_BIN_EXE_signet"), vec!["owner"]),
-            (env!("CARGO_BIN_EXE_signet-owner"), vec![]),
-        ] {
-            let output = Command::new(bin)
+        {
+            let output = Command::new(env!("CARGO_BIN_EXE_signet"))
                 .arg("--dir")
                 .arg(dir.path())
-                .args(sub)
                 .args([
-                    "grants",
+                    "grant",
                     "create",
                     "--agent",
                     "agent",
@@ -485,5 +497,27 @@ fn duplicate_target_keys_are_rejected_before_contacting_the_wallet() -> Result<(
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn shell_completion_and_unavailable_wallet_are_offline() -> Result<()> {
+    let dir = tempdir()?;
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_signet"))
+            .env_remove("SIGNET_PROFILE")
+            .arg("--dir")
+            .arg(dir.path())
+            .args(args)
+            .output()
+    };
+    let completion = run(&["completion", "zsh"])?;
+    assert!(completion.status.success());
+    assert!(String::from_utf8(completion.stdout)?.contains("grant"));
+    let missing = run(&["grant", "list"])?;
+    assert_eq!(missing.status.code(), Some(3));
+    assert!(missing.stdout.is_empty());
+    assert!(String::from_utf8(missing.stderr)?.starts_with("wallet_unavailable:"));
+    assert!(dir.path().read_dir()?.next().is_none());
     Ok(())
 }

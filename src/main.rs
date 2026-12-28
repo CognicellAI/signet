@@ -1,7 +1,9 @@
+mod profiles;
 use anyhow::{Context, Result, ensure};
 use axum::routing::get;
 use clap::{Parser, Subcommand};
 use serde_json::Value;
+use signet_core::owner_cli::{self, Command as Live};
 use signet_core::{
     a2a,
     identity::{
@@ -28,19 +30,28 @@ use std::{
     about = "Portable headless A2A 1.0 wallet agent and standalone signer"
 )]
 struct Cli {
+    #[arg(long, global = true)]
+    profile: Option<String>,
+    #[arg(long="output",global=true,value_parser=["table","json"])]
+    output_format: Option<String>,
+    #[arg(long, global = true, conflicts_with = "no_cli_auto_prompt")]
+    cli_auto_prompt: bool,
+    #[arg(long, global = true)]
+    no_cli_auto_prompt: bool,
     /// Wallet directory (defaults to $SIGNET_DIR or ~/.signet/wallet).
     #[arg(long, global = true)]
     dir: Option<PathBuf>,
-    /// Caller identity directory for `owner invoke` (paired agent wallet)
-    #[arg(long, global = true)]
-    agent_dir: Option<PathBuf>,
+
     /// Read the wallet passphrase from a private file. Otherwise prompt on the terminal.
     #[arg(long, global = true)]
     passphrase_file: Option<PathBuf>,
-    /// Owner Control API base for `owner` commands (loopback)
-    #[arg(long, global = true, default_value = "http://127.0.0.1:8091/api/v1")]
+    /// Read from a dedicated pipe during local wallet setup. Never pass secrets in argv.
+    #[arg(long, global = true, conflicts_with = "passphrase_file")]
+    passphrase_stdin: bool,
+    /// Explicit loopback TCP base including /api/v1. Defaults to owner.sock.
+    #[arg(long, global = true, default_value = "")]
     owner_url: String,
-    /// Public A2A endpoint for `owner invoke` (loopback)
+    /// Public A2A endpoint for caller invocation
     #[arg(long, global = true, default_value = "http://127.0.0.1:8090/a2a")]
     a2a_url: String,
     #[command(subcommand)]
@@ -49,6 +60,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum PackCommand {
+    /// Search the public registry without sending wallet credentials.
+    Search { query: String },
+    #[command(flatten)]
+    Live(owner_cli::PackAction),
     /// Install an unsigned example bundle in an isolated development wallet.
     AddDevelopment {
         /// Qualified example name, e.g. example/stripe
@@ -90,12 +105,16 @@ enum ManifestCommand {
 }
 #[derive(Subcommand)]
 enum AccountCommand {
+    #[command(flatten)]
+    Live(owner_cli::AccountAction),
     /// Read one JSON credential from stdin and seal it under this handle.
     Add { handle: String },
 }
 
 #[derive(Subcommand)]
 enum PolicyCommand {
+    #[command(flatten)]
+    Live(owner_cli::PolicyAction),
     /// Evaluate the enabled local policies or a draft without applying the outcome.
     Test {
         #[arg(long)]
@@ -116,6 +135,7 @@ enum PolicyCommand {
 async fn policy_command(directory: &Path, command: &PolicyCommand) -> Result<()> {
     let database = directory.join("policy.sqlite");
     let output = match command {
+        PolicyCommand::Live(_) => unreachable!(),
         PolicyCommand::Sample { op, args } => {
             let arguments = args.as_deref().map(read_policy_input).transpose()?;
             SqlitePolicyStore::read_policy_sample(&database, op, arguments).await?
@@ -183,7 +203,9 @@ fn inspect_manifest(input: &Path, plain: bool) -> Result<()> {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create sample policy input or evaluate policies without unlocking the wallet.
+    /// Generate shell completions without accessing a wallet.
+    Completion { shell: clap_complete::Shell },
+    /// Create, validate, inspect and simulate Cedar restrictions.
     Policy {
         #[command(subcommand)]
         command: PolicyCommand,
@@ -192,7 +214,7 @@ enum Command {
         #[command(subcommand)]
         command: PackCommand,
     },
-    /// Manage credentials while the wallet is stopped.
+    /// Connect and inspect accounts. Use add for offline import.
     Account {
         #[command(subcommand)]
         command: AccountCommand,
@@ -202,56 +224,17 @@ enum Command {
         #[command(subcommand)]
         command: ManifestCommand,
     },
-    /// Drive a running wallet: packs, accounts, pairing, listings, grants, tasks, invocations
-    Owner {
+    /// Select a named local wallet.
+    Configure {
         #[command(subcommand)]
-        command: signet_core::owner_cli::Command,
+        action: Option<profiles::Action>,
     },
-    /// Create a portable wallet or standalone signing identity and write its public DID history.
-    Init {
-        /// Opt a new, empty --dir into unsigned Registry development imports.
-        #[arg(long, conflicts_with = "agent_jwk_stdin")]
-        development: bool,
-        #[arg(long)]
-        address: String,
-        #[arg(long)]
-        service_url: Option<String>,
-        #[arg(long)]
-        p256: bool,
-        /// Import an agent-owned Ed25519 private JWK from stdin when initializing a standalone signer.
-        #[arg(long, conflicts_with_all = ["p256", "service_url"])]
-        agent_jwk_stdin: bool,
+    Wallet {
+        #[command(subcommand)]
+        action: Wallet,
     },
-    /// Run the headless wallet (loopback Owner Control API + public A2A 1.0 Agent Surface).
-    Serve {
-        #[arg(long, default_value = "127.0.0.1:8091")]
-        owner: SocketAddr,
-        #[arg(long, default_value = "127.0.0.1:8090")]
-        listen: SocketAddr,
-        #[arg(long, default_value = "localhost,127.0.0.1", value_delimiter = ',')]
-        allowed_host: Vec<String>,
-        /// Public base URL advertised in the signed Agent Card (e.g. https://alice-wallet.example).
-        #[arg(long)]
-        public_url: Option<String>,
-        /// Agent Card skill visibility: `minimal` (privacy default) or `full`.
-        #[arg(long, default_value = "minimal")]
-        visibility: String,
-        /// Owner-controlled offline mirror of DID histories, named by DID hash.
-        #[arg(long)]
-        history_dir: Option<PathBuf>,
-        /// Optional outbound webhook URL receiving JSON task approval events.
-        #[arg(long)]
-        approval_webhook: Option<url::Url>,
-        /// Optional OTLP/HTTP JSON endpoint base URL (overrides OTEL_EXPORTER_OTLP_ENDPOINT).
-        #[arg(long)]
-        otlp_endpoint: Option<String>,
-        /// Structured log output format on stdout: `text` or `json` (overrides SIGNET_LOG).
-        #[arg(long)]
-        log_format: Option<String>,
-        /// Sign periodic digests of custody decisions with the wallet identity.
-        #[arg(long)]
-        audit_checkpoints: bool,
-    },
+    #[command(flatten)]
+    Live(Live),
     /// Standalone signer: read exact JSON-RPC POST body from stdin and output `request-proof+jwt`.
     SignRequest {
         #[arg(long)]
@@ -335,6 +318,56 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // One foreground service configuration per invocation.
+enum Wallet {
+    Status,
+    /// Create a portable wallet or standalone signing identity and write its public DID history.
+    Create {
+        /// Opt a new, empty --dir into unsigned Registry development imports.
+        #[arg(long, conflicts_with = "agent_jwk_stdin")]
+        development: bool,
+        #[arg(long)]
+        address: Option<String>,
+        #[arg(long)]
+        service_url: Option<String>,
+        #[arg(long)]
+        p256: bool,
+        /// Import an agent-owned Ed25519 private JWK from stdin when initializing a standalone signer.
+        #[arg(long, conflicts_with_all = ["p256", "service_url"])]
+        agent_jwk_stdin: bool,
+    },
+    /// Run the headless wallet (local Owner Control API + public A2A 1.0 Agent Surface).
+    Start {
+        #[arg(long)]
+        owner: Option<SocketAddr>,
+        #[arg(long, default_value = "127.0.0.1:8090")]
+        listen: SocketAddr,
+        #[arg(long, default_value = "localhost,127.0.0.1", value_delimiter = ',')]
+        allowed_host: Vec<String>,
+        /// Public base URL advertised in the signed Agent Card (e.g. https://alice-wallet.example).
+        #[arg(long)]
+        public_url: Option<String>,
+        /// Agent Card skill visibility: `minimal` (privacy default) or `full`.
+        #[arg(long, default_value = "minimal")]
+        visibility: String,
+        /// Owner-controlled offline mirror of DID histories, named by DID hash.
+        #[arg(long)]
+        history_dir: Option<PathBuf>,
+        /// Optional outbound webhook URL receiving JSON task approval events.
+        #[arg(long)]
+        approval_webhook: Option<url::Url>,
+        /// Optional OTLP/HTTP JSON endpoint base URL (overrides OTEL_EXPORTER_OTLP_ENDPOINT).
+        #[arg(long)]
+        otlp_endpoint: Option<String>,
+        /// Structured log output format on stdout: `text` or `json` (overrides SIGNET_LOG).
+        #[arg(long)]
+        log_format: Option<String>,
+        /// Sign periodic digests of custody decisions with the wallet identity.
+        #[arg(long)]
+        audit_checkpoints: bool,
+    },
+}
 fn resolve_wallet_dir(dir: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(dir) = dir {
         return Ok(dir);
@@ -384,8 +417,124 @@ async fn verify_development(
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    let c = Cli::parse();
+async fn main() {
+    let cli = Cli::parse();
+    if let Err(error) = execute(cli).await {
+        let (status, code) = owner_cli::failure_code(&error);
+        eprintln!("{code}: {error:#}");
+        if status == 6 {
+            eprintln!("Reconcile activity and task or receipt state before retrying.");
+        }
+        std::process::exit(status);
+    }
+}
+
+async fn execute(mut c: Cli) -> Result<()> {
+    if c.passphrase_stdin {
+        ensure!(
+            matches!(
+                &c.cmd,
+                Command::Wallet {
+                    action: Wallet::Create {
+                        address: Some(_),
+                        agent_jwk_stdin: false,
+                        ..
+                    } | Wallet::Start { .. }
+                } | Command::Pack {
+                    command: PackCommand::AddDevelopment { .. }
+                }
+            ),
+            "passphrase pipe requires wallet create --address, wallet start or pack add-development"
+        );
+    }
+    if let Command::Completion { shell } = &c.cmd {
+        use clap::CommandFactory;
+        clap_complete::generate(
+            *shell,
+            &mut Cli::command(),
+            "signet",
+            &mut std::io::stdout(),
+        );
+        return Ok(());
+    }
+    if c.cli_auto_prompt {
+        use std::io::IsTerminal;
+        ensure!(
+            std::io::stdin().is_terminal(),
+            "auto-prompt requires a terminal"
+        );
+        ensure!(
+            matches!(
+                &c.cmd,
+                Command::Live(Live::Grants {
+                    action: owner_cli::GrantAction::Create {
+                        agent: None,
+                        account: None,
+                        op: None,
+                        from: None,
+                        target: None,
+                        generate_cli_skeleton: None,
+                        prepare: false,
+                        ..
+                    }
+                })
+            ),
+            "use --cli-auto-prompt with grant create and no draft"
+        );
+    }
+    let profile = c
+        .profile
+        .clone()
+        .or_else(|| std::env::var("SIGNET_PROFILE").ok());
+    if let Command::Configure { action } = &c.cmd {
+        return profiles::configure(
+            profile.as_deref().unwrap_or("default"),
+            action,
+            c.dir.as_deref(),
+        );
+    }
+    let profile = if profile.is_none()
+        && c.dir.is_none()
+        && std::env::var_os("SIGNET_DIR").is_none()
+        && profiles::has_default()?
+    {
+        Some("default".into())
+    } else {
+        profile
+    };
+    let mut expected = None;
+    if let Some(name) = &profile {
+        ensure!(c.dir.is_none(), "choose --profile or --dir");
+        let config = profiles::read(name)?;
+        use std::io::IsTerminal;
+        if std::io::stdout().is_terminal() && c.output_format.is_none() {
+            c.output_format = config.output;
+        }
+        c.dir = Some(config.directory);
+        expected = config.expected_did;
+    }
+    if matches!(
+        &c.cmd,
+        Command::Wallet {
+            action: Wallet::Status
+        }
+    ) && c.owner_url.is_empty()
+    {
+        let dir = resolve_wallet_dir(c.dir.clone())?;
+        if !dir.join("owner.sock").try_exists()? {
+            println!(
+                "{}",
+                serde_json::json!({"schema_version":1,"status":"unavailable","initialized":dir.join("wallet.age").is_file(),"expected_did":expected})
+            );
+            return Ok(());
+        }
+    }
+    owner_cli::options(
+        c.output_format.as_deref(),
+        c.no_cli_auto_prompt,
+        expected.clone(),
+        profile.clone(),
+    );
     if let Command::Manifest {
         command: ManifestCommand::Inspect { input, plain },
     } = &c.cmd
@@ -395,12 +544,39 @@ async fn main() -> Result<()> {
     // Owner-journey commands drive a RUNNING wallet's Owner Control API:
     // no passphrase, no lock, dispatched before any wallet access. --dir
     // holds owner.token; --agent-dir holds the caller's signing identity.
-    if let Command::Owner { command } = &c.cmd {
+    if let Command::Pack {
+        command: PackCommand::Search { query },
+    } = &c.cmd
+    {
+        owner_cli::print_json(&development_registry::search(query).await?);
+        return Ok(());
+    }
+    let live = match &c.cmd {
+        Command::Live(command) => Some(command.clone()),
+        Command::Wallet {
+            action: Wallet::Status,
+        } => Some(Live::Wallet),
+        Command::Pack {
+            command: PackCommand::Live(action),
+        } => Some(Live::Packs {
+            action: action.clone(),
+        }),
+        Command::Account {
+            command: AccountCommand::Live(action),
+        } => Some(Live::Accounts {
+            action: action.clone(),
+        }),
+        Command::Policy {
+            command: PolicyCommand::Live(action),
+        } => Some(Live::Policies {
+            action: action.clone(),
+        }),
+        _ => None,
+    };
+    if let Some(command) = live {
         let dir = resolve_wallet_dir(c.dir.clone())?;
-        let agent_dir = c.agent_dir.clone().unwrap_or_else(|| dir.join("agent"));
         return signet_core::owner_cli::run(
             &dir,
-            &agent_dir,
             &c.owner_url,
             &c.a2a_url,
             c.passphrase_file.clone(),
@@ -410,9 +586,11 @@ async fn main() -> Result<()> {
     }
     if matches!(
         &c.cmd,
-        Command::Init {
-            development: true,
-            ..
+        Command::Wallet {
+            action: Wallet::Create {
+                development: true,
+                ..
+            }
         } | Command::Pack {
             command: PackCommand::AddDevelopment { .. }
         }
@@ -515,9 +693,11 @@ async fn main() -> Result<()> {
     }
     if matches!(
         &c.cmd,
-        Command::Init {
-            agent_jwk_stdin: true,
-            ..
+        Command::Wallet {
+            action: Wallet::Create {
+                agent_jwk_stdin: true,
+                ..
+            }
         }
     ) {
         ensure!(
@@ -525,18 +705,54 @@ async fn main() -> Result<()> {
             "--agent-jwk-stdin requires --passphrase-file"
         );
     }
-    let pass = read_pass(c.passphrase_file.as_deref())?;
+    if c.no_cli_auto_prompt && !c.passphrase_stdin {
+        ensure!(
+            c.passphrase_file.is_some(),
+            "supply --passphrase-file when prompts are disabled"
+        );
+    }
+    let pass = if c.passphrase_stdin {
+        signet_core::vault::read_pass_pipe()?
+    } else {
+        read_pass(c.passphrase_file.as_deref())?
+    };
     match c.cmd {
-        Command::Owner { .. } => {
+        Command::Completion { .. }
+        | Command::Live(_)
+        | Command::Wallet {
+            action: Wallet::Status,
+        }
+        | Command::Account {
+            command: AccountCommand::Live(_),
+        }
+        | Command::Configure { .. } => {
             unreachable!("owner commands are dispatched before wallet setup")
         }
-        Command::Init {
-            development,
-            address,
-            service_url,
-            p256,
-            agent_jwk_stdin,
+        Command::Wallet {
+            action:
+                Wallet::Create {
+                    development,
+                    address,
+                    service_url,
+                    p256,
+                    agent_jwk_stdin,
+                },
         } => {
+            let address = match address {
+                Some(v) => v,
+                None => {
+                    use std::io::{IsTerminal, Write};
+                    ensure!(
+                        !c.no_cli_auto_prompt && std::io::stdin().is_terminal(),
+                        "supply --address"
+                    );
+                    eprint!("DID HTTPS address > ");
+                    std::io::stderr().flush()?;
+                    let mut input = String::new();
+                    std::io::stdin().read_line(&mut input)?;
+                    input.trim().to_owned()
+                }
+            };
             ensure!(!dir.join("wallet.age").exists(), "wallet already exists");
             if !dir.exists() {
                 let mut builder = fs::DirBuilder::new();
@@ -578,21 +794,32 @@ async fn main() -> Result<()> {
             }
             .save(&dir.join("wallet.age"), &pass, true)?;
             private_write(&dir.join("did.jsonl"), history.as_bytes(), false)?;
+            if let Some(name) = &profile {
+                let profile = profiles::read(name)?;
+                ensure!(profile.directory == dir, "profile changed during setup");
+                profiles::save(name, &dir, Some(did.clone()), profile.output, true)?;
+            }
             println!("{did}");
         }
-        Command::Serve {
-            owner: addr,
-            listen,
-            allowed_host,
-            public_url,
-            visibility,
-            history_dir,
-            approval_webhook,
-            otlp_endpoint,
-            log_format,
-            audit_checkpoints,
+        Command::Wallet {
+            action:
+                Wallet::Start {
+                    owner: addr,
+                    listen,
+                    allowed_host,
+                    public_url,
+                    visibility,
+                    history_dir,
+                    approval_webhook,
+                    otlp_endpoint,
+                    log_format,
+                    audit_checkpoints,
+                },
         } => {
-            ensure!(addr.ip().is_loopback(), "owner interface requires loopback");
+            ensure!(
+                addr.is_none_or(|a| a.ip().is_loopback()),
+                "owner interface requires loopback"
+            );
             let vis = CardVisibility::parse(&visibility)?;
             let mut otel = OtelConfig::from_env(otlp_endpoint.as_deref(), log_format.as_deref())?;
             otel.audit_checkpoints |= audit_checkpoints;
@@ -610,14 +837,36 @@ async fn main() -> Result<()> {
             // Bind both listeners before touching wallet state: a failed bind
             // (port already in use by a running instance) must exit without
             // invalidating owner.token for the healthy wallet still serving.
-            let owner_listener = tokio::net::TcpListener::bind(addr)
-                .await
-                .with_context(|| format!("binding owner interface {addr} (already in use?)"))?;
-            let bound_owner = owner_listener.local_addr()?;
+            let tcp = match addr {
+                Some(addr) => Some(
+                    tokio::net::TcpListener::bind(addr)
+                        .await
+                        .context("binding owner interface")?,
+                ),
+                None => None,
+            };
+            let bound_owner = match &tcp {
+                Some(l) => l.local_addr()?,
+                None => "127.0.0.1:8091".parse()?,
+            };
             let public_listener = tokio::net::TcpListener::bind(listen)
                 .await
                 .with_context(|| format!("binding public interface {listen} (already in use?)"))?;
             let w = runtime::open_with_config(&dir, pass, cfg).await?;
+            if let Some(pin) = &expected {
+                ensure!(
+                    *pin == w.store.wallet_did(),
+                    "configured wallet identity mismatch"
+                );
+            }
+            #[cfg(unix)]
+            let local = if tcp.is_none() {
+                Some(signet_core::local_owner::bind(&dir)?)
+            } else {
+                None
+            };
+            #[cfg(not(unix))]
+            ensure!(tcp.is_some(), "choose an explicit --owner loopback address");
             private_write(&dir.join("owner.token"), w.owner_token.as_bytes(), true)?;
             let wallet_did = w.store.wallet_did();
             let id = didwebvh_rs::url::WebVHURL::parse_did_url(&wallet_did)?;
@@ -638,16 +887,28 @@ async fn main() -> Result<()> {
                 );
             }
             eprintln!(
-                "Owner Control API at http://{bound_owner}/api/v1 · Bearer token in owner.token · A2A 1.0 Wallet Agent at {listen}"
+                "Owner Control API at {} · A2A 1.0 Wallet Agent at {listen}",
+                if tcp.is_some() {
+                    format!("http://{bound_owner}/api/v1")
+                } else {
+                    dir.join("owner.sock").display().to_string()
+                }
             );
             let service = w.clone();
             let servers = async move {
                 tokio::try_join!(
-                    axum::serve(
-                        owner_listener,
-                        owner::router(w, bound_owner)
-                            .into_make_service_with_connect_info::<SocketAddr>()
-                    ),
+                    async move {
+                        let router = owner::router(w, bound_owner);
+                        #[cfg(unix)]
+                        if let Some(l) = local {
+                            return axum::serve(l, router).await;
+                        }
+                        axum::serve(
+                            tcp.expect("explicit TCP"),
+                            router.into_make_service_with_connect_info::<SocketAddr>(),
+                        )
+                        .await
+                    },
                     axum::serve(
                         public_listener,
                         public.into_make_service_with_connect_info::<SocketAddr>()
@@ -746,6 +1007,7 @@ async fn main() -> Result<()> {
         }
         Command::Pack { command } => {
             let (pack, development) = match command {
+                PackCommand::Live(_) | PackCommand::Search { .. } => unreachable!(),
                 PackCommand::Add {
                     directory,
                     publisher,
@@ -773,7 +1035,7 @@ async fn main() -> Result<()> {
             let vault = Vault::open(&dir.join("wallet.age"), &pass)?;
             ensure!(
                 development.is_none() || vault.development,
-                "requires a development wallet created with init --development"
+                "requires a development wallet created with wallet create --development"
             );
             let id = vault.identity.context("missing wallet identity")?;
             let store = SqlitePolicyStore::open(

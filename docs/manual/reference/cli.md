@@ -3,7 +3,7 @@ title: CLI commands
 ---
 ## `signet`
 
-Global flags required on wallet-directory commands:
+Global wallet options
 - `--dir PATH` — wallet or agent identity directory (`0700` on Unix).
 - `--passphrase-file PATH` *(optional)* — read wallet passphrase from an owner-only (`0600`) file instead of prompting interactively (minimum 15 characters).
 
@@ -11,8 +11,8 @@ Global flags required on wallet-directory commands:
 
 | Command | Flags & Purpose |
 | --- | --- |
-| `init` | `--address URL` (DID web address), optional `--service-url URL`, `--p256` (use ES256 instead of Ed25519), or `--agent-jwk-stdin` (import an existing Ed25519 private JWK from stdin; requires `--passphrase-file`). |
-| `serve` | `--owner 127.0.0.1:8091` (loopback required), `--listen 127.0.0.1:8090`, `--allowed-host HOST,...` (comma-separated, default `localhost,127.0.0.1`), `--public-url URL`, `--visibility minimal\|full`, `--history-dir PATH`, `--approval-webhook URL`, `--otlp-endpoint URL`, `--log-format text\|json`, `--audit-checkpoints`. |
+| `wallet create` | `--address URL` (DID web address), optional `--service-url URL`, `--p256` (use ES256 instead of Ed25519), or `--agent-jwk-stdin` (import an existing Ed25519 private JWK from stdin; requires `--passphrase-file`). |
+| `wallet start` | `--owner 127.0.0.1:8091` (explicit loopback opt-in, default owner.sock on Unix), `--listen 127.0.0.1:8090`, `--allowed-host HOST,...` (comma-separated, default `localhost,127.0.0.1`), `--public-url URL`, `--visibility minimal\|full`, `--history-dir PATH`, `--approval-webhook URL`, `--otlp-endpoint URL`, `--log-format text\|json`, `--audit-checkpoints`. |
 | `agent-card` | `--public-url URL`, `--visibility minimal\|full` — print the signed A2A 1.0 Agent Card JSON. |
 | `history-name <DID>` | Print the `<sha256(did)>.jsonl` filename used in `--history-dir` mirrors. |
 
@@ -67,6 +67,109 @@ Standalone authoring CLI for building inventories, reviewing manifests, and publ
 | `SIGNET_LOG` | `text` (default) or `json` (`--log-format` overrides). |
 | `SIGNET_AUDIT_CHECKPOINTS` | `1` or `true` to enable DID-signed batch checkpoints (`--audit-checkpoints`). |
 
-## Standing grants
+## Unified owner CLI
 
-`owner grants create` starts at one call and one hour with routine approval. Choose `--budget` or explicitly choose `--no-budget-limit` for metered operations. Use `--no-call-limit` and `--no-expiry` separately. Only select `--unattended` after reviewing recurring access. For noninteractive confirmation, save the exact `change.grant` from `--prepare` and use `--from` with `--review-digest` and a separate `--acknowledge` for each accepted dimension. Use `signet-approve watch` to review incoming requests interactively.
+For a browser-led setup, use the [local companion walkthrough](../../../sdk/owner/README.md#create-a-wallet-from-the-browser). Its launcher uses `--passphrase-stdin` for wallet creation, development import and startup. This option consumes a dedicated pipe through EOF with a 4096-byte limit. It conflicts with `--passphrase-file` and agent key import. Use the terminal prompt for manual entry.
+
+Use the Rust `signet` binary for wallet administration. The web companion and CLI submit changes to the same wallet. The standalone caller keeps its signing key. No agent host, cloud service or Python interpreter is required by the CLI.
+
+### First sandbox delegation
+
+Use a new development profile for unsigned examples. If the wallet already exists, select it with `signet configure set /absolute/wallet/path --expected-did DID --profile sandbox` and skip creation. Stop a running wallet before installing a pack that replaces a built-in operation. Live installation rejects this conflict.
+
+```sh
+signet configure --profile sandbox
+export SIGNET_PROFILE=sandbox
+signet wallet create --development --address https://wallet.example.org
+signet pack search stripe
+```
+
+Replace the example address with your DID address. Search reads public metadata without sending credentials. Obtain the exact version and digest independently from a reviewed [development registry lock](../../operations/development-registry.md). Replace the placeholder before running this command. The example is unsigned. Run the live command only if search reports Stripe v2 and its digest matches the reviewed lock. If the registry still lists v1, stop or replace `--live` with `--bundle "$HOME/workspace/signet-registry/dist/v1/packs/example/stripe/2/bundle.json"` from a reviewed local build. Keep the v2 pin. The older pack lacks the required disclosure declaration.
+
+```sh
+signet pack add-development example/stripe --version 2 --live --confirm-sha256 REVIEWED_SHA256
+signet wallet start --public-url http://127.0.0.1:8090
+```
+
+Start runs in the foreground. In a second terminal select the same profile. Use a sandbox credential and a fresh, unrefunded USD 100 sandbox charge. No network call is made when sealing a static token. Verification shows a destination before asking permission for a read. Stop if the reported mode is live or unknown. Restart and credential replacement clear the evidence.
+
+```sh
+export SIGNET_PROFILE=sandbox
+signet wallet status
+signet pack describe stripe.refund.create.v1 --plain
+signet account connect stripe --name stripe-test
+signet account verify stripe-test
+```
+
+The caller creates a signed Connect request in its own environment using the wallet DID. The owner inspects and confirms that request. Review existing listings before replacing them. Pairing and listing alone grant no access.
+
+```sh
+signet agent pair --request connect.json
+signet agent list
+signet agent listing list CALLER_DID
+signet agent listing set CALLER_DID stripe.refund.create.v1
+signet grant create --cli-auto-prompt
+```
+
+Select the caller, account and refund operation. Pin one charge and currency `usd`. Leave optional invocation fields blank unless intended as restrictions. Enter 75.00 for the decimal charge cap, 3 calls, 30m, and a 75.00 total budget. Choose `rules` to allow automatic calls where permitted. Create attachment-only revisions `refund-review@1` above 25.00 and `refund-ceiling@1` above 50.00. Confirm each policy separately. Saved policies can be reused if you cancel issuance. Simulate `25 25.01 50 50.01`. Stop if the outcome differs from allow, step-up, step-up, deny. Verify the caller DID, account mode, target, expiry, policy revisions, limits, warnings and manifest before confirming.
+
+```sh
+signet grant list
+signet approval watch
+```
+
+Have the paired caller use the issued grant explicitly. Omit JIT. Check each result before the next call. A 51.00 request should be denied. A 25.00 request should succeed. A 30.00 request should pause for the owner. Approve only the expected request and poll its original task. A 21.00 request now exceeds the remaining budget. A 20.00 request uses the final call. Check for exactly three provider refunds totaling 75.00. The charge preflight uses observed provider state. Concurrent external activity can change it. Reconcile uncertain writes before retrying.
+
+```sh
+signet activity list
+signet grant describe GRANT_ID
+signet grant revoke GRANT_ID
+```
+
+For an independent revocation check, revoke before exhaustion and expiry, then attempt an otherwise eligible request. Check wallet and provider records. A previously issued artifact may survive revocation until its own expiry.
+
+### Command map
+
+| Group | Running wallet commands |
+| --- | --- |
+| wallet | status |
+| pack | list, describe OPERATION, install DIRECTORY |
+| account | connect, verify, list, describe, oauth, review-network, trust-network, revoke-network, rm |
+| agent | list, describe, pair, listing list, listing set, disconnect |
+| grant | create, list, describe, revisions, simulate, rebind, revoke |
+| policy | schema, list, describe, create, validate, export, prepare, confirm, simulate, delete |
+| approval | watch, list, describe, approve, deny |
+| activity | list, describe SEQUENCE |
+
+Use `signet configure list-profiles`, `get` or `set` without a running wallet. Profiles record the directory, optional expected DID, fixed public registry origin and preferred terminal display. For example, use `signet configure set /absolute/wallet/path --expected-did DID --display json --profile sandbox`. Keep keys out of profiles. Explicit profile selection takes precedence over SIGNET_PROFILE. A configured default profile applies when no directory or profile is supplied. Keep caller profiles and owner directories separate. Use `--output json` in automation. `--output table` is for terminals. `--no-cli-auto-prompt` disables interactive review. Never place a provider token in command history.
+
+### Review files and automation
+
+Generate a starting document with `signet grant create --generate-cli-skeleton json-input`. Keep `schema_version` at 1 and replace every placeholder. An unversioned wallet-issued grant can also be supplied directly. JSON documents use integer manifest units and absolute Unix expiry. Interactive money inputs use the displayed currency. Treat the prepared digest as an identifier of a specific change. It does not confer authority.
+
+```sh
+signet grant create --cli-input-json file://grant.json --prepare
+signet grant simulate suite.json
+signet grant create --cli-input-json file://grant.json --review-digest REVIEWED_DIGEST
+```
+
+Use the same unchanged document. For flag-based preparation, save only the exact returned change.grant before confirmation. Acknowledge each uncapped dimension individually with --acknowledge. Use `signet policy prepare change.json` and `signet policy confirm change.json --review-digest DIGEST` for a complete change. Supply --proof FILE when independent authorization is enrolled. For stale state, prepare and review again. A policy file can be authored directly with `signet policy create --file FILE --id ID --revision REVISION`. Only select --wallet-wide after checking the impact on existing grants.
+
+### Upgrade from earlier builds
+
+Back up the wallet and stop the old service. Keep the same wallet directory. Replace init and serve with wallet create and wallet start. Never initialize over existing data. Replace the former owner command prefix, signet-owner and signet-approve executables with the command map above. Migrate automation and update the web companion at the same time. Explicitly opt into TCP on both sides only where needed. For clients using the old loopback API, start with `--owner 127.0.0.1:8091` and supply `--owner-url http://127.0.0.1:8091/api/v1` to the Rust CLI. The web companion accepts the origin without the path. Profile selection and socket permissions cannot protect against a process running with your own OS identity.
+
+### Shell completion and exit status
+
+Run `signet completion zsh > _signet` and put the generated file on your shell’s completion path. Bash, Elvish, Fish and PowerShell are also supported. Completion only reads the command definitions.
+
+Piped owner result objects include `schema_version` (currently 1). Keep signed documents, input skeletons and export files in their native format. Read diagnostics from stderr. A successful simulation can return a denial decision with exit status 0.
+
+| Exit | Meaning | Next action |
+|---|---|---|
+| 2 | Invalid arguments or other unclassified failure | Check command help and the diagnostic |
+| 3 | Wallet unavailable | Check the profile, local socket and wallet process |
+| 4 | Stale review or conflicting state | Refresh state and prepare a new review |
+| 5 | Access denied | Check the identity and authority required |
+| 6 | Unknown outcome | Reconcile receipts and task state before any retry |
+| 7 | Registry connection failure | Check connectivity to registry.signetlock.dev |

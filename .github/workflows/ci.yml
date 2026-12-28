@@ -92,8 +92,8 @@ jobs:
         env:
           SIGNET_CORE: ${{ github.workspace }}/target/debug/signet
         run: |
-          uv pip install --system pytest pytest-asyncio -e './sdk/owner[web]'
-          python3 -m pytest sdk/owner/tests
+          uv pip install --system pytest pytest-asyncio pexpect playwright -e './sdk/owner[web]'
+          SIGNET_BIN="$SIGNET_CORE" python3 -m pytest sdk/owner/tests
       - name: Check recorded playground evidence
         run: |
           uv pip install --system jsonschema

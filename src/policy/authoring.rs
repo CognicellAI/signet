@@ -157,6 +157,7 @@ pub struct Change {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Confirmation {
+    pub proof: Option<Value>,
     pub change: Change,
     pub review_digest: String,
     pub confirm_delete: Option<String>,
@@ -180,6 +181,7 @@ pub struct Scenario {
     pub expected: Option<BTreeMap<String, Value>>,
 }
 pub struct ContextData<'a> {
+    pub verification: BTreeMap<String, Value>,
     pub registry: &'a CapabilityRegistry,
     pub accounts: &'a BTreeMap<String, String>,
 }
@@ -299,11 +301,18 @@ impl AuthoringStore for SqlitePolicyStore {
                 || !change.rebind.is_empty(),
             "empty change"
         );
-        let mut tx = self.pool.begin().await?;
-        Ok(self.project(&mut tx, ctx, change).await?.review)
+        let (mut tx, _lease) = self.begin_write().await?;
+        let mut review = self.project(&mut tx, ctx, change).await?.review;
+        authorization_proof::challenge(&mut tx, &self.wallet_scid, &mut review).await?;
+        tx.commit().await?;
+        Ok(review)
     }
     async fn confirm(&self, ctx: &ContextData<'_>, req: &Confirmation) -> Result<(bool, Value)> {
         let (mut tx, _lease) = self.begin_write().await?;
+        let decision = authorization_proof::verify(&mut tx, &self.wallet_scid, req).await?;
+        if let authorization_proof::Checked::Recovered(claims) = decision {
+            return Ok((true, json!({"recovered":true,"receipt_claims":claims})));
+        }
         let mut plan = self.project(&mut tx, ctx, &req.change).await?;
         if plan.review["review_digest"] != req.review_digest || plan.review["errors"] != json!([]) {
             return Ok((false, plan.review));
@@ -364,6 +373,9 @@ impl AuthoringStore for SqlitePolicyStore {
             .bind(identity::nonce())
             .execute(&mut *tx)
             .await?;
+        if let authorization_proof::Checked::Signed(claims) = decision {
+            authorization_proof::reserve(&mut tx, claims, &mut plan.review).await?;
+        }
         tx.commit().await?;
         Ok((true, plan.review))
     }
@@ -633,7 +645,25 @@ impl SqlitePolicyStore {
             "external_check":before.settings.authzen.is_some(),
             "issued":issued, "rebound":changed, "published":publication
         });
+        if let Some(grant) = &issued {
+            review["authority"] = guided::review_facts(grant, &after, &current, now);
+            review["inspection"] = json!(registry.get(&grant.op)?.inspection());
+            review["account_verification"] = ctx
+                .verification
+                .get(&grant.credential_handle)
+                .cloned()
+                .unwrap_or_else(|| json!({"mode":"unknown"}));
+        }
         review["description_digest"] = describe(registry)?["description_digest"].take();
+        review["prior_snapshot_digest"] = json!(digest(&(
+            &self.wallet_scid,
+            &sequence,
+            &identities,
+            before.revision,
+            &before.settings,
+            ctx.accounts,
+            &review["before"]
+        ))?);
         let hash = digest(&(
             &self.wallet_scid,
             sequence,
@@ -766,6 +796,28 @@ impl SqlitePolicyStore {
             };
             let decision = evaluate(&BTreeSet::new());
             let mut outcome = json!(decision);
+            if let Some(facts) = &decision.evidence
+                && let Some(max) = facts.budget_max
+                && facts.unit == facts.grant_unit
+                && let Some(money) = &facts.money
+                && money.digits <= 9
+            {
+                let excess =
+                    i128::from(facts.cost) + i128::from(facts.budget_spent) - i128::from(max);
+                if excess > 0 {
+                    let scale = 10i128.pow(u32::from(money.digits));
+                    let whole = excess / scale;
+                    let fraction = if scale == 1 {
+                        String::new()
+                    } else {
+                        format!(".{:0width$}", excess % scale, width = money.digits as usize)
+                    };
+                    outcome["budget_warning"] = json!(format!(
+                        "Approval cannot cover the extra {whole}{fraction} {}.",
+                        money.currency
+                    ));
+                }
+            }
             if case.if_approved && decision.verdict == PdpVerdict::StepUp {
                 outcome["if_approved"] = json!(evaluate(&decision.step_up_policy_ids));
             }

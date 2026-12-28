@@ -21,9 +21,9 @@ when {
 };
 ```
 
-Publish with `signet-approve policies put review review.cedar --revision 1`. The default is attachment-only. Add `--wallet-wide` to apply this revision to current and future grants and replace the active sibling. Older pins remain effective. Omitting the revision uses the source SHA-256. Use an explicit revision for a step-up guard.
+Publish with `signet policy create --id review --file review.cedar --revision 1`. The default is attachment-only. Add `--wallet-wide` to apply this revision to current and future grants and replace the active sibling. Older pins remain effective. Omitting the revision uses the source SHA-256. Use an explicit revision for a step-up guard.
 
-For a new grant, include `"attachments":[{"policy_id":"review","policy_revision":"1"}]` in the reviewed `grant`. Signet regenerates the permit from reviewed fields, verifies the attachments and saves both together. For existing grants submit the full replacement bindings under `rebind` in `POST /authorization/prepare` or save this array as `changes.json` and run `signet-approve grants rebind changes.json`.
+For a new grant, include `"attachments":[{"policy_id":"review","policy_revision":"1"}]` in the reviewed `grant`. Signet regenerates the permit from reviewed fields, verifies the attachments and saves both together. For existing grants submit the full replacement bindings under `rebind` in `POST /authorization/prepare` or save this array as `changes.json` and run `signet grant rebind changes.json`.
 
 ```json
 [
@@ -32,7 +32,7 @@ For a new grant, include `"attachments":[{"policy_id":"review","policy_revision"
 ]
 ```
 
-Every supplied grant revision must still match. A stale grant, duplicate binding or missing rule aborts the batch. A successful rebind advances only changed grant revisions and preserves calls and spend. To detach all rules use an empty array of attachments. `signet-approve policies rm ID` reviews the whole ID and requires typing it to confirm. Any current or historical reference prevents deletion. Historical and revoked revisions keep their bindings for restoration. Inspect them with `GET /grants/{id}/revisions` or `signet-approve grants revisions GRANT_ID`.
+Every supplied grant revision must still match. A stale grant, duplicate binding or missing rule aborts the batch. A successful rebind advances only changed grant revisions and preserves calls and spend. To detach all rules use an empty array of attachments. `signet policy delete ID` reviews the whole ID and requires typing it to confirm. Any current or historical reference prevents deletion. Historical and revoked revisions keep their bindings for restoration. Inspect them with `GET /grants/{id}/revisions` or `signet grant revisions GRANT_ID`.
 
 ## Rule contract
 

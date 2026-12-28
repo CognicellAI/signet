@@ -76,7 +76,7 @@ Inspect each generated draft in `inventory.json` and replace every `"TODO"` fiel
 | **Inputs & types** | Keep `"additionalProperties": false` on all objects and use `"type": "integer"` for integer IDs/amounts (supporting A2A v1.x ProtoJSON normalization). Keep path arguments constrained with `"asciiClass": "slug"`. |
 | **Target constraints** | Name required scalar pins in `required_scope_fields`. Authorization rules belong to the wallet. |
 | **Output projection & PII** | Project only needed fields (`"/field"` JSON pointers). For list/search endpoints, use bounded array projection (`{"pointer": "/results", "max_items": 20, "items": {"id": "/id", "title": "/title"}}`) paired with `maxItems: 20` and a closed `items` object in `output_schema`. |
-| **Discovery eligibility (`discovery_safe`)** | `GetExtendedAgentCard` rejects `input_schema`s containing literal `enum`s (to avoid leaking private enum constants) and requires descriptions `<= 256` chars with no control characters. Operations with `input_schema` enums remain usable by explicit invocation (`discovery_safe: false`). |
+| **Disclosure at admission** | Review every literal, including nested enums and descriptions, against the public provider contract. Reject secrets and owner data. Require a reviewed digest and computed `discovery_safe: true`. A lint pass alone cannot establish that a value is public. |
 | **MCP tools** | Set `"transport": "mcp_http"`, `"initialize_session": true` when session negotiation is required, `"parse_text_json": true` only if the tool returns JSON inside a single text block, and `"discard_unlisted_upstream_fields": true` only when you intentionally allow extra upstream fields before strict `upstream_output_schema` validation. |
 
 ## 3. Record your review decision

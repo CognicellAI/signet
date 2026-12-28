@@ -14,7 +14,7 @@ Use these pages to look up exact commands, endpoints, wire schemas, and manifest
 
 | Identifier | Format / Role | Where it comes from |
 | --- | --- | --- |
-| `wallet_did` | `did:webvh:<SCID>:<host>[:path]` | Wallet identity (`signet init`); changes on domain rename (`migrate-domain`). |
+| `wallet_did` | `did:webvh:<SCID>:<host>[:path]` | Wallet identity (`signet wallet create`); changes on domain rename (`migrate-domain`). |
 | `wallet_scid` | Immutable self-certifying identifier | Derived at `did:webvh` genesis; anchors grants, policies, and manifests across domain moves. |
 | `agent_did` | `did:webvh:...` | External agent's verifiable identity (`iss` in `request-proof+jwt`). |
 | `op` | Versioned operation ID (e.g. `github.issue.read.v1`) | Installed manifest or built-in capability (`s3.presign.get.v1`). |

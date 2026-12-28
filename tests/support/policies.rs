@@ -17,9 +17,25 @@ struct PolicyWallet {
 
 impl PolicyWallet {
     async fn open(egress: EgressClient) -> Result<Self> {
+        Self::with_pack(egress, None).await
+    }
+    async fn with_pack(egress: EgressClient, pack: Option<&Path>) -> Result<Self> {
         let dir = tempdir()?;
         let wallet_dir = dir.path().join("wallet");
-        init_wallet_dir(&wallet_dir, "https://policy-wallet.example", false).await?;
+        let id = init_wallet_dir(&wallet_dir, "https://policy-wallet.example", false).await?;
+        if let Some(path) = pack {
+            let db = signet_core::policy::SqlitePolicyStore::open(
+                &wallet_dir.join("policy.sqlite"),
+                id.did.clone(),
+                id.scid()?,
+                None,
+            )
+            .await?;
+            let pack = signet_core::packs::Bundle::from_dir(path)?
+                .verify(None, true, None)
+                .await?;
+            db.install_pack(pack, None).await?;
+        }
         let agent = LocalIdentity::create("https://policy-agent.example", false).await?;
         write_mirror(dir.path(), &agent.did, &agent.history)?;
         let service = runtime::open_with_config(

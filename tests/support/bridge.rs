@@ -773,3 +773,264 @@ async fn bridge_stream_stops_on_revocation() -> Result<()> {
     view(&w, replacement["token"].as_str().unwrap(), "/wallet").await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn authorization_confirmation_requires_its_own_scope_and_recovers_once() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let signing = SigningKey::from_bytes(&[97; 32]);
+    let mut profile = approver(&signing);
+    profile["allowed_actions"] = json!(["authorization.confirm"]);
+    enroll(&w, profile).await?;
+    let draft = json!({"kind":"grant","agent_did":w.agent.did,"credential_handle":"s3","operation":PRESIGN_GET,"target":{"bucket":"test-bucket","key":"weekly.pdf"},"calls":3,"seconds":600,"step_up":true,"attachments":[]});
+    let draft: Value = w
+        .owner_request(Method::POST, "/authorization/draft")
+        .json(&draft)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let bridge = token(&w).await?;
+    for path in [
+        "/authorization/draft",
+        "/authorization/prepare",
+        "/authorization/confirm",
+        "/accounts/s3/verify",
+    ] {
+        assert_eq!(
+            request(&w, bridge["token"].as_str().unwrap(), Method::POST, path)
+                .json(&json!({}))
+                .send()
+                .await?
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let change = &draft["change"];
+    let plan: Value = w
+        .owner_request(Method::POST, "/authorization/prepare")
+        .json(change)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let mut envelope = plan["authorization_challenge"].clone();
+    envelope["approver_id"] = json!("finance");
+    envelope["jti"] = json!("authorization-33");
+    let mut confirm = json!({"change":change,"review_digest":plan["review_digest"],"acknowledgements":plan["required_acknowledgements"]});
+    let post = |input: &Value| {
+        w.owner_request(Method::POST, "/authorization/confirm")
+            .json(input)
+    };
+    assert!(!post(&confirm).send().await?.status().is_success());
+    for (field, value) in [
+        ("type", json!("signet.task.decision.v1")),
+        ("wallet_scid", json!("other")),
+        ("prior_snapshot_digest", json!("wrong")),
+        ("exp", json!(1)),
+        ("acknowledgements", json!({"0":["no_expiry"]})),
+    ] {
+        let mut bad = envelope.clone();
+        bad[field] = value;
+        confirm["proof"] = sign(&signing, &bad, "EdDSA");
+        assert!(!post(&confirm).send().await?.status().is_success());
+    }
+    confirm["proof"] = sign(&signing, &envelope, "EdDSA");
+    let first: Value = post(&confirm)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let second: Value = post(&confirm)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(first["receipt"].is_string());
+    assert_eq!(first["receipt"], second["receipt"]);
+    assert_eq!(second["recovered"], true);
+    confirm["change"]["grant"]["limit_calls"] = json!(4);
+    assert!(!post(&confirm).send().await?.status().is_success());
+    assert_eq!(w.service.list_grants().await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn guided_refund_matrix_and_explicit_account_verification() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reads = Arc::new(AtomicUsize::new(0));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let spent = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    let total = spent.clone();
+    let sum = spent.clone();
+    let posts = writes.clone();
+    let server=Router::new().route("/v1/balance",get(move ||async move{
+    let evidence = match count.fetch_add(1,Ordering::SeqCst) {
+        0 => json!(false),
+        1 => json!(true),
+        _ => Value::Null,
+    };
+    Json(json!({"object":"balance","livemode":evidence,"available":"private"}))
+ })).route("/v1/charges/{id}",get(move ||async move{
+    Json(json!({"id":"ch_guided","amount_refunded":total.load(Ordering::SeqCst),"currency":"usd","amount":10000}))
+ })).route("/v1/refunds",post(move |axum::Form(form):axum::Form<std::collections::HashMap<String,String>>|async move{
+    let n=posts.fetch_add(1,Ordering::SeqCst)+1;
+    sum.fetch_add(form["amount"].parse::<usize>().unwrap(),Ordering::SeqCst);
+    Json(json!({"id":format!("re_guided{n}"),"status":"succeeded","currency":"usd","amount":form["amount"].parse::<usize>().unwrap(),"charge":"ch_guided"}))
+ }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let w = PolicyWallet::with_pack(
+        EgressClient::loopback_for_test(&format!("http://{}", listener.local_addr()?))?,
+        Some(Path::new("tests/fixtures/packs/stripe")),
+    )
+    .await?;
+    let serving = tokio::spawn(async move { axum::serve(listener, server).await });
+    let account = json!({"handle":"sandbox","credential":{"type":"http_auth","provider":"stripe","origin":"https://api.stripe.com","auth":{"scheme":"bearer","token":"fixture_only"}}});
+    w.owner_request(Method::POST, "/accounts")
+        .json(&account)
+        .send()
+        .await?
+        .error_for_status()?;
+    let verify = |body: Value| {
+        w.owner_request(Method::POST, "/accounts/sandbox/verify")
+            .json(&body)
+    };
+    let plan: Value = verify(json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    let consent = json!({"review_id":plan["review_id"]});
+    let mode: Value = verify(consent.clone())
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(mode["mode"], "sandbox", "{mode}");
+    assert!(mode.get("available").is_none());
+    assert!(!verify(consent).send().await?.status().is_success());
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let target = json!({"currency":"usd","max_amount_cents":7500,"charge":"ch_guided"});
+    let mut pins = vec![];
+    for (name, review, value) in [("ask", true, "25.00"), ("cap", false, "50.00")] {
+        let draft:Value=w.owner_request(Method::POST,"/authorization/draft").json(&json!({"kind":"threshold","operation":STRIPE_REFUND,"target":target,"value":value,"policy_id":name,"revision":"1","review":review})).send().await?.error_for_status()?.json().await?;
+        w.reviewed(draft["change"].clone())
+            .await?
+            .error_for_status()?;
+        pins.push(json!({"policy_id":name,"policy_revision":"1"}));
+    }
+    let draft:Value=w.owner_request(Method::POST,"/authorization/draft").json(&json!({"kind":"grant","operation":STRIPE_REFUND,"target":target,"credential_handle":"sandbox","agent_did":w.agent.did,"calls":3,"seconds":1800,"budget":"75.00","step_up":false,"attachments":pins})).send().await?.error_for_status()?.json().await?;
+    let issued: Value = w
+        .reviewed(draft["change"].clone())
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = &issued["issued"]["id"];
+    // Owner denial at both inclusive step-up boundaries must leave all limits intact.
+    for (amount, charge, currency, pending) in [
+        (2501, "ch_guided", "usd", true),
+        (5000, "ch_guided", "usd", true),
+        (5001, "ch_guided", "usd", false),
+        (100, "ch_other", "usd", false),
+        (100, "ch_guided", "eur", false),
+    ] {
+        let req = identity::nonce();
+        let message = json!({"message":{"messageId":req,"role":"ROLE_USER","parts":[{"data":{
+            "wallet_did":w.service.store.wallet_did(),"request_id":req,"action":"invoke",
+            "op":STRIPE_REFUND,"grant_id":id,"args":{"charge":charge,"currency":currency,"amount_cents":amount}
+        }}]}});
+        let (status, r) = w.rpc("SendMessage", &req, message).await?;
+        if pending {
+            let task = &r["result"]["task"];
+            assert_eq!(task["status"]["state"], STATE_AUTH_REQUIRED, "{r}");
+            w.service.deny_task(task["id"].as_str().unwrap()).await?;
+        } else {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{r}");
+        }
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
+    }
+    for (amount, expected, calls, cents) in [
+        (5100, "deny", 0, 0),
+        (2500, "auto", 1, 2500),
+        (3000, "ask", 2, 5500),
+        (2100, "deny", 2, 5500),
+        (2000, "auto", 3, 7500),
+    ] {
+        let req = identity::nonce();
+        let (status,r)=w.rpc("SendMessage",&req,json!({"message":{"messageId":req,"role":"ROLE_USER","parts":[{"data":{"wallet_did":w.service.store.wallet_did(),"request_id":req,"action":"invoke","op":STRIPE_REFUND,"grant_id":id,"args":{"charge":"ch_guided","currency":"usd","amount_cents":amount}}}]}})).await?;
+        let t = &r["result"]["task"];
+        match expected {
+            "deny" => assert_eq!(status, StatusCode::FORBIDDEN, "{r}"),
+            "ask" => {
+                assert_eq!(t["status"]["state"], STATE_AUTH_REQUIRED, "{r}");
+                assert_eq!(writes.load(Ordering::SeqCst), 1);
+                w.service
+                    .approve_task(t["id"].as_str().unwrap(), TaskApproval::default())
+                    .await?;
+            }
+            _ => assert_eq!(t["status"]["state"], STATE_COMPLETED, "{r}"),
+        }
+        assert_eq!(writes.load(Ordering::SeqCst), calls, "{r}");
+        assert_eq!(spent.load(Ordering::SeqCst), cents);
+        let stored = w
+            .service
+            .list_grants()
+            .await?
+            .into_iter()
+            .find(|g| g.id == id.as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            (stored.used_calls, stored.budget_spent),
+            (calls as i64, cents as i64)
+        );
+    }
+    for expected in ["live", "unknown"] {
+        let preview: Value = verify(json!({}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let response: Value = verify(json!({"review_id":preview["review_id"]}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(response["mode"], expected);
+        assert!(response.get("available").is_none());
+    }
+    let pending: Value = verify(json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    w.service.disconnect_account("sandbox").await?;
+    let mut rotated = account;
+    rotated["credential"]["auth"]["token"] = json!("fixture_rotated");
+    w.owner_request(Method::POST, "/accounts")
+        .json(&rotated)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        verify(json!({"review_id":pending["review_id"]}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert_eq!(writes.load(Ordering::SeqCst), 3);
+    serving.abort();
+    Ok(())
+}

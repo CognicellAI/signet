@@ -26,12 +26,13 @@ async fn development_import_is_pinned_isolated_and_grants_nothing() {
         out.stdout
     };
     let init = [
-        "init",
+        "wallet",
+        "create",
         "--address",
         "https://wallet.example.org",
         "--development",
     ];
-    run("normal", &init[..3], "");
+    run("normal", &init[..4], "");
     run("dev", &init, "");
     let add = |wallet: &str, name: &str, version: &str, digest: &str, error: &str| {
         run(
@@ -51,20 +52,20 @@ async fn development_import_is_pinned_isolated_and_grants_nothing() {
         )
     };
     let name = "example/stripe";
-    add("normal", name, "1", &pin, "requires a development wallet");
+    add("normal", name, "2", &pin, "requires a development wallet");
     assert!(!tmp.path().join("normal/policy.sqlite").exists());
-    add("dev", "other/stripe", "1", &pin, "name or version mismatch");
-    add("dev", name, "2", &pin, "name or version mismatch");
-    add("dev", name, "1", "bad", "SHA-256 mismatch");
+    add("dev", "other/stripe", "2", &pin, "name or version mismatch");
+    add("dev", name, "3", &pin, "name or version mismatch");
+    add("dev", name, "2", "bad", "SHA-256 mismatch");
     let mut changed = serde_json::to_value(bundle).unwrap();
-    changed["index"]["operations"][0]["discovery_safe"] = true.into();
+    changed["index"]["operations"][0]["discovery_safe"] = false.into();
     let bad = serde_json::to_vec(&changed).unwrap();
     fs::write(&file, &bad).unwrap();
-    add("dev", name, "1", &sha256_hex(&bad), "manifest mismatch");
+    add("dev", name, "2", &sha256_hex(&bad), "manifest mismatch");
     assert!(!tmp.path().join("dev/policy.sqlite").exists());
     fs::write(&file, &bytes).unwrap();
     let result: serde_json::Value =
-        serde_json::from_slice(&add("dev", name, "1", &pin, "")).unwrap();
+        serde_json::from_slice(&add("dev", name, "2", &pin, "")).unwrap();
     assert_eq!(result["trust"], "development");
     assert_eq!(result["publisher_verified"], false);
     let db = sqlx::SqlitePool::connect(tmp.path().join("dev/policy.sqlite").to_str().unwrap())
@@ -78,4 +79,50 @@ async fn development_import_is_pinned_isolated_and_grants_nothing() {
         let count: i64 = sqlx::query_scalar(table).fetch_one(&db).await.unwrap();
         assert_eq!(count, expected, "{table}");
     }
+}
+
+#[tokio::test]
+async fn pack_admission_preserves_enum_and_upgrades_existing_pin() -> anyhow::Result<()> {
+    use signet_core::policy::SqlitePolicyStore;
+    let tmp = tempfile::tempdir()?;
+    let store = SqlitePolicyStore::open(
+        &tmp.path().join("policy.sqlite"),
+        "wallet".into(),
+        "test".into(),
+        None,
+    )
+    .await?;
+    let op = "stripe.refund.create.v1";
+    let path = std::path::Path::new("tests/fixtures/packs/stripe");
+    let raw = fs::read(path.join(format!("{op}.json")))?;
+    store.install_manifest(&raw).await?;
+    let original = store.capability_registry().await?;
+    assert!(!original.get(op)?.discovery_eligible());
+    let pack = Bundle::from_dir(path)?.verify(None, true, None).await?;
+    let (_, updated) = store.install_pack(pack, Some(original)).await?;
+    for registry in [updated, store.capability_registry().await?] {
+        let adapter = registry.get(op)?;
+        assert!(adapter.discovery_eligible());
+        assert_eq!(
+            adapter.input_schema()["properties"]["reason"]["enum"],
+            serde_json::json!(["duplicate", "fraudulent", "requested_by_customer"])
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn matching_pin_cannot_admit_credential_literals() -> anyhow::Result<()> {
+    let mut pack = Bundle::from_dir(std::path::Path::new("tests/fixtures/packs/stripe"))?;
+    let m = pack.manifests.values_mut().next().unwrap();
+    m["input_schema"]["properties"]["reason"]["enum"][0] = "sk_test_synthetic".into();
+    pack.index["operations"][0]["manifest_sha256"] =
+        sha256_hex(&serde_json_canonicalizer::to_vec(m)?).into();
+    let error = pack
+        .verify(None, true, None)
+        .await
+        .err()
+        .expect("credential admitted");
+    assert!(error.to_string().contains("disclosure review"));
+    Ok(())
 }

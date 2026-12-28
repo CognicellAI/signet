@@ -8,7 +8,7 @@ Use a test repository and an existing issue. Create a fine-grained personal acce
 
 ## 1. Install the manifests and connect the account
 
-Follow [public wallet setup](expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history) through `init` on the owner machine. Before `serve`, install both reviewed files. The checkout provides individual manifests for GitHub.
+Follow [public wallet setup](expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history) through `wallet create` on the owner machine. Before `wallet start`, install both reviewed files. The checkout provides individual manifests for GitHub.
 
 ~~~sh
 "$core" --dir "$wallet" manifest add tests/fixtures/packs/github/github.issue.read.v1.json
@@ -23,7 +23,7 @@ print(json.dumps({
 PY
 ~~~
 
-Start `serve` and [pair the caller](expose-wallet.md#3-pair-from-a-second-machine). The caller's shell now has `field`. The owner shell has `owner` and `owner_api`. The token stays in the wallet's encrypted custody.
+Run `signet wallet start` and [pair the caller](expose-wallet.md#3-pair-from-a-second-machine). The caller's shell now has `field`. The owner shell has `owner` and `owner_api`. The token stays in the wallet's encrypted custody.
 
 On the owner machine, list the two operations for the paired agent.
 
@@ -55,7 +55,7 @@ Expect `TASK_STATE_AUTH_REQUIRED`. On the owner machine, inspect the pending req
 owner "$owner_api/tasks?state=TASK_STATE_AUTH_REQUIRED"
 task_id='paste the read task ID'
 printf '%s\n' '{"credential_handle":"github-guide","limit_calls":2,"expires_in":600,"step_up":false}' > "$work/approval.json"
-signet-approve --dir "$wallet" tasks approve "$task_id" --approval "$work/approval.json" | jq '{id,state,grant_id}'
+signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 approval approve "$task_id" --approval "$work/approval.json" | jq '{id,state,grant_id}'
 ~~~
 
 On the caller, run `field task "$task_id"` using the read task ID. Expect `TASK_STATE_COMPLETED`, an artifact containing `state`, and a `grant_id`. Save the ID as `read_grant` for the negative test. Confirm the state on GitHub.
@@ -64,7 +64,7 @@ On the caller, run `field task "$task_id"` using the read task ID. Expect `TASK_
 
 On the owner machine, install a Cedar rule for comments outside 09:00–17:00 UTC. The standing comment grant below also requests fresh approval during office hours.
 
-Install the [Owner Companion CLI](https://github.com/CognicellAI/signet/tree/main/sdk/owner) on the owner machine. Review each wallet-wide change in the terminal before confirming.
+Use the current signet binary on the owner machine. Review each wallet-wide change in the terminal before confirming.
 
 ~~~sh
 cat > "$work/github-hours.cedar" <<'CEDAR'
@@ -74,7 +74,7 @@ forbid(principal,action == Action::"github.issue.comment.v1",resource)
 when { (context.hour_utc < 9 || context.hour_utc >= 17) &&
        !context.approved_step_ups.contains("github-hours@1") };
 CEDAR
-signet-approve --dir "$wallet" policies put github-hours "$work/github-hours.cedar" --revision 1 --wallet-wide
+signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 policy create --id github-hours --file "$work/github-hours.cedar" --revision 1 --wallet-wide
 
 # Set the same repo_owner, repo and numeric issue you reviewed.
 jq -cn --arg did "$agent_did" --arg owner "$repo_owner" \
@@ -82,7 +82,7 @@ jq -cn --arg did "$agent_did" --arg owner "$repo_owner" \
   '{agent_did:$did,credential_handle:"github-guide",op:"github.issue.comment.v1",
     target:{owner:$owner,repo:$repo,issue:$issue},limit_calls:2,budget_max:null,
     expires_at:$until,step_up:true,approval_ttl:300}' > "$work/standing-grant.json"
-comment_grant=$(signet-approve --dir "$wallet" grants create "$work/standing-grant.json" | jq -er .issued.id)
+comment_grant=$(signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 grant create --cli-input-json "$work/standing-grant.json" | jq -er .id)
 printf '%s\n' "$comment_grant"
 ~~~
 
@@ -133,4 +133,4 @@ Inspect owner events by caller request ID with `owner "$owner_api/events/recent"
 
 ## Teardown
 
-Delete the test comment in GitHub and revoke the token at GitHub. Remove the sealed handle using `owner -X DELETE "$owner_api/accounts/github-guide"` and the policy using `signet-approve --dir "$wallet" policies rm github-hours`. Follow the [public wallet teardown](expose-wallet.md#teardown).
+Delete the test comment in GitHub and revoke the token at GitHub. Remove the sealed handle using `owner -X DELETE "$owner_api/accounts/github-guide"` and the policy using `signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 policy delete github-hours`. Follow the [public wallet teardown](expose-wallet.md#teardown).

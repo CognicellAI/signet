@@ -8,7 +8,7 @@ Use a Stripe sandbox and a successful unrefunded USD test charge of at least $80
 
 ## 1. Install the manifest and seal the test key
 
-Follow [public wallet setup](expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history) through `init`. Install the reviewed Stripe manifest while the wallet is stopped. Use a test-mode secret key from the sandbox. A restricted key needs charge read and refund write permissions.
+Follow [public wallet setup](expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history) through `wallet create`. Install the reviewed Stripe manifest while the wallet is stopped. Use a test-mode secret key from the sandbox. A restricted key needs charge read and refund write permissions.
 
 ~~~sh
 "$core" --dir "$wallet" manifest add tests/fixtures/packs/stripe/stripe.refund.create.v1.json
@@ -29,13 +29,13 @@ unset credential
 
 In the Stripe dashboard, confirm the sandbox is selected and copy the test payment's `ch_…` charge ID. You can create the test payment with a test checkout or a test PaymentIntent confirmed using `pm_card_visa`. Set `charge` to the copied ID in both shells. [Testing payment methods](https://docs.stripe.com/testing#test-code) · [Stripe API keys](https://docs.stripe.com/keys)
 
-Start `serve` and [pair the caller](expose-wallet.md#3-pair-from-a-second-machine). Use an explicit operation ID and grant ID for Stripe. The manifest's optional `reason` enum puts it outside Signet's discovery-safe schema subset, so it cannot be listed for the caller and does not appear in `GetExtendedAgentCard`.
+Run `signet wallet start` and [pair the caller](expose-wallet.md#3-pair-from-a-second-machine). For standalone MCP discovery install the reviewed Stripe pack version 2 instead of the single manifest above. The refund operation remains `stripe.refund.create.v1`. List it for the paired caller or issue a scoped grant. The full optional reason enum is preserved.
 
 ## 2. Set the per-request policy and grant budget
 
 On the owner machine, install a $35 maximum per call and require a fresh approval for amounts above $25. Then approve a standing grant bound to this one USD charge, with a $60 manifest preflight ceiling and a $50 cumulative wallet budget. Two unused calls let you distinguish a budget denial from a call-limit denial.
 
-Install the [Owner Companion CLI](https://github.com/CognicellAI/signet/tree/main/sdk/owner) on the owner machine. Review each wallet-wide change in the terminal before confirming.
+Use the current signet binary on the owner machine. Review each wallet-wide change in the terminal before confirming.
 
 ~~~sh
 cat > "$work/stripe-refund.cedar" <<'CEDAR'
@@ -44,17 +44,17 @@ cat > "$work/stripe-refund.cedar" <<'CEDAR'
 forbid(principal,action == Action::"stripe.refund.create.v1",resource)
 when { context.cost.amount > 2500 && !context.approved_step_ups.contains("stripe-refund@1") };
 CEDAR
-signet-approve --dir "$wallet" policies put stripe-refund "$work/stripe-refund.cedar" --revision 1 --wallet-wide
+signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 policy create --id stripe-refund --file "$work/stripe-refund.cedar" --revision 1 --wallet-wide
 
 printf '%s\n' 'forbid(principal,action == Action::"stripe.refund.create.v1",resource) when { context.cost.amount > 3500 };' > "$work/stripe-ceiling.cedar"
-signet-approve --dir "$wallet" policies put stripe-ceiling "$work/stripe-ceiling.cedar" --revision 1 --wallet-wide
+signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 policy create --id stripe-ceiling --file "$work/stripe-ceiling.cedar" --revision 1 --wallet-wide
 
 jq -cn --arg did "$agent_did" --arg charge "$charge" \
   --argjson until "$(($(date +%s) + 600))" \
   '{agent_did:$did,credential_handle:"stripe-test",op:"stripe.refund.create.v1",
     target:{charge:$charge,currency:"usd",max_amount_cents:6000},
     limit_calls:2,step_up:false,budget_max:5000,expires_at:$until}' > "$work/standing-grant.json"
-refund_grant=$(signet-approve --dir "$wallet" grants create "$work/standing-grant.json" | jq -er .issued.id)
+refund_grant=$(signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 grant create --cli-input-json "$work/standing-grant.json" | jq -er .id)
 printf '%s\n' "$refund_grant"
 ~~~
 
@@ -133,6 +133,6 @@ In the Stripe dashboard, revoke the disposable test API key. Remove the handle a
 
 ~~~sh
 owner -X DELETE "$owner_api/accounts/stripe-test"
-signet-approve --dir "$wallet" policies rm stripe-refund
-signet-approve --dir "$wallet" policies rm stripe-ceiling
+signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 policy delete stripe-refund
+signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 policy delete stripe-ceiling
 ~~~

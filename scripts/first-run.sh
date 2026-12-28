@@ -94,9 +94,9 @@ CADDY
   caddy validate --config "$state/Caddyfile" --adapter caddyfile
 fi
 if [ "$mode" = new ]; then
-  signet --dir "$wallet" --passphrase-file "$pass" init --address "https://$host" --service-url "https://$host/a2a"
+  signet --dir "$wallet" --passphrase-file "$pass" wallet create --address "https://$host" --service-url "https://$host/a2a"
 fi
-signet --dir "$wallet" --passphrase-file "$pass" serve --listen 127.0.0.1:8090 --owner 127.0.0.1:8091 --public-url "https://$host" --allowed-host "$host,127.0.0.1:8090" &
+signet --dir "$wallet" --passphrase-file "$pass" wallet start --listen 127.0.0.1:8090 --owner 127.0.0.1:8091 --public-url "https://$host" --allowed-host "$host,127.0.0.1:8090" &
 wallet_pid=$!
 case "$exposure" in
   caddy)

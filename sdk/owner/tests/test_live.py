@@ -66,10 +66,10 @@ class WalletFixture:
         self.public_url = f"http://127.0.0.1:{self.public_port}"
         self.owner_url = f"http://127.0.0.1:{self.owner_port}"
         self.did = self.command(
-            self.wallet_dir, "init", "--address", "https://wallet.example.test",
+            self.wallet_dir, "wallet", "create", "--address", "https://wallet.example.test",
             "--service-url", self.public_url + "/a2a",
         )
-        self.agent_did = self.command(self.agent_dir, "init", "--address", "https://agent.example.test")
+        self.agent_did = self.command(self.agent_dir, "wallet", "create", "--address", "https://agent.example.test")
         name = hashlib.sha256(self.agent_did.encode()).hexdigest() + ".jsonl"
         (self.history / name).write_bytes((self.agent_dir / "did.jsonl").read_bytes())
         self.process = None
@@ -83,7 +83,7 @@ class WalletFixture:
 
     def start(self):
         self.process = subprocess.Popen(self.args(
-            self.wallet_dir, "serve", "--listen", f"127.0.0.1:{self.public_port}",
+            self.wallet_dir, "wallet", "start", "--listen", f"127.0.0.1:{self.public_port}",
             "--owner", f"127.0.0.1:{self.owner_port}", "--public-url", self.public_url,
             "--history-dir", str(self.history),
         ), stdin=subprocess.DEVNULL)
@@ -369,7 +369,7 @@ def test_playwright_pair_list_approve_revoke(wallet):
             page.locator("#validate").click()
             playwright.expect(page.locator("#diagnostic")).to_contain_text("Validated")
             page.locator("#condition").select_option("amount")
-            page.locator("#operand input").fill("100000")
+            page.locator("#operand input").fill("1000.00")
             page.locator("#compile").click()
             unit = page.locator('#target [data-name="currency"]')
             unit.fill("eur")
@@ -378,23 +378,38 @@ def test_playwright_pair_list_approve_revoke(wallet):
             playwright.expect(page.locator("#commit")).to_be_disabled()
             unit.fill("usd")
             page.locator('#args [data-name="amount_cents"]').fill("120000")
+            page.locator("#at").fill(str(int(time.time())))
             page.locator("#spent").fill("90000")
             page.locator("#example").click()
-            page.locator("#suite-run").click()
+            with page.expect_response("**/studio/simulate") as simulation:
+                page.locator("#suite-run").click()
+            browser_cases = simulation.value.json()["results"]
             playwright.expect(page.locator("#outcomes")).to_contain_text("extra 100.00 USD")
             playwright.expect(page.get_by_role("button",name="If I approve once")).to_have_count(0)
-            page.locator("#prepare").click()
+            with page.expect_response("**/studio/prepare") as prepared:
+                page.locator("#prepare").click()
+            browser_plan = prepared.value.json()
             playwright.expect(page.locator("#commit")).to_be_enabled()
             reviewed_digest = page.locator("#impact > code").inner_text()
             change = json.loads(page.locator("#impact > details").filter(has_text="Exact reviewed change").locator("pre").text_content())
             suite = {"change":change,"scenarios":json.loads(page.locator("#cases").input_value())}
             file = wallet.wallet_dir.parent / "approval-check.json"
+            file.write_text(json.dumps(change))
+            review = subprocess.run([wallet.binary, "policy", "prepare", str(file), "--dir", str(wallet.wallet_dir),
+                                     "--owner-url", wallet.owner_url + "/api/v1"], check=True, text=True, capture_output=True)
+            cli_plan = json.loads(review.stdout)
+            for key in ("change", "review_digest", "prior_snapshot_digest", "limit_review", "required_acknowledgements",
+                        "authority", "warnings", "after", "account_verification", "inspection"):
+                assert cli_plan[key] == browser_plan[key], key
             file.write_text(json.dumps(suite))
-            result = subprocess.run([Path(sys.executable).with_name("signet-approve"), "authorization", "simulate",
-                                     str(file), "--dir", str(wallet.wallet_dir), "--owner-url",wallet.owner_url],
+            result = subprocess.run([wallet.binary, "grant", "simulate",
+                                     str(file), "--dir", str(wallet.wallet_dir), "--owner-url",wallet.owner_url+"/api/v1"],
                                     check=True, text=True, capture_output=True)
             compared = json.loads(result.stdout)
             assert compared["review_digest"] == reviewed_digest
+            for cli_case, web_case in zip(compared["results"], browser_cases, strict=True):
+                for side in ("current", "candidate"):
+                    assert cli_case[side] == web_case[side]
             assert "extra 100.00 USD" in result.stdout
             assert compared["results"][0]["candidate"]["reason_code"] == "grant_budget_exceeded"
             page.locator("#load-case").click()
@@ -465,9 +480,9 @@ def test_terminal_approve_narrow_deny_and_revoke(wallet):
             await owner.connect(wallet.envelope())
 
     asyncio.run(setup())
-    commands = ["--dir", str(wallet.wallet_dir), "--owner-url", wallet.owner_url]
-    cli = Path(sys.executable).with_name("signet-approve")
-    with pexpect.spawn(str(cli), ["watch", *commands], encoding="utf-8", timeout=30) as terminal:
+    commands = ["--dir", str(wallet.wallet_dir), "--owner-url", wallet.owner_url + "/api/v1"]
+    cli = wallet.binary
+    with pexpect.spawn(str(cli), ["approval","watch", *commands], encoding="utf-8", timeout=30) as terminal:
         terminal.expect("Watching Signet")
         first = wallet.invoke().json()["result"]["task"]["id"]
         terminal.expect_exact(first)
@@ -525,7 +540,7 @@ def test_terminal_approve_narrow_deny_and_revoke(wallet):
             return tasks[second]["grant_id"]
 
     grant_id = asyncio.run(verify())
-    subprocess.run([cli, "grants", "revoke", grant_id, *commands], check=True, timeout=10)
+    subprocess.run([cli, "grant", "revoke", grant_id, *commands], check=True, timeout=10)
     assert wallet.invoke(grant_id=grant_id, key="second.csv").status_code == 403
 
 
@@ -635,7 +650,7 @@ def test_private_network_review_dispatch_and_handoff(wallet, tls_provider, tmp_p
             with pytest.raises(OwnerError):
                 await owner.trust_network("git", "unreviewed")
             confirmed = json.loads(wallet.command(wallet.wallet_dir, "--owner-url", wallet.owner_url + "/api/v1",
-                                                   "owner", "accounts", "trust-network", "git",
+                                                   "account", "trust-network", "git",
                                                    "--review-id", review["review_id"]))
             assert confirmed["network_approved"]
             assert calls == [("HEAD", "/", None)] * 2
@@ -749,3 +764,128 @@ def test_visual_travel_rule_in_native_editor():
         stdout=subprocess.PIPE, text=True,
     )
     assert "1 passed" in result.stdout
+
+def test_local_socket_profile_and_companion(tmp_path, monkeypatch):
+    """Exercise the real Unix listener with both independent client transports."""
+    if sys.platform not in {"darwin", "linux"} or not os.environ.get("SIGNET_BIN"):
+        pytest.skip("Needs a Unix Signet binary")
+    import tempfile
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        wallet = root / "profile"
+        key = root / "pass"
+        key.write_text(secrets.token_urlsafe(32))
+        key.chmod(0o600)
+        env = dict(os.environ, HOME=directory, SIGNET_PROFILE="sandbox")
+        binary = str(Path(os.environ["SIGNET_BIN"]).resolve())
+        def run(*args):
+            return subprocess.run([binary, *args], check=True, env=env, capture_output=True, text=True, timeout=30).stdout
+        profile = json.loads(run("configure", "set", str(wallet), "--display", "table"))
+        assert profile["registry"] == "https://registry.signetlock.dev"
+        did = run("--passphrase-file", str(key), "wallet", "create", "--address", "https://local.example.test").strip()
+        process = subprocess.Popen([binary, "--passphrase-file", str(key), "wallet", "start",
+                                    "--listen", f"127.0.0.1:{free_port()}"], env=env)
+        try:
+            wait_for(lambda: (wallet/"owner.token").exists() and (wallet/"owner.sock").is_socket(), process)
+            assert json.loads(run("wallet","status"))["wallet_did"] == did
+            async def exercise():
+                async with OwnerClient(wallet_dir=wallet) as client:
+                    assert (await client.wallet())["wallet_did"] == did
+                    assert await client.accounts() == []
+            asyncio.run(exercise())
+            assert json.loads(run("configure", "get"))["output"] == "table"
+            with monkeypatch.context() as scoped:
+                scoped.setattr("signet_owner.local_transport.peer_uid", lambda sock: os.getuid() + 1)
+                with pytest.raises(httpx.ConnectError):
+                    asyncio.run(exercise())
+            (wallet / "owner.sock").chmod(0o666)
+            with pytest.raises(subprocess.CalledProcessError):
+                run("wallet","status")
+            with pytest.raises(httpx.ConnectError):
+                asyncio.run(exercise())
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+
+def test_interactive_grant_from_scratch_then_revoke(wallet):
+    pexpect = pytest.importorskip("pexpect")
+    async def setup():
+        async with wallet.owner() as client:
+            await client.add_account("reports", CREDENTIAL)
+            await client.connect(wallet.envelope())
+    asyncio.run(setup())
+    flags = ["--dir", str(wallet.wallet_dir), "--owner-url", wallet.owner_url + "/api/v1"]
+    args = ["grant", "create", "--cli-auto-prompt", *flags]
+    with pexpect.spawn(wallet.binary, args, encoding="utf-8", timeout=20) as term:
+        for prompt, reply in [("Caller DID", "1"), ("Connected account", "1"),
+                              ("Continue outside", "y"), ("Operation >", "1"),
+                              ("bucket (", "fixture-bucket"), ("key (", "report.csv"),
+                              ("Maximum calls", "3"), ("Duration,", "30m"),
+                              ("Always require", "always"), ("Show full review", "n"),
+                              ("Apply exactly", "y")]:
+            term.expect_exact(prompt)
+            term.sendline(reply)
+        term.expect(pexpect.EOF)
+    async def verify():
+        async with wallet.owner() as client:
+            grant, = await client.grants()
+            assert grant["target"] == TARGET
+            assert grant["limit_calls"] == 3 and grant["step_up"]
+            assert grant["agent_did"] == wallet.agent_did
+            await client.revoke(grant["id"])
+            return grant["id"]
+    grant = asyncio.run(verify())
+    assert wallet.invoke(grant_id=grant).status_code == 403
+    rejected = subprocess.run([wallet.binary, "policy", "delete", "sample", "--no-cli-auto-prompt", *flags],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    assert rejected.returncode != 0
+
+
+def test_setup_create_install_and_explicit_start():
+    import re
+    import tempfile
+    from starlette.testclient import TestClient
+    from signet_owner.launch import Launcher
+    from signet_owner.web import make_app
+
+    if not os.environ.get("SIGNET_BIN") or sys.platform not in {"darwin", "linux"}:
+        pytest.skip("Needs a Unix Signet binary")
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        wallet = Path(directory) / "local"
+        example = ROOT / "tests/fixtures/packs/stripe"
+        index = json.loads((example / "pack.json").read_bytes())
+        manifests = {op["file"]: json.loads((example / op["file"]).read_bytes()) for op in index["operations"]}
+        bundle = Path(directory) / "example.json"
+        bundle.write_text(json.dumps(dict(index=index, manifests=manifests)))
+        launcher = Launcher(os.environ["SIGNET_BIN"], wallet, free_port(), bundle)
+        origin = "http://127.0.0.1:8092"
+        headers = {"Origin": origin}
+        app = make_app(OwnerClient(wallet_dir=wallet), 8092, "setup-test", launcher=launcher)
+        with TestClient(app, base_url=origin) as browser:
+            assert browser.get("/setup").status_code == 401
+            assert browser.post("/login", data={"login":"setup-test"}, headers=headers).status_code == 204
+            assert browser.post("/setup", data={"csrf":"invalid"}, headers=headers).status_code == 403
+            assert browser.post("/studio/load", headers=headers).status_code == 409
+            password = secrets.token_urlsafe(32)
+
+            def launch(action, **fields):
+                page = browser.get("/wallet")
+                csrf = re.search('name="csrf" value="([^"]+)"', page.text)[1]
+                response = browser.post("/setup", headers=headers,
+                                        data=dict(action=action, csrf=csrf, password=password, **fields))
+                assert password not in response.text
+                return response
+
+            address = "https://setup.example.test"
+            assert launch("create", address=address, repeat="wrong").status_code == 400
+            assert not wallet.exists()
+            assert launch("create", address=address, repeat=password, development="on").is_success
+            assert (wallet / "wallet.age").exists() and not (wallet / "owner.token").exists()
+            assert launch("install", pin="bad").status_code == 400
+            assert launch("install", pin=hashlib.sha256(bundle.read_bytes()).hexdigest()).is_success
+            assert not (wallet / "owner.token").exists()
+            assert "Wallet DID" in launch("start").text
+            assert browser.get("/setup").status_code == 409
+            child = launcher.child
+            assert child.returncode is None
+        assert child.returncode is not None

@@ -180,6 +180,7 @@ async fn invoke(
 }
 async fn publish(service: &WalletService, change: Value) -> Result<Value> {
     let ctx = ContextData {
+        verification: Default::default(),
         registry: &service.registry(),
         accounts: &service.custody.accounts().await,
     };
@@ -348,6 +349,7 @@ async fn exercise(mock: Arc<Mock>) -> Result<()> {
     }
     service.connect_account("personal".into(),serde_json::from_value(json!({"type":"http_auth","provider":"sample","origin":"https://api.example","auth":{"scheme":"bearer","token":"private-fixture-token"}}))?).await?;
     let ctx = ContextData {
+        verification: Default::default(),
         registry: &service.registry(),
         accounts: &service.custody.accounts().await,
     };

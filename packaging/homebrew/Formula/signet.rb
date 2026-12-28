@@ -28,7 +28,7 @@ class Signet < Formula
     (testpath/"pass").write "temporary test only"
     chmod 0600, testpath/"pass"
     system bin/"signet", "--dir", testpath/"wallet", "--passphrase-file", testpath/"pass",
-           "init", "--address", "https://wallet.example", "--service-url", "https://wallet.example/a2a"
+           "wallet", "create", "--address", "https://wallet.example", "--service-url", "https://wallet.example/a2a"
     assert_path_exists testpath/"wallet/did.jsonl"
   end
 end

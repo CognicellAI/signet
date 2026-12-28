@@ -8,9 +8,7 @@ use std::time::Duration;
 
 async fn get(client: &reqwest::Client, path: &str) -> Result<Vec<u8>> {
     let mut response = client
-        .get(format!(
-            "https://registry.signetlock.dev/v1/packs/example/{path}"
-        ))
+        .get(format!("https://registry.signetlock.dev/v1/{path}"))
         .send()
         .await
         .context("Registry unavailable")?;
@@ -70,12 +68,64 @@ pub(super) async fn download(name: &str, version: u32, pin: &str) -> Result<Vec<
         .timeout(Duration::from_secs(15))
         .build()?;
     eligible(
-        &get(&client, &format!("{id}/versions.json")).await?,
+        &get(&client, &format!("packs/example/{id}/versions.json")).await?,
         id,
         version,
         pin,
     )?;
-    get(&client, &format!("{id}/{version}/bundle.json")).await
+    get(
+        &client,
+        &format!("packs/example/{id}/{version}/bundle.json"),
+    )
+    .await
+}
+
+pub(super) async fn search(query: &str) -> Result<serde_json::Value> {
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let index = strict_json(&get(&client, "index.json").await?)?;
+    ensure!(index["schema_version"] == 1, "unsupported Registry index");
+    let mut matches = Vec::new();
+    for item in index["packs"]
+        .as_array()
+        .context("expected Registry packs")?
+    {
+        if item["namespace"] != "example" {
+            continue;
+        }
+        let id = item["pack_id"].as_str().context("invalid identifier")?;
+        if !id.contains(query) {
+            continue;
+        }
+        ensure!(
+            !id.is_empty()
+                && id.len() <= 256
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
+            "invalid pack identifier"
+        );
+        let bytes = get(&client, &format!("packs/example/{id}/versions.json")).await?;
+        ensure!(
+            item["versions_sha256"] == identity::sha256_hex(&bytes),
+            "Registry changed during search"
+        );
+        let versions = strict_json(&bytes)?;
+        for v in versions["versions"]
+            .as_array()
+            .context("missing versions")?
+        {
+            if v["yanked"] == false && v["version"] == item["latest_version"] {
+                matches.push(serde_json::json!({"name":format!("example/{id}"),"version":v["version"],"bundle_sha256":v["bundle_sha256"],"operations":item["operations"],"publisher_verified":false}));
+            }
+        }
+        ensure!(matches.len() <= 100, "narrow your search");
+    }
+    Ok(serde_json::json!({"packs":matches}))
 }
 
 #[cfg(test)]

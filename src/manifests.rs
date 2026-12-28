@@ -10,6 +10,16 @@ use anyhow::{Context, Result, ensure};
 use sqlx::Row;
 use std::fs;
 
+// Only for unadmitted standalone/legacy documents. Admitted packs publish the
+// complete schema without filtering out constraints at discovery time.
+fn has_choices(schema: &serde_json::Value) -> bool {
+    schema.get("enum").is_some()
+        || schema.get("items").is_some_and(has_choices)
+        || schema["properties"]
+            .as_object()
+            .is_some_and(|p| p.values().any(has_choices))
+}
+
 impl SqlitePolicyStore {
     fn manifest_file(&self, digest: &str) -> Result<std::path::PathBuf> {
         ensure!(
@@ -198,7 +208,8 @@ impl SqlitePolicyStore {
                 "wallet pack limit reached"
             );
         }
-        let mut additions = Vec::new();
+        let mut admitted = Vec::new();
+        let mut additions = 0;
         let mut operations = Vec::new();
         for raw in pack.manifests {
             let adapter = DeclarativeAdapter::parse(&raw)?;
@@ -211,12 +222,24 @@ impl SqlitePolicyStore {
                         adapter.operation()
                     ))
                 );
-                additions.push((adapter, raw));
+                additions += 1;
+                admitted.push((adapter, Some(raw)));
+            } else {
+                admitted.push((adapter, None));
             }
         }
-        self.check_capacity(&mut tx, additions.len() as i64).await?;
-        for (adapter, raw) in additions {
-            self.insert_manifest(&mut tx, &adapter, &raw).await?;
+        self.check_capacity(&mut tx, additions).await?;
+        for (adapter, raw) in admitted {
+            if let Some(raw) = raw {
+                self.insert_manifest(&mut tx, &adapter, &raw).await?;
+            }
+            sqlx::query(
+                "INSERT OR REPLACE INTO pack_disclosures(operation,manifest_sha256) VALUES(?,?)",
+            )
+            .bind(adapter.operation())
+            .bind(adapter.manifest_digest())
+            .execute(&mut *tx)
+            .await?;
             registry.register_manifest(adapter);
         }
         sqlx::query("INSERT INTO manifest_packs(pack_id,version,publisher_did,pack_sha256,operations) VALUES(?,?,?,?,?)
@@ -229,11 +252,11 @@ impl SqlitePolicyStore {
 
     pub async fn capability_registry(&self) -> Result<CapabilityRegistry> {
         let mut registry = CapabilityRegistry::default_registry();
-        for row in sqlx::query("SELECT operation,version,manifest_sha256,document FROM manifests")
+        for row in sqlx::query("SELECT m.*, d.manifest_sha256 IS NOT NULL AS admitted FROM manifests m LEFT JOIN pack_disclosures d USING(operation,manifest_sha256)")
             .fetch_all(&self.pool)
             .await?
         {
-            let a =
+            let mut a =
                 self.read_manifest(row.try_get("operation")?, row.try_get("manifest_sha256")?)?;
             ensure!(
                 a.version() == row.try_get::<u32, _>("version")?,
@@ -245,6 +268,10 @@ impl SqlitePolicyStore {
                 portable.manifest_digest() == a.manifest_digest(),
                 "manifest_drift"
             );
+            // A legacy grant must never silently reveal previously hidden literals.
+            if !row.try_get::<bool,_>("admitted")? {
+                a.discovery_eligible &= !has_choices(&a.input_schema());
+            }
             registry.register_manifest(a);
         }
         crate::pdp::schema::registry_schema(&registry)?;

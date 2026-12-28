@@ -155,6 +155,7 @@ struct Assertion {
 }
 
 pub struct DeclarativeAdapter {
+    pub(crate) discovery_eligible: bool,
     m: Manifest,
     response: Option<ResponseContract>,
     input: Schema,
@@ -620,7 +621,7 @@ fn scope_schema(m: &Manifest) -> Result<Value> {
     Ok(scope)
 }
 
-fn parse_schema(v: &Value) -> Result<Schema> {
+pub(crate) fn parse_schema(v: &Value) -> Result<Schema> {
     let s: Schema = serde_json::from_value(v.clone())?;
     s.check()?;
     ensure!(s.kind == "object", "root schema must be object");
@@ -656,6 +657,7 @@ impl DeclarativeAdapter {
         ensure!(raw.len() <= 128 * 1024, "manifest too large");
         let document::Document(mut doc) = serde_json::from_slice::<document::Document>(raw)?;
         let digest = identity::sha256_hex(&serde_json_canonicalizer::to_vec(&doc)?);
+        let discovery_eligible = crate::packs::portable_literals(&doc);
         let response = ResponseContract::extract(&mut doc)?;
         let m: Manifest = serde_json::from_value(doc)?;
         ensure!(
@@ -885,6 +887,7 @@ impl DeclarativeAdapter {
             }
         }
         Ok(Self {
+            discovery_eligible,
             response,
             m,
             input,
@@ -1150,6 +1153,9 @@ impl DeclarativeAdapter {
 }
 #[async_trait]
 impl CapabilityAdapter for DeclarativeAdapter {
+    fn discovery_eligible(&self) -> bool {
+        self.discovery_eligible
+    }
     fn manifest_digest(&self) -> Option<&str> {
         Some(&self.digest)
     }
@@ -1202,6 +1208,14 @@ impl CapabilityAdapter for DeclarativeAdapter {
     fn audit_execution_target(&self, args: &Value) -> Option<String> {
         self.validate_args(args).ok()?;
         self.audit_target(args)
+    }
+    fn money_metadata(&self) -> Value {
+        match self.m.budget_unit.as_deref() {
+            Some("USD_CENTS") => {
+                serde_json::json!({"unit":"USD_CENTS","currency":"USD","digits":2})
+            }
+            _ => Value::Null,
+        }
     }
     fn budget_unit(&self, _: &Value) -> Result<String> {
         Ok(self.m.budget_unit.clone().unwrap_or_else(|| "calls".into()))

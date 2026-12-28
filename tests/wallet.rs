@@ -1977,6 +1977,7 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
     let mut standing = Vec::new();
     for key in ["standing.txt", "retired.txt"] {
         let ctx = signet_core::policy::authoring::ContextData {
+            verification: Default::default(),
             registry: &svc.registry(),
             accounts: &svc.custody.accounts().await,
         };

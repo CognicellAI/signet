@@ -17,6 +17,50 @@ use std::{
     path::Path,
 };
 
+/// Admission lint over the complete manifest, including nested literal values.
+/// Reviewers still decide whether values are public provider constants.
+pub(crate) fn portable_literals(document: &Value) -> bool {
+    fn allowed(s: &str) -> bool {
+        !s.chars().any(char::is_control)
+            && ![
+                "sk_live_",
+                "sk_test_",
+                "rk_live_",
+                "rk_test_",
+                "ghp_",
+                "github_pat_",
+                "xoxb-",
+                "-----BEGIN PRIVATE KEY",
+                "Bearer ",
+            ]
+            .iter()
+            .any(|prefix| s.contains(prefix))
+    }
+    fn portable(v: &Value) -> bool {
+        match v {
+            Value::String(s) => allowed(s),
+            Value::Array(a) => a.iter().all(portable),
+            Value::Object(o) => o.iter().all(|(key, value)| {
+                allowed(key)
+                    && !matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "api_key"
+                            | "apikey"
+                            | "access_token"
+                            | "password"
+                            | "client_secret"
+                            | "private_key"
+                            | "authorization"
+                            | "refresh_token"
+                    )
+                    && portable(value)
+            }),
+            _ => true,
+        }
+    }
+    document.is_object() && portable(document)
+}
+
 pub const MAX_OPERATIONS: usize = 32;
 pub const MAX_MANIFESTS: i64 = 128;
 pub const MAX_BUNDLE_BYTES: usize = 1024 * 1024;
@@ -206,6 +250,7 @@ impl Bundle {
                 &files.remove(&e.file).context("missing manifest")?,
             )?;
             let actual = Entry::from_manifest(&raw)?;
+            ensure!(actual.discovery_safe, "pack disclosure review failed");
             ensure!(
                 e.op == actual.op
                     && e.manifest_sha256 == actual.manifest_sha256

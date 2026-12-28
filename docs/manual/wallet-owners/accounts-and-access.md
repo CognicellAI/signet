@@ -50,17 +50,17 @@ For the CLI, save a credential like the following in an owner-only file. Replace
 ```
 
 ```sh
-signet --dir "$wallet" owner accounts add home-git --file credential.json
-signet --dir "$wallet" owner accounts review-network home-git
+signet --dir "$wallet" account connect home-git --file credential.json
+signet --dir "$wallet" account review-network home-git
 ```
 
 The account starts blocked. **Review connection** checks DNS and sends an HTTPS HEAD request to the origin root without a token. Verify the handle, provider, origin including port, all addresses and the optional CA bundle fingerprint. Approval can make existing grants usable immediately. Choose **Trust this connection** or use the review ID in the CLI.
 
 ```sh
-signet --dir "$wallet" owner accounts trust-network home-git --review-id "$review_id"
+signet --dir "$wallet" account trust-network home-git --review-id "$review_id"
 ```
 
-To disable access while retaining the credential and grants, use **Revoke network access** or run `signet --dir "$wallet" owner accounts revoke-network home-git`. It cannot recall previously dispatched requests. After a restore or handoff, repeat review and approval on the new host.
+To disable access while retaining the credential and grants, use **Revoke network access** or run `signet --dir "$wallet" account revoke-network home-git`. It cannot recall previously dispatched requests. After a restore or handoff, repeat review and approval on the new host.
 
 - Private access accepts exact RFC 1918 IPv4 or unique-local IPv6 addresses. Loopback requires its own selection. Ranges and mixed public/private DNS answers are rejected. Use one entry per address, optionally with /32 or /128.
 - Signet checks the entire DNS answer set on each invocation. If addresses change, verify the new destination and replace the account. Removing an account revokes its grants.

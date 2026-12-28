@@ -8,7 +8,7 @@ Start with a user's request and the wallet they selected. The app can be a web b
 Every caller authenticates with a `did:webvh` identity (`EdDSA` Ed25519 or `ES256` P-256). For standalone Python apps, generate an Ed25519 keypair and initialize its `did:webvh` log once:
 
 ```sh
-signet --dir ./agent-id --passphrase-file ./agent.pass init \
+signet --dir ./agent-id --passphrase-file ./agent.pass wallet create \
   --address https://agent.example.com --agent-jwk-stdin < agent-key.jwk.json
 ```
 

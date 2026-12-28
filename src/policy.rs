@@ -19,7 +19,9 @@ use std::{collections::BTreeMap, path::Path};
 
 use crate::decisions::{Action, Command, DecisionError};
 pub mod authoring;
+mod authorization_proof;
 pub(crate) mod bridge;
+pub mod guided;
 pub(crate) mod pdp_store;
 use crate::pdp::RequestFacts;
 pub(crate) use pdp_store::AuthorizationChanged;
@@ -856,6 +858,9 @@ impl SqlitePolicyStore {
             );
             sqlx::query("SELECT permit_source,permit_digest,usage_version,attachments,budget_unit FROM grant_revisions LIMIT 0").execute(&mut *tx).await?;
         }
+        sqlx::raw_sql(include_str!("../migrations/003_disclosure.sql"))
+            .execute(&mut *tx)
+            .await?;
         sqlx::raw_sql(include_str!("../migrations/002_bridge.sql"))
             .execute(&mut *tx)
             .await?;

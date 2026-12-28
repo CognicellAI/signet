@@ -135,10 +135,10 @@ impl Approver {
                 && self.approver_id != "local"
                 && self.scope.is_none()
                 && !self.allowed_actions.is_empty()
-                && self
-                    .allowed_actions
-                    .iter()
-                    .all(|a| matches!(a.as_str(), "approve" | "deny" | "revoke")),
+                && self.allowed_actions.iter().all(|a| matches!(
+                    a.as_str(),
+                    "approve" | "deny" | "revoke" | "authorization.confirm"
+                )),
             "invalid authority"
         );
         match self.profile.as_str() {
@@ -202,7 +202,7 @@ pub(crate) enum Proof {
 }
 
 impl Proof {
-    fn envelope(&self) -> Result<Value> {
+    pub(crate) fn envelope(&self) -> Result<Value> {
         match self {
             Self::Jws { jws } => Ok(identity::inspect::<Document<false>>(jws)?.1.0),
             Self::Webauthn { envelope, .. } => Ok(envelope.clone()),
@@ -223,7 +223,7 @@ struct ClientData {
 }
 
 impl Approver {
-    fn verify(&self, proof: &Proof, typ: &str, action: &str) -> Result<()> {
+    pub(crate) fn verify(&self, proof: &Proof, typ: &str, action: &str) -> Result<()> {
         self.validate()?;
         ensure!(
             self.allowed_actions.iter().any(|a| a == action),
@@ -515,7 +515,7 @@ impl WalletService {
         Ok(())
     }
 
-    async fn seal_observation(&self, mut claims: Value) -> Result<(Value, String)> {
+    pub(crate) async fn seal_observation(&self, mut claims: Value) -> Result<(Value, String)> {
         if let Some(id) = claims["task_id"].as_str() {
             let t = self
                 .store

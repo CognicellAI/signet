@@ -55,9 +55,9 @@ async def test_mcp_and_typescript_share_grant_and_recover_same_task():
         )
 
         async def invoke_node(request_id, resource_id=7, **options):
-            sdk_dist = Path(__file__).with_name("..").resolve() / "sdk" / "typescript" / "dist" / "index.js"
+            sdk_dist = Path(__file__).resolve().parents[2] / "sdk" / "typescript" / "dist" / "index.js"
             if not sdk_dist.exists():
-                pytest.skip("TypeScript SDK not built (Proposal #3 merges separately)")
+                pytest.skip("Build sdk/typescript first")
             process = await asyncio.create_subprocess_exec(
                 "node",
                 str(Path(__file__).with_name("invoke.mjs")),
@@ -295,9 +295,9 @@ async def test_mcp_task_approval_resume_against_wallet():
 async def test_claude_registration_config_drives_real_mcp_call():
     import tempfile
 
-    sdk_dist = Path(__file__).with_name("..").resolve() / "sdk" / "typescript" / "dist" / "claude.js"
+    sdk_dist = Path(__file__).resolve().parents[2] / "sdk" / "typescript" / "dist" / "claude.js"
     if not sdk_dist.exists():
-        pytest.skip("TypeScript SDK not built (Proposal #3 merges separately)")
+        pytest.skip("Build sdk/typescript first")
 
     target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
     core = str(target / "signet")

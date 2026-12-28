@@ -54,10 +54,10 @@ Open the reviewed manifest. Check the HTTP method and path, which repository and
 Use throwaway identities for this exercise. Set a passphrase at each wallet prompt and use the publisher’s passphrase when signing.
 
 ```sh
-publisher=$("$core" --dir "$work/publisher" init --address https://publisher.example)
+publisher=$("$core" --dir "$work/publisher" wallet create --address https://publisher.example)
 "$imp" publish "$work/reviewed.json" --pack-id github --version 1 \
   --manifests tests/fixtures/packs/github --publisher-wallet "$work/publisher" --out "$work/github"
-"$core" --dir "$work/owner" init --address https://owner.example
+"$core" --dir "$work/owner" wallet create --address https://owner.example
 mkdir "$work/history"
 name=$("$core" --dir "$work/owner" history-name "$publisher")
 cp "$work/publisher/did.jsonl" "$work/history/$name"
@@ -76,10 +76,10 @@ From the repository root, use an unused directory and choose a passphrase at the
 ```sh
 cargo build --locked --bin signet
 wallet="$HOME/signet-manual-wallet"
-target/debug/signet --dir "$wallet" init \
+target/debug/signet --dir "$wallet" wallet create \
   --address https://wallet.example.org \
   --service-url http://127.0.0.1:8090/a2a
-target/debug/signet --dir "$wallet" serve \
+target/debug/signet --dir "$wallet" wallet start --owner 127.0.0.1:8091 \
   --public-url http://127.0.0.1:8090
 ```
 

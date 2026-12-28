@@ -6,29 +6,10 @@ pub const URI: &str = "urn:signet:operation-discovery:v1";
 pub const MAX_OPERATIONS: usize = 32;
 pub const MAX_CARD_BYTES: usize = 64 * 1024;
 
-// Declarative manifests are already validated at installation. Restrict what
-// can be published: widening a schema by dropping constraints would mislead callers.
+/// Draft inventory uses the same typed schema and disclosure checks as admission.
 pub fn safe_schema(schema: &Value) -> bool {
-    schema.as_object().is_some_and(|obj| {
-        obj.iter().all(|(key, value)| match key.as_str() {
-            "type"
-            | "additionalProperties"
-            | "required"
-            | "asciiClass"
-            | "minLength"
-            | "maxLength"
-            | "minimum"
-            | "maximum"
-            | "minItems"
-            | "maxItems" => true,
-            "description" => value.as_str().is_some_and(safe_description),
-            "properties" => value
-                .as_object()
-                .is_some_and(|p| p.values().all(safe_schema)),
-            "items" => safe_schema(value),
-            _ => false,
-        })
-    })
+    crate::providers::declarative::parse_schema(schema).is_ok()
+        && crate::packs::portable_literals(schema)
 }
 
 pub(crate) fn safe_description(s: &str) -> bool {
@@ -36,9 +17,7 @@ pub(crate) fn safe_description(s: &str) -> bool {
 }
 
 pub(crate) fn disclosable(adapter: &dyn CapabilityAdapter) -> bool {
-    // Native schemas are part of the reviewed binary. Manifest literals may contain account data.
-    safe_description(adapter.description())
-        && (adapter.manifest_digest().is_none() || safe_schema(&adapter.input_schema()))
+    safe_description(adapter.description()) && adapter.discovery_eligible()
 }
 
 /// Verify the issuer, session caller and exact signed request before using the catalog.

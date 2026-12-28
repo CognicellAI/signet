@@ -219,7 +219,7 @@ pub async fn verify_pack(pack_dir: &Path, fixtures_path: &Path) -> Result<PackRe
             entry.op
         );
         ensure!(
-            entry.discovery_safe == crate::discovery::disclosable(&adapter),
+            entry.discovery_safe && crate::discovery::disclosable(&adapter),
             "discovery_safe flag drift for {}",
             entry.op
         );
@@ -379,6 +379,7 @@ async fn run_case_inner(
     pair_agent(&service, &agent).await?;
     // The fixture describes authority for this isolated, disposable wallet.
     let ctx = crate::policy::authoring::ContextData {
+        verification: Default::default(),
         registry: &service.registry(),
         accounts: &service.custody.accounts().await,
     };
@@ -675,6 +676,10 @@ pub fn build_index(dir: &Path, pack_id: &str, version: u32) -> Result<packs::Ind
                 .with_context(|| format!("{} is not a declarative manifest", path.display()))?,
         );
     }
+    ensure!(
+        entries.iter().all(|e| e.discovery_safe),
+        "pack disclosure review failed"
+    );
     entries.sort_by(|a, b| a.op.cmp(&b.op));
     let index = packs::Index {
         pack_id: pack_id.to_owned(),

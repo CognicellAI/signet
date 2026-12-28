@@ -6,6 +6,7 @@
 //! constant time.
 
 mod bridge;
+pub(crate) mod verification;
 use crate::decisions::Action;
 
 use crate::{
@@ -360,6 +361,12 @@ async fn grant_revisions(State(st): State<OwnerState>, Path(id): Path<String>) -
     }
 }
 
+async fn draft(
+    State(st): State<OwnerState>,
+    Json(ReviewedJson(input)): Json<ReviewedJson<crate::policy::guided::Draft>>,
+) -> Response {
+    answer(crate::policy::guided::expand(&st.service.registry(), input))
+}
 async fn describe(State(st): State<OwnerState>) -> Response {
     answer(authoring::describe(&st.service.registry()))
 }
@@ -396,6 +403,7 @@ async fn prepare(
 ) -> Response {
     let _guard = st.service.authoring_lock.lock().await;
     let ctx = authoring::ContextData {
+        verification: st.service.account_checks.lock().await.evidence.clone(),
         registry: &st.service.registry(),
         accounts: &st.service.custody.accounts().await,
     };
@@ -408,11 +416,27 @@ async fn confirm(
 ) -> Response {
     let _guard = st.service.authoring_lock.lock().await;
     let ctx = authoring::ContextData {
+        verification: st.service.account_checks.lock().await.evidence.clone(),
         registry: &st.service.registry(),
         accounts: &st.service.custody.accounts().await,
     };
     match st.service.store.confirm(&ctx, &req).await {
-        Ok((true, review)) => {
+        Ok((true, mut review)) => {
+            if let Some(claims) = review
+                .as_object_mut()
+                .and_then(|v| v.remove("receipt_claims"))
+            {
+                let Ok((_, receipt)) = st.service.seal_observation(claims).await else {
+                    return api_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "change committed, recover receipt with identical proof",
+                    );
+                };
+                review["receipt"] = json!(receipt);
+                if review["recovered"] == true {
+                    return Json(review).into_response();
+                }
+            }
             let policy = req.change.policy.as_ref();
             let issued =
                 serde_json::from_value::<crate::policy::GrantSummary>(review["issued"].clone())
@@ -497,6 +521,7 @@ async fn simulate_policy(
         Simulation::Wallet(req) => {
             let _guard = st.service.authoring_lock.lock().await;
             let ctx = authoring::ContextData {
+                verification: st.service.account_checks.lock().await.evidence.clone(),
                 registry: &st.service.registry(),
                 accounts: &st.service.custody.accounts().await,
             };
@@ -599,7 +624,13 @@ async fn start_oauth(
 }
 
 async fn list_accounts(State(st): State<OwnerState>) -> Response {
-    Json(json!({ "accounts": st.service.list_accounts().await })).into_response()
+    let _guard = st.service.authoring_lock.lock().await;
+    let mut accounts = json!(st.service.list_accounts().await);
+    let checks = st.service.account_checks.lock().await;
+    for account in accounts.as_array_mut().unwrap() {
+        account["verification"] = checks.display(account["handle"].as_str().unwrap());
+    }
+    Json(json!({"accounts":accounts})).into_response()
 }
 
 async fn connect_account(
@@ -1024,6 +1055,7 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
                 .layer(DefaultBodyLimit::max(crate::packs::MAX_BUNDLE_BYTES)),
         )
         .route("/settings", put(put_settings))
+        .route("/authorization/draft", post(draft))
         .route("/authorization/describe", get(describe))
         .route("/authorization/validate", post(validate))
         .route("/authorization/prepare", post(prepare))
@@ -1036,6 +1068,7 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         )
         .route("/oauth/start", post(start_oauth))
         .route("/accounts", get(list_accounts).post(connect_account))
+        .route("/accounts/{handle}/verify", post(verification::verify))
         .route("/accounts/{handle}", delete(delete_account))
         .route("/accounts/{handle}/network/preview", post(preview_network))
         .route(

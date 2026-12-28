@@ -3,7 +3,10 @@
 import argparse
 import asyncio
 import json
+import os
+import re
 import secrets
+import shutil
 import time
 import webbrowser
 from contextlib import asynccontextmanager
@@ -22,6 +25,7 @@ from starlette.routing import Route
 
 from . import OwnerClient, OwnerError
 from . import pages, authoring
+from .launch import Launcher
 from .review import present_suite
 from starlette.responses import JSONResponse
 
@@ -31,6 +35,7 @@ LOGIN_TTL = 5 * 60
 FORM_LIMIT = 3 * 1024 * 1024
 
 DESTINATIONS = {
+    "mode-preview":"accounts", "mode-verify":"accounts", "connect-bearer":"accounts",
     "review-network": "accounts", "trust-network": "accounts", "revoke-network": "accounts",
     "inspect": "connect", "confirm": "connect", "oauth": "accounts", "add-account": "accounts",
     "delete-account": "accounts", "install-pack": "packs", "disconnect": "agents",
@@ -109,7 +114,9 @@ def same_secret(supplied: str, expected: str) -> bool:
     return secrets.compare_digest(supplied.encode(), expected.encode())
 
 
-def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
+def make_app(client: OwnerClient, port: int, login_secret: str, expected_did: str | None = None,
+             launcher: Launcher | None = None, profile: str | None = None) -> Starlette:
+    ready = launcher is None
     session: Session | None = None
     bootstrap_available = True
     bootstrap_expires = time.monotonic() + LOGIN_TTL
@@ -148,10 +155,38 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
         response.set_cookie(COOKIE, session.cookie, httponly=True, samesite="strict", max_age=SESSION_TTL)
         return response
 
+    async def setup(request: Request) -> Response:
+        nonlocal ready
+        current = get_session(request)
+        if not current:
+            return Response(status_code=401)
+        if not launcher or ready:
+            return Response(status_code=409)
+        if request.method == "GET":
+            return HTMLResponse(launcher.render(current.csrf))
+        try:
+            data = await read_form(request, cap=32768)
+            if any(len(v) != 1 for v in data.values()) or not same_secret(data.get("csrf", [""])[0], current.csrf):
+                return Response(status_code=403)
+            if launcher.lock.locked() or ready:
+                return Response(status_code=409)
+            async with launcher.lock:
+                message = await launcher.submit({k: v[0] for k, v in data.items()}, client)
+                current.csrf = secrets.token_urlsafe(32)
+                if not message:
+                    ready = True
+                    return RedirectResponse("/wallet", status_code=303)
+                return HTMLResponse(launcher.render(current.csrf, message))
+        except (ValueError, KeyError, OSError, TimeoutError):
+            return HTMLResponse(launcher.render(current.csrf,
+                "Setup failed. Check your passphrase, wallet address, listener and any bundle digest."), status_code=400)
+
     async def view(request: Request) -> Response:
         current = get_session(request)
         if not current:
             return RedirectResponse("/login", status_code=303)
+        if not ready:
+            return RedirectResponse("/setup", status_code=303)
         key = request.url.path[1:] or "wallet"
         try:
             content = await pages.RENDER[key](client, current.csrf, request.query_params.get("did", ""))
@@ -160,6 +195,8 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
         return HTMLResponse(pages.page(pages.PAGES[key], content, key))
 
     async def event_feed(request: Request) -> Response:
+        if not ready:
+            return Response(status_code=409)
         owner = get_session(request)
         if owner is None:
             return Response(status_code=401)
@@ -176,6 +213,8 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
     async def studio(request: Request) -> Response:
+        if not ready:
+            return Response(status_code=409)
         current = get_session(request)
         if not current:
             return JSONResponse({"error": "Session expired"}, status_code=401)
@@ -186,13 +225,13 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
             body = json_object(form.get("body", ["{}"])[0])
             match request.path_params["method"]:
                 case "load":
-                    description, agents, accounts, grants, policies = await asyncio.gather(
-                        client.describe(), client.agents(), client.accounts(), client.grants(), client.policies())
-                    return JSONResponse(dict(description, agents=agents, accounts=accounts, grants=grants, policies=policies))
+                    description, agents, accounts, grants, policies, identity = await asyncio.gather(
+                        client.describe(), client.agents(), client.accounts(), client.grants(), client.policies(), client.wallet())
+                    return JSONResponse(dict(description, wallet_did=identity["wallet_did"], profile=profile, agents=agents, accounts=accounts, grants=grants, policies=policies))
+                case "draft":
+                    return JSONResponse(await client.draft(body))
                 case "cutoff":
                     return JSONResponse(authoring.cutoff(body["local"], body["zone"]))
-                case "amount":
-                    return JSONResponse({"amount": authoring.minor_units(body["value"], body["digits"])})
                 case "validate":
                     return JSONResponse(await client.validate(body))
                 case "prepare":
@@ -201,7 +240,7 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                     return JSONResponse(present_suite(await client.simulate(body["change"], body["scenarios"])))
                 case "confirm":
                     return JSONResponse(await client.confirm(body["change"], body["review_digest"],
-                                                             confirm_delete=body.get("confirm_delete"), acknowledgements=body.get("acknowledgements", {})))
+                                                             confirm_delete=body.get("confirm_delete"), proof=body.get("proof"), acknowledgements=body.get("acknowledgements", {})))
                 case _:
                     return JSONResponse({"error": "Unknown action"}, status_code=404)
         except OwnerError as exc:
@@ -211,6 +250,8 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                                 status_code=400)
 
     async def action(request: Request) -> Response:
+        if not ready:
+            return Response(status_code=409)
         current = get_session(request)
         if current is None:
             return Response("Session expired", status_code=401)
@@ -272,6 +313,15 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
                     body = (f'<p><a href="{pages.e(url)}" target="_blank" rel="noopener noreferrer">Authorize provider</a></p>'
                             '<p>After the provider callback completes, return to Accounts and refresh.</p>')
                     return HTMLResponse(pages.page("Authorize provider", body, "accounts"))
+                case "connect-bearer":
+                    await client.add_account(get("handle"), {"type":"http_auth", "provider":get("provider"), "origin":get("origin"), "auth":{"scheme":"bearer","token":get("token")}})
+                case "mode-preview":
+                    preview = await client.verify_account(identifier)
+                    content = pages.details([("Account", identifier), ("Destination", preview["destination"]), ("Read", preview["purpose"])])
+                    content += pages.form("mode-verify", current.csrf, "", "Authorize one read", scope=pages.hidden("identifier",identifier)+pages.hidden("review_id",preview["review_id"]))
+                    return HTMLResponse(pages.page("Verify account mode", content, "accounts"))
+                case "mode-verify":
+                    await client.verify_account(identifier, get("review_id"))
                 case "add-account":
                     credential = json_object(get("credential"))
                     access = get("access", "public")
@@ -342,10 +392,17 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
 
     @asynccontextmanager
     async def lifespan(app: Starlette):
-        yield
-        await client.aclose()
+        try:
+            if expected_did and (await client.wallet())["wallet_did"] != expected_did:
+                raise RuntimeError("Wallet identity differs from the selected profile")
+            yield
+        finally:
+            if launcher:
+                await launcher.stop()
+            await client.aclose()
 
     app = Starlette(routes=[
+        Route("/setup", setup, methods=["GET", "POST"]),
         Route("/login", login, methods=["GET", "POST"]), Route("/style.css", assets), Route("/app.js", assets),
         Route("/studio.js", assets), Route("/studio/{method}", studio, methods=["POST"]),
         Route("/events", event_feed), Route("/actions/{name}", action, methods=["POST"]),
@@ -357,22 +414,67 @@ def make_app(client: OwnerClient, port: int, login_secret: str) -> Starlette:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dir", type=Path, default=Path.home() / ".signet" / "wallet")
-    parser.add_argument("--owner-url", default="http://127.0.0.1:8091")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--profile")
+    selection.add_argument("--dir", type=Path)
+    parser.add_argument("--owner-url")
+    parser.add_argument("--setup", action="store_true", help="Create or start a wallet in the explicit --dir")
+    parser.add_argument("--setup-bundle", type=Path, help="Offer a local unsigned example during development setup")
+    parser.add_argument("--agent-port", type=int, default=8090)
     parser.add_argument("--port", type=int, default=8092)
     parser.add_argument("--no-open", action="store_true", help="Print the sign-in URL without opening a browser")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
-    client = OwnerClient(wallet_dir=args.dir.expanduser(), base_url=args.owner_url)
+    root = Path.home() / ".signet"
+    expected = None
+    profile = args.profile if args.profile is not None else os.getenv("SIGNET_PROFILE")
+    if args.setup and not args.dir:
+        parser.error("choose a wallet directory explicitly with --setup --dir PATH")
+    if args.dir and profile is not None:
+        parser.error("choose --dir or a profile")
+    if args.dir is None and profile is None:
+        if os.getenv("SIGNET_DIR"):
+            args.dir = Path(os.environ["SIGNET_DIR"])
+        elif (root / "profiles/default.json").exists():
+            profile = "default"
+    if profile is not None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", profile):
+            parser.error("invalid profile")
+        try:
+            settings = json.loads((root / "profiles" / f"{profile}.json").read_text())
+            args.dir = Path(settings["directory"])
+            expected = settings.get("expected_did")
+            if (not args.dir.is_absolute()
+                    or settings.get("registry", "https://registry.signetlock.dev") != "https://registry.signetlock.dev"
+                    or settings.get("output") not in (None, "table", "json")
+                    or (expected is not None and (not isinstance(expected, str) or not expected))):
+                parser.error("invalid profile settings")
+        except (OSError, ValueError, TypeError, KeyError):
+            parser.error("unknown or invalid wallet profile")
+    launcher = None
+    if args.setup:
+        if not args.dir or profile is not None or args.owner_url or not 1 <= args.agent_port <= 65535:
+            parser.error("setup requires a local directory and valid agent port")
+        binary = shutil.which("signet")
+        if not binary:
+            parser.error("put the matching signet executable on PATH")
+        try:
+            launcher = Launcher(binary, args.dir.expanduser().absolute(), args.agent_port, args.setup_bundle)
+        except (OSError, KeyError, ValueError, TypeError):
+            parser.error("cannot preview the selected example bundle")
+    elif args.setup_bundle:
+        parser.error("--setup-bundle requires --setup")
+    client = OwnerClient(wallet_dir=(args.dir or root / "wallet").expanduser(), base_url=args.owner_url)
     secret = secrets.token_urlsafe(32)
     url = f"http://127.0.0.1:{args.port}/login#{secret}"
-    print(f"Signet Owner Companion sign-in link (single use)\n{url}", flush=True)
-    app = make_app(client, args.port, secret)
+    app = make_app(client, args.port, secret, expected, launcher, profile)
 
     class Server(uvicorn.Server):
         async def startup(self, sockets=None):
             await super().startup(sockets)
+            if self.started:
+                print(f"Signet Owner Companion sign-in link (single use)\n{url}", flush=True)
             if self.started and not args.no_open:
                 webbrowser.open_new_tab(url)
 

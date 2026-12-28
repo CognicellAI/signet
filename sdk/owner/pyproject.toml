@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "signet-owner"
 version = "0.1.0"
-description = "Loopback owner client, web companion, and approval CLI for Signet"
+description = "Local owner client and web companion for Signet"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 requires-python = ">=3.11"
@@ -13,9 +13,6 @@ dependencies = ["httpx>=0.27,<1"]
 
 [project.optional-dependencies]
 web = ["starlette>=1.3.1,<2", "uvicorn>=0.32,<1"]
-
-[project.scripts]
-signet-approve = "signet_owner.cli:main"
 
 [project.urls]
 Homepage = "https://cognicellai.github.io/signet/"

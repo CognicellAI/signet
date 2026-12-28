@@ -51,7 +51,7 @@ async def local_wallet(core, fixture):
                 await invoke_core(
                     core,
                     agent,
-                    "init",
+                    "wallet", "create",
                     "--passphrase-file",
                     str(passfile),
                     "--address",

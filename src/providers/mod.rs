@@ -151,6 +151,7 @@ impl EgressClient {
             let built = reqwest::Client::builder()
                 .no_proxy()
                 .https_only(true)
+                .retry(reqwest::retry::never())
                 .dns_resolver(didwebvh_rs::host_policy::guarded_dns_resolver())
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(10))
@@ -361,6 +362,9 @@ pub trait CapabilityAdapter: Send + Sync {
     fn provider_kind(&self) -> &str;
     fn meta(&self) -> AdapterMeta;
     fn description(&self) -> &str;
+    fn discovery_eligible(&self) -> bool {
+        self.manifest_digest().is_none()
+    }
     fn manifest_digest(&self) -> Option<&str> {
         None
     }
@@ -571,4 +575,22 @@ pub fn validate_provider_operation(
         bail!("credential provider mismatch for operation");
     }
     Ok(())
+}
+
+pub(crate) fn verification_destination(provider: &str) -> Option<&'static str> {
+    match provider {
+        "stripe" => Some(stripe::VERIFY_URL),
+        _ => None,
+    }
+}
+pub(crate) async fn verify_mode(
+    provider: &str,
+    handle: &str,
+    custody: &dyn crate::custody::CustodyBackend,
+    egress: &EgressClient,
+) -> Result<&'static str> {
+    match provider {
+        "stripe" => stripe::verify_mode(handle, custody, egress).await,
+        _ => bail!("unsupported mode check"),
+    }
 }

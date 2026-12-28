@@ -31,15 +31,3 @@ def cutoff(local: str, zone: str) -> dict:
                 "local": instant.astimezone(tz).isoformat(), "zone": zone}
     except (ZoneInfoNotFoundError, ValueError, OverflowError):
         raise ValueError("Choose an unambiguous local time and a valid IANA time zone.") from None
-
-
-def minor_units(text: str, digits: int) -> int:
-    if not 0 <= digits <= 9 or not re.fullmatch(r"[0-9]{1,19}(?:\.[0-9]+)?", text):
-        raise ValueError("Enter a positive decimal amount without separators.")
-    whole, _, fraction = text.partition(".")
-    if len(fraction) > digits:
-        raise ValueError("Too many decimal places for this unit.")
-    amount = int(whole + fraction.ljust(digits, "0"))
-    if not 0 < amount <= 2**53 - 1:
-        raise ValueError("Amount out of range for exact browser review.")
-    return amount

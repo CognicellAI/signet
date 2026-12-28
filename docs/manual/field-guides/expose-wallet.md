@@ -70,7 +70,7 @@ history="$work/history"
 mkdir "$history"
 public_url=https://your-public-host.example
 public_host=$(printf '%s' "$public_url" | cut -d/ -f3)
-wallet_did=$("$core" --dir "$wallet" init \
+wallet_did=$("$core" --dir "$wallet" wallet create \
   --address "$public_url" --service-url "$public_url/a2a")
 printf '%s\n' "$wallet_did"
 ~~~
@@ -85,7 +85,7 @@ printf '%s\n' '{"type":"s3","region":"us-east-1","endpoint":"https://s3.amazonaw
 Start the wallet in the foreground. Preserve the variables above in the terminal you use for owner commands, or set them again in a second terminal.
 
 ~~~sh
-"$core" --dir "$wallet" serve \
+"$core" --dir "$wallet" wallet start \
   --listen 127.0.0.1:8090 \
   --owner 127.0.0.1:8091 \
   --public-url "$public_url" \
@@ -118,7 +118,7 @@ stty echo
 printf '\n' >&2
 printf '%s\n' "$agent_passphrase" > "$peer/pass"
 unset agent_passphrase
-agent_did=$("$core" --dir "$peer/agent" --passphrase-file "$peer/pass" init \
+agent_did=$("$core" --dir "$peer/agent" --passphrase-file "$peer/pass" wallet create \
   --address https://field-agent.example)
 printf '%s\n' "$agent_did"
 wallet_did='paste the trusted wallet DID'
@@ -204,7 +204,7 @@ Expect `TASK_STATE_AUTH_REQUIRED`. On the owner machine, read the pending task a
 owner "$owner_api/tasks?state=TASK_STATE_AUTH_REQUIRED"
 task_id='paste the pending task ID'
 printf '%s\n' '{"credential_handle":"tunnel-demo","limit_calls":1}' > "$work/approval.json"
-signet-approve --dir "$wallet" tasks approve "$task_id" --approval "$work/approval.json" | jq '{state,id}'
+signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 approval approve "$task_id" --approval "$work/approval.json" | jq '{state,id}'
 ~~~
 
 On the caller machine run `field task "$task_id" | jq 'del(.artifact.presigned_url)'`. Expect `TASK_STATE_COMPLETED`, `method: GET` and a TTL no greater than 60 seconds. The URL demonstrates signing only. Continue with [GitHub](github-issues.md), [Linear](linear-issues.md), or [Stripe Test Mode](stripe-refunds.md) to exercise a provider.

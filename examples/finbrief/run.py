@@ -100,7 +100,7 @@ class Demo:
         else:
             directory = self.state / "agent"
             password = save(self.state / "agent.pass", nonce())
-            did = self.cli(directory, password, "init", "--address", "https://bob.example/finbrief")
+            did = self.cli(directory, password, "wallet", "create", "--address", "https://bob.example/finbrief")
             history = directory / "did.jsonl"
             app["mock_signer"] = {"dir": str(directory), "pass": password}
         app["agent_did"] = ui["agent_did"] = did
@@ -139,9 +139,9 @@ class Demo:
             owner = f"http://127.0.0.1:{owner_port}"
             directory = self.state / name
             password = save(self.state / (name + ".pass"), nonce())
-            wallet = self.cli(directory, password, "init", "--address", base if peer else f"https://{name}.example/wallet",
+            wallet = self.cli(directory, password, "wallet", "create", "--address", base if peer else f"https://{name}.example/wallet",
                               "--service-url", base + "/a2a")
-            proc = self.spawn(self.binary, "--dir", str(directory), "--passphrase-file", password, "serve",
+            proc = self.spawn(self.binary, "--dir", str(directory), "--passphrase-file", password, "wallet", "start",
                 "--listen", f"127.0.0.1:{public_port}", "--owner", f"127.0.0.1:{owner_port}",
                 "--public-url", base, "--history-dir", str(mirror), wallet_telemetry=True)
             token_file = directory / "owner.token"

@@ -9,7 +9,7 @@ Use the [Owner Companion](owner-companion.md) for browser and terminal controls 
 
 ## Storage layout and encryption
 
-Every Signet wallet directory (`--dir DIRECTORY`) requires owner-only permissions (`0700` on Unix) and stores five artifacts:
+Every Signet wallet directory (`--dir DIRECTORY`) requires owner-only permissions (`0700` on Unix) and stores these artifacts:
 
 | File / Directory | Purpose | Protection |
 | --- | --- | --- |
@@ -17,18 +17,19 @@ Every Signet wallet directory (`--dir DIRECTORY`) requires owner-only permission
 | `policy.sqlite` | Installed pack receipts, manifest digest pins, Cedar `policies`, `agents`, `operation_listings`, `grants`, `tasks`, and replay `nonces`. | Owner-only `0600` file; encrypted inside `age` on `export`. |
 | `manifests/` | Content-addressed `<manifest_sha256>.json` manifest files verified against SQLite on evaluation and dispatch. | `0700` directory, `0600` files. |
 | `did.jsonl` | Append-only `did:webvh` verifiable identity history (with `portable: true` and `nextKeyHashes` pre-rotation). | Public log served at `/.well-known/did.jsonl`. |
-| `owner.token` | Ephemeral bearer secret regenerated on each `serve` startup for the loopback Owner Control API. | `0600`; never expose outside the host. |
+| `owner.sock` | Local owner listener on Unix. | `0600` inside the private wallet directory. |
+| `owner.token` | Ephemeral bearer secret regenerated on each `wallet start` startup for the local Owner Control API. | `0600`; never expose outside the host. |
 
 ## Exposing the public A2A surface safely
 
-`signet serve` runs two separate HTTP listeners:
+`signet wallet start` runs two separate HTTP listeners:
 - **Public Agent Surface (`--listen`, default `127.0.0.1:8090`):** Serves `/.well-known/did.json`, `/.well-known/did.jsonl`, signed `/.well-known/agent-card.json`, and `POST /a2a`.
-- **Owner Control API (`--owner`, default `127.0.0.1:8091`):** Loopback-only (`Host`-validated, CSRF-protected) administrative API. **Never expose port 8091 to the public internet.**
+- **Owner Control API (`owner.sock` on Unix):** Explicit --owner enables loopback TCP (`Host`-validated, CSRF-protected) administrative API. **Never expose port 8091 to the public internet.**
 
 When placing a wallet behind an HTTPS reverse proxy or tunnel (such as nginx, Caddy, Cloudflare Tunnel, or Tailscale Funnel):
 
 ```sh
-signet --dir "$wallet" serve \
+signet --dir "$wallet" wallet start \
   --listen 127.0.0.1:8090 \
   --owner 127.0.0.1:8091 \
   --public-url https://alice-wallet.example \

@@ -4,6 +4,8 @@ pub mod custody;
 mod decisions;
 pub mod discovery;
 pub mod identity;
+#[cfg(unix)]
+pub mod local_owner;
 pub mod network;
 pub mod owner;
 pub mod owner_cli;

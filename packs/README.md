@@ -206,4 +206,4 @@ Run `cargo test --locked --all-features` to exercise signed A2A, SQLite and file
 
 ## Authenticated discovery
 
-The wallet exposes reviewed operations with disclosure-safe input schemas. Declarative input schemas containing literal enums, such as the Stripe refund manifest's currency and reason fields, remain usable with explicit invocation. They are ineligible for discovery because arbitrary manifest literals may identify private resources. The wallet preserves the reviewed schema when an operation is eligible for publication. [Discovery contract](../docs/contracts/a2a-v1.md#43-getextendedagentcard)
+Review the entire portable pack before admission. Public provider constants such as Stripe refund reasons are valid in enums. Keep credentials, private resource identifiers and owner-specific choices out of every field, including examples and descriptions. The wallet checks structure and common credential patterns. Human review must establish meaning. Installation records the admitted manifest digest. Only paired agents with a listing or qualifying grant receive the full schema. [Discovery contract](../docs/contracts/a2a-v1.md#43-getextendedagentcard)

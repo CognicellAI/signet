@@ -17,9 +17,18 @@ use std::{
 
 #[derive(Clone, Subcommand)]
 pub enum Command {
+    #[command(skip)]
+    Policies { action: PolicyAction },
+    /// Review wallet activity
+    Activity {
+        #[command(subcommand)]
+        action: ActivityAction,
+    },
     /// Wallet identity and settings snapshot
+    #[command(skip)]
     Wallet,
     /// Inspect an installed operation from its pinned manifest digest
+    #[command(skip)]
     Inspect {
         op: String,
         /// Print the plain-language authority summary instead of JSON
@@ -27,16 +36,19 @@ pub enum Command {
         plain: bool,
     },
     /// Installed packs
+    #[command(skip)]
     Packs {
         #[command(subcommand)]
         action: PackAction,
     },
     /// Connected provider accounts
+    #[command(skip)]
     Accounts {
         #[command(subcommand)]
         action: AccountAction,
     },
     /// Paired agent DIDs
+    #[command(name = "agent")]
     Agents {
         #[command(subcommand)]
         action: Option<AgentAction>,
@@ -53,25 +65,30 @@ pub enum Command {
         out: PathBuf,
     },
     /// Confirm a caller's signed connect request
+    #[command(skip)]
     Pair {
         /// Caller's connect-start output (signed request JSON)
         #[arg(long)]
         request: PathBuf,
+        confirm_did: Option<String>,
         /// Write the confirmation JSON here
         #[arg(long)]
         out: Option<PathBuf>,
     },
     /// Per-agent discovery listings
+    #[command(skip)]
     Listings {
         #[command(subcommand)]
         action: ListingAction,
     },
     /// Standing grants
+    #[command(name = "grant")]
     Grants {
         #[command(subcommand)]
         action: GrantAction,
     },
     /// Pending and completed tasks
+    #[command(name = "approval")]
     Tasks {
         #[command(subcommand)]
         action: TaskAction,
@@ -99,8 +116,15 @@ pub enum Command {
 
 #[derive(Clone, Subcommand)]
 pub enum PackAction {
+    Describe {
+        op: String,
+        #[arg(long)]
+        plain: bool,
+    },
+    #[command(name = "list")]
     Ls,
     /// Install a pack directory (or prebuilt bundle JSON file) into the running wallet
+    #[command(name = "install")]
     Add {
         /// Pack directory containing pack.json, or a prebuilt bundle file
         source: PathBuf,
@@ -113,6 +137,16 @@ pub enum PackAction {
 
 #[derive(Clone, Subcommand)]
 pub enum AccountAction {
+    Oauth {
+        file: PathBuf,
+    },
+    Describe {
+        handle: String,
+    },
+    Verify {
+        handle: String,
+    },
+    #[command(name = "list")]
     Ls,
     /// Check pinned addresses and HTTPS without sending credentials.
     ReviewNetwork {
@@ -130,8 +164,11 @@ pub enum AccountAction {
     },
     /// Seal a credential under a handle. --provider + --origin with --token,
     /// --token-file, or an interactive prompt; or pass a full credential JSON via --file.
+    #[command(name = "connect")]
     Add {
         handle: String,
+        #[arg(long, conflicts_with = "provider")]
+        name: Option<String>,
         #[arg(long)]
         provider: Option<String>,
         #[arg(long)]
@@ -151,15 +188,32 @@ pub enum AccountAction {
 
 #[derive(Clone, Subcommand)]
 pub enum AgentAction {
+    List,
+    Describe {
+        did: String,
+    },
+    Pair {
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        confirm_did: Option<String>,
+    },
+    Listing {
+        #[command(subcommand)]
+        action: ListingAction,
+    },
     /// Disconnect a paired agent and revoke its grants
-    Disconnect { did: String },
+    Disconnect {
+        did: String,
+    },
 }
 
 #[derive(Clone, Subcommand)]
 pub enum ListingAction {
-    Get {
-        did: String,
-    },
+    #[command(name = "list")]
+    Get { did: String },
     Set {
         did: String,
         operations: Vec<String>,
@@ -167,13 +221,31 @@ pub enum ListingAction {
 }
 
 #[derive(Clone, Subcommand)]
+#[allow(clippy::large_enum_variant)] // Parsed once per CLI invocation.
 pub enum GrantAction {
+    Revisions {
+        id: String,
+    },
+    Describe {
+        id: String,
+    },
+    Simulate {
+        file: PathBuf,
+    },
+    Rebind {
+        file: PathBuf,
+    },
+    #[command(name = "list")]
     Ls,
-    /// Create a standing grant from flags or a JSON file (--from <FILE|->)
+    /// Create a standing grant from flags or a JSON file (--cli-input-json <FILE|->)
     Create {
         /// Grant JSON file ("-" reads stdin); omit to construct from flags
-        #[arg(long)]
+        #[arg(long="cli-input-json",conflicts_with_all=["agent","account","op","target","calls","ttl","budget","unattended","no_call_limit","no_budget_limit","no_expiry"])]
         from: Option<String>,
+        #[arg(long, value_parser=["json-input"])]
+        generate_cli_skeleton: Option<String>,
+        #[arg(long, requires = "review_digest")]
+        proof: Option<PathBuf>,
         #[arg(long)]
         agent: Option<String>,
         #[arg(long)]
@@ -184,11 +256,11 @@ pub enum GrantAction {
         #[arg(long)]
         target: Option<String>,
         /// Maximum calls allowed on this grant
-        #[arg(long, default_value_t = 1)]
-        calls: i64,
+        #[arg(long)]
+        calls: Option<i64>,
         /// Grant lifetime (e.g. 10m, 1h, 24h, 7d, or seconds)
-        #[arg(long, default_value = "1h")]
-        ttl: String,
+        #[arg(long)]
+        ttl: Option<String>,
         /// Optional cumulative budget ceiling in manifest units
         #[arg(long)]
         budget: Option<i64>,
@@ -221,6 +293,11 @@ pub enum GrantAction {
 
 #[derive(Clone, Subcommand)]
 pub enum TaskAction {
+    Watch,
+    Describe {
+        id: String,
+    },
+    #[command(name = "list")]
     Ls {
         #[arg(long)]
         state: Option<String>,
@@ -241,7 +318,6 @@ pub enum TaskAction {
 /// Dispatch one owner-journey command against a running wallet.
 pub async fn run(
     dir: &Path,
-    _agent_dir: &Path,
     owner_url: &str,
     a2a_url: &str,
     passphrase_file: Option<PathBuf>,
@@ -265,9 +341,82 @@ pub async fn run(
         })
         .await;
     }
+    let command = match command {
+        Command::Agents {
+            action:
+                Some(AgentAction::Pair {
+                    request,
+                    out,
+                    confirm_did,
+                }),
+        } => Command::Pair {
+            request,
+            out,
+            confirm_did,
+        },
+        Command::Agents {
+            action: Some(AgentAction::Listing { action }),
+        } => Command::Listings { action },
+        Command::Packs {
+            action: PackAction::Describe { op, plain },
+        } => Command::Inspect { op, plain },
+        cmd => cmd,
+    };
+    if let Command::Invoke {
+        wallet_did,
+        agent_dir,
+        grant_id,
+        op,
+        args,
+        request_id,
+    } = command
+    {
+        return invocation::invoke(invocation::Args {
+            a2a_url: a2a_url.to_owned(),
+            wallet_did,
+            agent_dir,
+            grant_id,
+            op,
+            args,
+            request_id,
+            passphrase_file,
+        })
+        .await;
+    }
+    if matches!(
+        &command,
+        Command::Grants {
+            action: GrantAction::Create {
+                generate_cli_skeleton: Some(_),
+                ..
+            }
+        }
+    ) {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &json!({"schema_version":1,"agent_did":"<caller DID>","credential_handle":"<account>","op":"<operation>","target":{},"limit_calls":1,"expires_at":"<unix seconds>","budget_max":"<integer units>","step_up":true,"attachments":[]})
+            )?
+        );
+        return Ok(());
+    }
     let owner = OwnerClient::new(dir, owner_url)?;
+    if let Some(did) = opts().expected.as_ref() {
+        anyhow::ensure!(
+            owner.get_json("/wallet").await?["wallet_did"] == *did,
+            "profile wallet mismatch"
+        );
+    }
     match command {
         Command::PairStart { .. } => unreachable!("handled above"),
+        Command::Policies { action } => owner.policies(action).await?,
+        Command::Activity { action } => {
+            let all = owner.get_json("/events/recent").await?;
+            match action {
+                ActivityAction::List => print_json(&all),
+                ActivityAction::Describe { id } => select(&all, "events", "seq", &id)?,
+            }
+        }
         Command::Wallet => print_json(&owner.get_json("/wallet").await?),
         Command::Inspect { op, plain } => {
             let summary = owner
@@ -285,6 +434,7 @@ pub async fn run(
             }
         }
         Command::Packs { action } => match action {
+            PackAction::Describe { .. } => unreachable!(),
             PackAction::Ls => print_json(&owner.get_json("/packs").await?),
             PackAction::Add {
                 source,
@@ -298,6 +448,22 @@ pub async fn run(
             }
         },
         Command::Accounts { action } => match action {
+            AccountAction::Oauth { file } => print_json(
+                &owner
+                    .send_json(
+                        reqwest::Method::POST,
+                        "/oauth/start",
+                        &read_document(&file)?,
+                    )
+                    .await?,
+            ),
+            AccountAction::Describe { handle } => select(
+                &owner.get_json("/accounts").await?,
+                "accounts",
+                "handle",
+                &handle,
+            )?,
+            AccountAction::Verify { handle } => owner.verify_account(&handle).await?,
             AccountAction::Ls => print_json(&owner.get_json("/accounts").await?),
             AccountAction::ReviewNetwork { handle } => print_json(
                 &owner
@@ -328,26 +494,61 @@ pub async fn run(
             ),
             AccountAction::Add {
                 handle,
+                name,
                 provider,
                 origin,
                 token,
                 token_file,
                 file,
             } => {
+                let (handle, provider) = match name {
+                    Some(name) => (name, Some(handle)),
+                    None => (handle, provider),
+                };
                 let credential = if let Some(file) = file {
                     serde_json::from_slice(&std::fs::read(file)?)?
                 } else {
                     let provider = provider.context("--provider required (or pass --file)")?;
-                    let origin = origin.context("--origin required (or pass --file)")?;
+                    let origin = match origin {
+                        Some(v) => v,
+                        None => {
+                            let desc = owner.get_json("/authorization/describe").await?;
+                            let mut origins = std::collections::BTreeSet::new();
+                            for op in desc["operations"].as_array().context("operations")? {
+                                if op["provider"] == provider
+                                    && let Some(v) = op["inspection"]["upstream"]["origin"].as_str()
+                                {
+                                    origins.insert(v);
+                                }
+                            }
+                            anyhow::ensure!(
+                                origins.len() == 1,
+                                "specify --origin for this provider"
+                            );
+                            let selected = origins.first().unwrap().to_string();
+                            confirm(&format!(
+                                "Seal {provider} credential for {}",
+                                json!(selected)
+                            ))?;
+                            selected
+                        }
+                    };
                     let secret = match (token, token_file) {
                         (Some(t), _) => t,
                         (None, Some(path)) => std::fs::read_to_string(&path)
                             .with_context(|| format!("reading {}", path.display()))?
                             .trim()
                             .to_owned(),
-                        (None, None) => rpassword::prompt_password("Bearer token: ")?
-                            .trim()
-                            .to_owned(),
+                        (None, None) => {
+                            use std::io::IsTerminal;
+                            anyhow::ensure!(
+                                !opts().quiet && std::io::stdin().is_terminal(),
+                                "provide --token-file"
+                            );
+                            rpassword::prompt_password("Bearer token: ")?
+                                .trim()
+                                .to_owned()
+                        }
                     };
                     anyhow::ensure!(!secret.is_empty(), "empty bearer token");
                     json!({
@@ -380,7 +581,11 @@ pub async fn run(
             }
         },
         Command::Agents { action } => match action {
-            None => print_json(&owner.get_json("/agents").await?),
+            Some(AgentAction::Describe { did }) => {
+                select(&owner.get_json("/agents").await?, "agents", "did", &did)?
+            }
+            Some(AgentAction::Pair { .. } | AgentAction::Listing { .. }) => unreachable!(),
+            None | Some(AgentAction::List) => print_json(&owner.get_json("/agents").await?),
             Some(AgentAction::Disconnect { did }) => {
                 print_json(
                     &owner
@@ -393,12 +598,21 @@ pub async fn run(
                 );
             }
         },
-        Command::Pair { request, out } => {
+        Command::Pair {
+            request,
+            out,
+            confirm_did,
+        } => {
             let request: Value = serde_json::from_slice(&std::fs::read(&request)?)?;
             let inspection = owner
                 .send_json(reqwest::Method::POST, "/connect/inspect", &request)
                 .await?;
-            print_json(&inspection);
+            eprintln!("{}", serde_json::to_string_pretty(&inspection)?);
+            if let Some(did) = confirm_did {
+                anyhow::ensure!(inspection["agent_did"] == did, "caller identity mismatch");
+            } else {
+                confirm("Pair this caller")?;
+            }
             let confirmation = owner
                 .send_json(reqwest::Method::POST, "/connect/confirm", &request)
                 .await?;
@@ -414,6 +628,19 @@ pub async fn run(
                     .await?,
             ),
             ListingAction::Set { did, operations } => {
+                use std::io::IsTerminal;
+                if !opts().quiet && std::io::stdin().is_terminal() {
+                    let old = owner
+                        .get_json(&format!("/agents/{did}/operation-listings"))
+                        .await?;
+                    eprintln!(
+                        "Caller {}\nCurrent listings {}\nReplacement listings {}",
+                        json!(did),
+                        old["operations"],
+                        json!(operations)
+                    );
+                    confirm("Replace listings (existing grants remain active)")?;
+                }
                 print_json(
                     &owner
                         .send_json(
@@ -426,9 +653,25 @@ pub async fn run(
             }
         },
         Command::Grants { action } => match action {
+            GrantAction::Revisions { id } => print_json(
+                &owner
+                    .get_json(&format!("/grants/{}/revisions", percent_encode(&id)))
+                    .await?,
+            ),
+            GrantAction::Describe { id } => {
+                select(&owner.get_json("/grants").await?, "grants", "id", &id)?
+            }
+            GrantAction::Simulate { file } => owner.simulate(&file).await?,
+            GrantAction::Rebind { file } => print_json(
+                &owner
+                    .review(json!({"rebind":read_document(&file)?}))
+                    .await?,
+            ),
             GrantAction::Ls => print_json(&owner.get_json("/grants").await?),
             GrantAction::Create {
                 from,
+                generate_cli_skeleton: _,
+                proof,
                 agent,
                 account,
                 op,
@@ -444,8 +687,28 @@ pub async fn run(
                 review_digest,
                 prepare,
             } => {
+                if from.is_none()
+                    && agent.is_none()
+                    && account.is_none()
+                    && op.is_none()
+                    && target.is_none()
+                    && !prepare
+                {
+                    anyhow::ensure!(
+                        calls.is_none()
+                            && ttl.is_none()
+                            && !no_call_limit
+                            && !no_expiry
+                            && budget.is_none()
+                            && !no_budget_limit
+                            && !unattended,
+                        "supply the full grant or use the guide"
+                    );
+                    return owner.guide().await;
+                }
                 let from_document = from.is_some();
-                let grant: Value = if let Some(from) = from {
+                let mut grant: Value = if let Some(from) = from {
+                    let from = from.strip_prefix("file://").unwrap_or(&from);
                     if from == "-" {
                         let mut buffer = String::new();
                         std::io::stdin().read_to_string(&mut buffer)?;
@@ -454,43 +717,84 @@ pub async fn run(
                         crate::policy::read_owner_document(&std::fs::read(from)?)?
                     }
                 } else {
-                    let agent_did = agent.context("--agent required (or pass --from)")?;
-                    let handle = account.context("--account required (or pass --from)")?;
-                    let op = op.context("--op required (or pass --from)")?;
-                    let target =
-                        read_json_arg(&target.context("--target JSON required (or pass --from)")?)?;
+                    let agent_did = agent.context("--agent required (or pass --cli-input-json)")?;
+                    let handle =
+                        account.context("--account required (or pass --cli-input-json)")?;
+                    let op = op.context("--op required (or pass --cli-input-json)")?;
+                    let target = read_json_arg(
+                        &target.context("--target JSON required (or pass --cli-input-json)")?,
+                    )?;
                     let expires_at = if no_expiry {
                         None
                     } else {
                         Some(
                             identity::now()
-                                .checked_add(parse_ttl_secs(&ttl)?)
+                                .checked_add(parse_ttl_secs(
+                                    ttl.as_deref().context("supply --ttl or --no-expiry")?,
+                                )?)
                                 .context("invalid cutoff")?,
                         )
                     };
+                    anyhow::ensure!(
+                        no_call_limit || calls.is_some(),
+                        "supply --calls or --no-call-limit"
+                    );
                     let doc = json!({
                         "agent_did": agent_did,
                         "credential_handle": handle,
                         "op": op,
                         "target": target,
-                        "limit_calls": (!no_call_limit).then_some(calls), "budget_max":budget,
+                        "limit_calls": calls, "budget_max":budget,
                         "expires_at": expires_at,
                         "step_up": !unattended,
                     });
                     doc
                 };
+                if let Some(version) = grant
+                    .as_object_mut()
+                    .and_then(|g| g.remove("schema_version"))
+                {
+                    anyhow::ensure!(version == 1, "unsupported grant input schema version");
+                }
                 let change = json!({"grant":grant});
+                use std::io::IsTerminal;
+                if !from_document && !no_budget_limit && budget.is_none() {
+                    let metadata = owner.get_json("/authorization/describe").await?;
+                    let operations = metadata["operations"]
+                        .as_array()
+                        .context("operation metadata unavailable")?;
+                    let spec = operations
+                        .iter()
+                        .find(|item| item["operation"] == change["grant"]["op"])
+                        .context("unknown operation")?;
+                    anyhow::ensure!(
+                        spec["meta"]["budget_field"].is_null(),
+                        "supply --budget or explicitly choose --no-budget-limit"
+                    );
+                }
+                if !prepare
+                    && review_digest.is_none()
+                    && !opts().quiet
+                    && std::io::stdin().is_terminal()
+                {
+                    let result = owner.review(change).await?;
+                    print_json(&result["issued"]);
+                    return Ok(());
+                }
                 if let Some(digest) = review_digest {
                     let response = owner
                         .send_json(
                             reqwest::Method::POST,
                             "/authorization/confirm",
-                            &json!({"change":change,"review_digest":digest,"acknowledgements":if acknowledge.is_empty(){json!({})}else{json!({"0":acknowledge})}}),
+                            &json!({"change":change,"review_digest":digest,"proof":proof.as_deref().map(read_document).transpose()?,"acknowledgements":if acknowledge.is_empty(){json!({})}else{json!({"0":acknowledge})}}),
                         )
                         .await?;
-                    print_json(&response["issued"]);
+                    if response["recovered"] == true || response.get("receipt").is_some() {
+                        print_json(&response);
+                    } else {
+                        print_json(&response["issued"]);
+                    }
                 } else {
-                    use std::io::IsTerminal;
                     let review = owner
                         .send_json(reqwest::Method::POST, "/authorization/prepare", &change)
                         .await?;
@@ -510,37 +814,10 @@ pub async fn run(
                         print_json(&review);
                         return Ok(());
                     }
-                    if !std::io::stdin().is_terminal() {
-                        print_json(&review);
-                        anyhow::bail!(
-                            "No grant created. Review the result and submit change.grant via --from with --review-digest"
-                        );
-                    }
-                    eprintln!(
-                        "{}\nGive access? [y/N]",
-                        serde_json::to_string_pretty(&review)?
+                    print_json(&review);
+                    bail!(
+                        "No grant created. Review change.grant and supply --cli-input-json and --review-digest"
                     );
-                    let mut line = String::new();
-                    std::io::stdin().read_line(&mut line)?;
-                    if line.trim().eq_ignore_ascii_case("y") {
-                        for dimension in required.values().filter_map(Value::as_array).flatten() {
-                            eprintln!("Type {dimension} without quotes to acknowledge this limit");
-                            line.clear();
-                            std::io::stdin().read_line(&mut line)?;
-                            if dimension.as_str() != Some(line.trim()) {
-                                bail!("Unlimited access declined");
-                            }
-                        }
-                        let confirmation = json!({"change":change,"review_digest":review["review_digest"],"acknowledgements":required});
-                        let response = owner
-                            .send_json(
-                                reqwest::Method::POST,
-                                "/authorization/confirm",
-                                &confirmation,
-                            )
-                            .await?;
-                        print_json(&response["issued"]);
-                    }
                 }
             }
             GrantAction::Revoke { grant_id } => {
@@ -556,6 +833,12 @@ pub async fn run(
             }
         },
         Command::Tasks { action } => match action {
+            TaskAction::Describe { id } => print_json(
+                &owner
+                    .get_json(&format!("/tasks/{}", percent_encode(&id)))
+                    .await?,
+            ),
+            TaskAction::Watch => owner.watch().await?,
             TaskAction::Ls { state, iss } => {
                 let mut query = String::new();
                 if let Some(state) = &state {
@@ -594,36 +877,78 @@ pub async fn run(
                 );
             }
         },
-        Command::Invoke {
-            wallet_did,
-            agent_dir,
-            grant_id,
-            op,
-            args,
-            request_id,
-        } => {
-            invocation::invoke(invocation::Args {
-                a2a_url: a2a_url.to_owned(),
-                owner_url: owner_url.to_owned(),
-                owner_token: owner.token.clone(),
-                wallet_did,
-                agent_dir: agent_dir.to_path_buf(),
-                grant_id,
-                op,
-                args,
-                request_id,
-                passphrase_file,
-            })
-            .await?;
-        }
+        Command::Invoke { .. } => unreachable!(),
     }
     Ok(())
 }
 
-fn print_json(value: &Value) {
+mod workflow;
+use workflow::*;
+pub use workflow::{ActivityAction, PolicyAction, options};
+#[derive(Debug)]
+pub(crate) struct OwnerStatus(pub u16);
+impl std::fmt::Display for OwnerStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "owner request failed ({})", self.0)
+    }
+}
+impl std::error::Error for OwnerStatus {}
+
+pub fn failure_code(error: &anyhow::Error) -> (i32, &'static str) {
+    #[cfg(unix)]
+    if error.is::<hyper::Error>() {
+        return (6, "unknown_outcome");
+    }
+    let http = error.downcast_ref::<reqwest::Error>();
+    if http
+        .and_then(reqwest::Error::url)
+        .and_then(url::Url::host_str)
+        == Some("registry.signetlock.dev")
+    {
+        return (7, "registry_unavailable");
+    }
+    let status = error
+        .downcast_ref::<OwnerStatus>()
+        .map(|s| s.0)
+        .or_else(|| http.and_then(|e| e.status()).map(|v| v.as_u16()));
+    match status {
+        Some(401 | 403) => (5, "denied"),
+        Some(409 | 412) => (4, "stale_review"),
+        Some(500..=599) => (6, "unknown_outcome"),
+        _ if http.is_some_and(reqwest::Error::is_connect) || error.is::<OwnerUnavailable>() => {
+            (3, "wallet_unavailable")
+        }
+        _ if error.is::<tokio::time::error::Elapsed>()
+            || http.is_some_and(|e| e.is_timeout() || e.is_body() || e.is_decode()) =>
+        {
+            (6, "unknown_outcome")
+        }
+        _ => (2, "invalid_input"),
+    }
+}
+#[derive(Debug)]
+pub(crate) struct OwnerUnavailable;
+impl std::fmt::Display for OwnerUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("owner endpoint unavailable")
+    }
+}
+
+pub fn print_json(value: &Value) {
+    if opts().table {
+        return render(value);
+    }
     println!(
         "{}",
-        serde_json::to_string_pretty(value).expect("serializable")
+        serde_json::to_string_pretty(&match value {
+            Value::Object(map) if !map.contains_key("schema_version") => {
+                let mut result = value.clone();
+                result["schema_version"] = json!(1);
+                result
+            }
+            _ => value.clone(),
+        })
+        .expect("serializable")
     );
 }
 
@@ -656,6 +981,7 @@ fn parse_ttl_secs(raw: &str) -> Result<i64> {
 }
 
 struct OwnerClient {
+    dir: PathBuf,
     http: reqwest::Client,
     base: String,
     token: String,
@@ -663,11 +989,25 @@ struct OwnerClient {
 
 impl OwnerClient {
     fn new(dir: &Path, base: &str) -> Result<Self> {
+        if !base.is_empty() {
+            let url = url::Url::parse(base)?;
+            anyhow::ensure!(
+                url.scheme() == "http"
+                    && matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
+                    && url.path().trim_end_matches('/') == "/api/v1"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none(),
+                "expected loopback owner API"
+            );
+        }
         let path = dir.join("owner.token");
         let token = std::fs::read_to_string(&path)
+            .context(OwnerUnavailable)
             .with_context(|| {
                 format!(
-                    "reading {} (start the wallet with `serve` first)",
+                    "reading {} (start the wallet with `signet wallet start` first)",
                     path.display()
                 )
             })?
@@ -675,7 +1015,11 @@ impl OwnerClient {
             .to_owned();
         anyhow::ensure!(!token.is_empty(), "{} is empty", path.display());
         Ok(Self {
-            http: reqwest::Client::builder().no_proxy().build()?,
+            dir: dir.to_owned(),
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .build()?,
             base: base.trim_end_matches('/').to_owned(),
             token,
         })
@@ -689,6 +1033,14 @@ impl OwnerClient {
     }
 
     async fn get_json(&self, path: &str) -> Result<Value> {
+        #[cfg(unix)]
+        if self.base.is_empty() {
+            return tokio::time::timeout(
+                Duration::from_secs(30),
+                crate::local_owner::send(&self.dir, &self.token, reqwest::Method::GET, path, None),
+            )
+            .await?;
+        }
         Ok(self
             .request(reqwest::Method::GET, path)
             .send()
@@ -699,6 +1051,14 @@ impl OwnerClient {
     }
 
     async fn send_json(&self, method: reqwest::Method, path: &str, body: &Value) -> Result<Value> {
+        #[cfg(unix)]
+        if self.base.is_empty() {
+            return tokio::time::timeout(
+                Duration::from_secs(30),
+                crate::local_owner::send(&self.dir, &self.token, method, path, Some(body)),
+            )
+            .await?;
+        }
         let response = self
             .request(method, path)
             .json(body)
@@ -722,15 +1082,7 @@ impl OwnerClient {
         allow_unsigned: bool,
     ) -> Result<Value> {
         let bundle = if source.is_dir() {
-            let index: Value = serde_json::from_slice(&std::fs::read(source.join("pack.json"))?)?;
-            let mut manifests = serde_json::Map::new();
-            for entry in index["operations"].as_array().context("pack operations")? {
-                let file = entry["file"].as_str().context("missing file")?;
-                let raw: Value = serde_json::from_slice(&std::fs::read(source.join(file))?)?;
-                manifests.insert(file.to_owned(), raw);
-            }
-            let mut bundle =
-                json!({"bundle": {"index": index, "manifests": Value::Object(manifests)}});
+            let mut bundle = json!({"bundle": crate::packs::Bundle::from_dir(source)?});
             if allow_unsigned {
                 bundle["allow_unsigned"] = json!(true);
             }
@@ -739,7 +1091,7 @@ impl OwnerClient {
             }
             bundle
         } else {
-            serde_json::from_slice(&std::fs::read(source)?)?
+            crate::packs::strict_json(&std::fs::read(source)?)?
         };
         self.send_json(reqwest::Method::POST, "/packs", &bundle)
             .await
@@ -799,15 +1151,12 @@ pub async fn pair_start(args: pair_start::Args) -> Result<()> {
     Ok(())
 }
 
-/// Signed agent invocation over the public A2A surface, with owner-store
-/// result recovery by stable request ID.
+/// Signed invocation uses only the caller identity and public A2A response.
 pub mod invocation {
     use super::*;
 
     pub struct Args {
         pub a2a_url: String,
-        pub owner_url: String,
-        pub owner_token: String,
         pub wallet_did: String,
         pub agent_dir: PathBuf,
         pub grant_id: String,
@@ -860,7 +1209,10 @@ pub mod invocation {
         let proof = agent
             .sign(REQUEST_PROOF_TYP, &serde_json::to_value(claims)?)
             .await?;
-        let http = reqwest::Client::builder().no_proxy().build()?;
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()?;
         let response: Value = http
             .post(&args.a2a_url)
             .header("Content-Type", "application/a2a+json")
@@ -884,69 +1236,16 @@ pub mod invocation {
                 print_json(&json!({
                     "state": state,
                     "task_id": task_id,
-                    "hint": format!(
-                        "approve with: signet-owner --dir <wallet> tasks approve {task_id}\nthen re-run this exact command (same --request-id) to recover the result"
-                    )
+                    "hint": "Wait for an owner decision, then poll this task with the caller identity."
                 }));
             }
             "TASK_STATE_COMPLETED" => {
-                let tasks: Value = http
-                    .get(format!(
-                        "{}/tasks?iss={}",
-                        args.owner_url.trim_end_matches('/'),
-                        percent_encode(&agent.did)
-                    ))
-                    .header("Authorization", format!("Bearer {}", args.owner_token))
-                    .timeout(Duration::from_secs(30))
-                    .send()
-                    .await?
-                    .json()
-                    .await?;
-                let record = tasks["tasks"]
-                    .as_array()
-                    .and_then(|list| list.iter().find(|t| t["request_id"] == json!(request_id)))
-                    .cloned()
-                    .context("completed task not found in owner store")?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "state": record["state"],
-                        "artifact": record["artifact"],
-                        "task_id": record["id"],
-                        "grant_id": record["grant_id"],
-                    }))?
+                let task = &response["result"]["task"];
+                print_json(
+                    &json!({"state":state,"artifact":task["artifacts"][0]["parts"][0]["data"],"task_id":task["id"],"grant_id":args.grant_id}),
                 );
             }
-            other => {
-                let detail = response["error"]["message"].as_str().map(str::to_owned);
-                let detail = match detail {
-                    Some(d) if !d.is_empty() => d,
-                    _ => {
-                        let tasks: Value = http
-                            .get(format!(
-                                "{}/tasks?iss={}",
-                                args.owner_url.trim_end_matches('/'),
-                                percent_encode(&agent.did)
-                            ))
-                            .header("Authorization", format!("Bearer {}", args.owner_token))
-                            .timeout(Duration::from_secs(30))
-                            .send()
-                            .await?
-                            .json()
-                            .await?;
-                        tasks["tasks"]
-                            .as_array()
-                            .and_then(|list| {
-                                list.iter()
-                                    .find(|t| t["request_id"] == json!(request_id))
-                                    .and_then(|t| t["error"].as_str())
-                                    .map(str::to_owned)
-                            })
-                            .unwrap_or_else(|| response.to_string())
-                    }
-                };
-                bail!("task state {other}: {detail}");
-            }
+            other => bail!("task state {other}"),
         }
         Ok(())
     }

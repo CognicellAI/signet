@@ -440,3 +440,24 @@ impl StripeRefundAdapter {
         Ok((req, call))
     }
 }
+
+pub(super) const VERIFY_URL: &str = "https://api.stripe.com/v1/balance";
+pub(super) async fn verify_mode(
+    handle: &str,
+    custody: &dyn CustodyBackend,
+    egress: &EgressClient,
+) -> Result<&'static str> {
+    let mut req = egress.client().get(VERIFY_URL).build()?;
+    custody
+        .inject_http_auth(handle, "stripe", "bearer", &mut req, egress)
+        .await?;
+    let response = egress.send_preflight(req).await?;
+    ensure!(response.status().is_success(), "mode check unavailable");
+    let value = super::bounded_json(response).await?;
+    ensure!(value["object"] == "balance", "unexpected mode response");
+    match value["livemode"].as_bool() {
+        Some(false) => Ok("sandbox"),
+        Some(true) => Ok("live"),
+        None => bail!("missing mode"),
+    }
+}

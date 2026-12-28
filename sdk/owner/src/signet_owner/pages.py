@@ -206,7 +206,9 @@ async def accounts_page(client: OwnerClient, csrf: str, did: str) -> str:
     cards = "".join(
         f'<article><h2>{e(account["handle"])}</h2><p>{e(account["provider"])}</p>'
         f'<p>{e(", ".join(account["operations"]))}</p><p>Removal revokes this account’s linked grants.</p>'
-        f'{network_controls(account, csrf)}'
+        f'<p>Mode · {e(account.get("verification", {}).get("mode", "unknown"))}</p>'
+        + form("mode-preview", csrf, "", "Review mode check", scope=hidden("identifier",account["handle"]))
+        + f'{network_controls(account, csrf)}'
         f'{destructive("delete-account", csrf, account["handle"], "Remove account")}</article>'
         for account in accounts
     )
@@ -221,7 +223,9 @@ async def accounts_page(client: OwnerClient, csrf: str, did: str) -> str:
         + checkbox("oauth20_token_redirect_uri", "Include redirect URI in token exchange")
     )
     return (
-        cards + '<h2>Connect OAuth account</h2>' + form("oauth", csrf, oauth, "Start OAuth")
+        cards + '<h2>Connect a bearer account</h2>'
+        + form("connect-bearer", csrf, field("handle","Account handle",required=True) + field("provider","Provider",required=True) + field("origin","HTTPS origin",required=True) + field("token","API token",kind="password",required=True),"Seal credential")
+        + '<h2>Connect OAuth account</h2>'  + form("oauth", csrf, oauth, "Start OAuth")
         + '<details><summary>Seal a provider credential</summary>'
         + form("add-account", csrf, field("handle", "Account handle", required=True)
                + textarea("credential", "Provider credential JSON", required=True)

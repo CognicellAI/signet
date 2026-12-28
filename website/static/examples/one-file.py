@@ -45,8 +45,8 @@ def demo(signet, root):
     public = f"127.0.0.1:{port()}"
     owner = f"127.0.0.1:{port()}"
     endpoint = f"http://{public}/a2a"
-    did = cli(wallet, "init", "--address", "https://demo-wallet.example", "--service-url", endpoint)
-    caller = cli(agent, "init", "--address", "https://demo-agent.example")
+    did = cli(wallet, "wallet", "create", "--address", "https://demo-wallet.example", "--service-url", endpoint)
+    caller = cli(agent, "wallet", "create", "--address", "https://demo-agent.example")
     (root / cli(agent, "history-name", caller)).write_bytes((agent / "did.jsonl").read_bytes())
 
     def request(url, raw, headers):
@@ -92,7 +92,7 @@ def demo(signet, root):
     proc = subprocess.Popen(
         [
             str(signet), "--dir", str(wallet), "--passphrase-file", str(password),
-            "serve", "--listen", public, "--owner", owner, "--public-url", f"http://{public}",
+            "wallet", "start", "--listen", public, "--owner", owner, "--public-url", f"http://{public}",
             "--history-dir", str(root),
         ],
         stdout=subprocess.DEVNULL,

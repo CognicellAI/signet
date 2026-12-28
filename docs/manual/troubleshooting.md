@@ -19,7 +19,7 @@ Start with the `wallet_did`, `agent_did`, `request_id`, and `task_id` (if create
 | `400 / -32602` (`SendMessage requires a structured JSON DataPart`) | A chat wrapper sent a `TextPart` instead of Signet's JSON `DataPart` (`{"data": {...}}`), or passed an out-of-range/fractional float (`1.5`) for an `integer` field. |
 | `400 / -32004` on `SubscribeToTask` | Task is already terminal (`COMPLETED`, `FAILED`, `CANCELED`, `REJECTED`). Call `GetTask` instead. |
 | `429 / -32029` | IP rate limit (120 req/10s), denial cooldown, or `> 5` pending `TASK_STATE_AUTH_REQUIRED` tasks for this agent. |
-| Agent sees an empty catalog on `GetExtendedAgentCard` | Confirm pairing, check `GET /api/v1/agents/{did}/operation-listings`, and verify the operation is `discovery_safe` (`input_schema` has no literal `enum`s and description `<= 256` chars). |
+| Agent sees an empty catalog on `GetExtendedAgentCard` | Confirm pairing, an explicit listing or applicable grant, and the current pack admission. Legacy enum manifests need a reviewed pack reinstall. Check the DID service matches the signed endpoint. |
 | `TASK_STATE_FAILED` with `outcome_unknown` | The request reached the upstream provider, then errored/timed out or failed output schema validation. Signet kept the call/budget reservation—reconcile at the provider before sending a new `request_id`. |
 | Artifact returns `{"expired": true}` | A `TargetEnforced` link passed `artifact_expires_at`. Signet never silently re-mints on `GetTask`; submit a new `request_id`. |
 | Signed pack install fails (`400` / `409`) | Verify `--publisher` / `expected_publisher` matches `pack.json`, `version` is not a downgrade, `--history-dir` has `<sha256(did)>.jsonl` (if configured), and total manifests `<= 128`. |

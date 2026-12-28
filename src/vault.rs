@@ -294,6 +294,21 @@ pub fn read_pass(path: Option<&Path>) -> Result<SecretString> {
         }
         None => Zeroizing::new(rpassword::prompt_password("Wallet passphrase: ")?),
     };
+    checked_pass(&text)
+}
+
+/// Accept a passphrase over a dedicated pipe from a local launcher.
+pub fn read_pass_pipe() -> Result<SecretString> {
+    use std::io::{IsTerminal, Read};
+    let input = std::io::stdin();
+    ensure!(!input.is_terminal(), "passphrase pipe required");
+    let mut text = Zeroizing::new(String::new());
+    input.lock().take(4097).read_to_string(&mut text)?;
+    ensure!(text.len() <= 4096, "passphrase too long");
+    checked_pass(&text)
+}
+
+fn checked_pass(text: &str) -> Result<SecretString> {
     let phrase = text.trim_end_matches(['\r', '\n']);
     ensure!(
         phrase.len() >= 15,

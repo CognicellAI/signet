@@ -1,13 +1,13 @@
 {
   "pack_id": "stripe",
-  "version": 1,
+  "version": 2,
   "publisher_did": null,
   "operations": [
     {
       "op": "stripe.refund.create.v1",
       "manifest_sha256": "1a65289e0b3b624bfc66f486cbee33136b5fe8ad84c37604321ec1d920575989",
       "file": "stripe.refund.create.v1.json",
-      "discovery_safe": false
+      "discovery_safe": true
     }
   ]
 }

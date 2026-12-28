@@ -27,7 +27,7 @@ The terminal plays the wallet owner in this example. It exercises the actual Con
 - When a task returns `TASK_STATE_AUTH_REQUIRED`, surface the wallet approval and retain the task ID. Retrieve it with `get_task()` or consume `subscribe()` to observe its updates. `TaskOutcome` carries the wire state, task and context IDs, artifact, and any reason.
 - A governed host can supply its own `A2aTransport`. It must return the digest of the final request authenticated by the wallet, including if a signing gateway serializes it again. The application or an authorized signer still signs Connect separately.
 
-`signet init --agent-jwk-stdin` supports provisioning a fresh standalone identity with an existing Ed25519 key. Pass the private JWK on stdin and supply a private passphrase file. The CLI seals a copy in the agent directory and writes the public DID log. The Python signer can reuse its original key in process.
+`signet wallet create --agent-jwk-stdin` supports provisioning a fresh standalone identity with an existing Ed25519 key. Pass the private JWK on stdin and supply a private passphrase file. The CLI seals a copy in the agent directory and writes the public DID log. The Python signer can reuse its original key in process.
 
 ## Reproduce interoperability checks
 

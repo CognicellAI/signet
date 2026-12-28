@@ -12,6 +12,12 @@ keywords = ["a2a", "did", "wallet", "agent", "authorization"]
 categories = ["cryptography", "authentication", "web-programming"]
 publish = false
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+hyper = { version = "1", features = ["client","http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+
 [dependencies]
 age = "0.13"
 anyhow = "1"
@@ -46,6 +52,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tower = { version = "0.5", features = ["limit"] }
 url = "2"
 zeroize = { version = "1", features = ["derive", "serde"] }
+clap_complete = "4"
 
 [profile.dev]
 debug = 0

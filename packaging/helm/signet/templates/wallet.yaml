@@ -38,7 +38,7 @@ spec:
                 test "$(cat /data/origin)" = "$PUBLIC_HOST"
               else
                 test ! -e /data/wallet
-                signet --dir /data/wallet --passphrase-file /private/passphrase init --address "https://$PUBLIC_HOST" --service-url "https://$PUBLIC_HOST/a2a"
+                signet --dir /data/wallet --passphrase-file /private/passphrase wallet create --address "https://$PUBLIC_HOST" --service-url "https://$PUBLIC_HOST/a2a"
                 echo "$PUBLIC_HOST" > /data/origin
               fi
           env:
@@ -53,7 +53,7 @@ spec:
       containers:
         - name: wallet
           image: {{ .Values.image | quote }}
-          args: ["--dir", "/data/wallet", "--passphrase-file", "/private/passphrase", "serve", "--listen", "127.0.0.1:8090", "--owner", "127.0.0.1:8091", "--public-url", "https://{{ .Values.publicHost }}", "--allowed-host", "{{ .Values.publicHost }},127.0.0.1:8090"]
+          args: ["--dir", "/data/wallet", "--passphrase-file", "/private/passphrase", "wallet", "start", "--listen", "127.0.0.1:8090", "--owner", "127.0.0.1:8091", "--public-url", "https://{{ .Values.publicHost }}", "--allowed-host", "{{ .Values.publicHost }},127.0.0.1:8090"]
           volumeMounts:
             - {name: data, mountPath: /data}
             - {name: private, mountPath: /private, readOnly: true}

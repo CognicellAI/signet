@@ -57,8 +57,13 @@ def segment(value: str) -> str:
 class OwnerClient:
     def __init__(
         self, token: str | None = None, *, wallet_dir: Path | None = None,
-        base_url: str = "http://127.0.0.1:8091", transport: httpx.AsyncBaseTransport | None = None,
+        base_url: str | None = None, transport: httpx.AsyncBaseTransport | None = None,
     ):
+        if base_url is None:
+            if wallet_dir is not None and transport is None:
+                from .local_transport import LocalTransport
+                transport = LocalTransport(wallet_dir)
+            base_url = "http://127.0.0.1:8091"
         url = urlsplit(base_url)
         if (
             url.scheme != "http" or url.hostname not in {"localhost", "127.0.0.1", "::1"}
@@ -131,6 +136,12 @@ class OwnerClient:
     async def _json(self, method: str, path: str, **kwargs: Any) -> Any:
         return (await self._request(method, path, **kwargs)).json()
 
+    async def verify_account(self, handle: str, review_id: str | None = None) -> dict:
+        return await self._json("POST", f"accounts/{segment(handle)}/verify", body={"review_id": review_id} if review_id else {})
+
+    async def draft(self, draft: dict) -> dict:
+        return await self._json("POST", "authorization/draft", body=draft)
+
     async def wallet(self) -> m.Wallet:
         return await self._json("GET", "wallet")
 
@@ -158,10 +169,11 @@ class OwnerClient:
     async def simulate(self, change: m.Document, scenarios: list[m.Document]) -> m.Document:
         return await self._json("POST", "policies/simulate", body={"change": change, "scenarios": scenarios})
 
-    async def confirm(self, change: m.Document, review_digest: str, *, confirm_delete: str | None = None, acknowledgements: dict[str, list[str]] | None = None) -> m.Document:
+    async def confirm(self, change: m.Document, review_digest: str, *, confirm_delete: str | None = None, acknowledgements: dict[str, list[str]] | None = None, proof: dict | None = None) -> m.Document:
         if not review_digest:
             raise ValueError("Supply the reviewed digest")
         return await self._json("POST", "authorization/confirm", body={
+            **({"proof": proof} if proof is not None else {}),
             "change": change, "review_digest": review_digest, "confirm_delete": confirm_delete,
             "acknowledgements": acknowledgements if acknowledgements is not None else {},
         })
