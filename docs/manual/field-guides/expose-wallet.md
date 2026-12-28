@@ -78,7 +78,8 @@ printf '%s\n' "$wallet_did"
 For a provider exercise, install the manifests and offline credentials from its guide before you serve. For the tunnel-only exercise, seal dummy S3 signing material while the wallet is stopped. The presigning operation runs locally and the dummy keys have no AWS authority.
 
 ~~~sh
-printf '%s\n' '{"type":"s3","region":"us-east-1","endpoint":"https://s3.amazonaws.com","access_key":"dummy-field-guide","secret_key":"dummy-field-guide-secret"}' |
+"$core" --dir "$wallet" pack add tests/fixtures/packs/s3 --allow-unsigned
+printf '%s\n' '{"type":"sigv4","provider":"s3","service":"s3","region":"us-east-1","endpoint":"https://s3.amazonaws.com","access_key":"dummy-field-guide","secret_key":"dummy-field-guide-secret"}' |
   "$core" --dir "$wallet" account add tunnel-demo
 ~~~
 

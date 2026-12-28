@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "operation": "s3.presign.get.v1",
+  "description": "Issue a short-lived signed GET URL for one S3 object",
+  "provider": "s3",
+  "transport": "sigv4_query",
+  "auth_scheme": "sigv4",
+  "origin": "credential",
+  "method": "GET",
+  "path_template": "/{bucket}/{key}",
+  "signing_service": "s3",
+  "max_ttl_secs": 60,
+  "redirects": false,
+  "supports_idempotency_key": false,
+  "param_bindings": {
+    "bucket": {
+      "in": "path"
+    },
+    "key": {
+      "in": "path"
+    }
+  },
+  "required_scope_fields": [
+    "bucket",
+    "key"
+  ],
+  "target_ref_template": "s3://{bucket}/{key}",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "bucket": {
+        "type": "string",
+        "asciiClass": "slug",
+        "minLength": 3,
+        "maxLength": 63
+      },
+      "key": {
+        "type": "string",
+        "asciiClass": "relativePath",
+        "minLength": 1,
+        "maxLength": 1024
+      }
+    },
+    "required": [
+      "bucket",
+      "key"
+    ]
+  },
+  "output_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "method": {
+        "type": "string"
+      },
+      "presigned_url": {
+        "type": "string"
+      },
+      "ttl_seconds": {
+        "type": "integer"
+      },
+      "expires_at": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "method",
+      "presigned_url",
+      "ttl_seconds",
+      "expires_at"
+    ]
+  },
+  "sample_arguments": {
+    "bucket": "test-bucket",
+    "key": "weekly.pdf"
+  },
+  "review_fields": [
+    "bucket",
+    "key"
+  ],
+  "output_projection": {
+    "method": "/method",
+    "presigned_url": "/presigned_url",
+    "ttl_seconds": "/ttl_seconds",
+    "expires_at": "/expires_at"
+  }
+}

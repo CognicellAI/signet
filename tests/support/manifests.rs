@@ -35,8 +35,8 @@ async fn signed_bridge_approval_budget_preflight_digest_and_transfer() -> Result
     let bd = dir.path().join("agent");
     let mirror = dir.path().join("mirror");
     std::fs::create_dir(&mirror)?;
-    let w = init_wallet_dir(&wd, "https://alice.example", false).await?;
-    let b = init_wallet_dir(&bd, "https://bob.example", false).await?;
+    let w = init_empty_wallet_dir(&wd, "https://alice.example", false).await?;
+    let b = init_empty_wallet_dir(&bd, "https://bob.example", false).await?;
     write_mirror(&mirror, &b.did, &b.history)?;
     let mut m: Value = serde_json::from_str(COMMENT_DOC)?;
     // Model an upstream that charges units per comment and verifies them before posting.
@@ -231,7 +231,8 @@ async fn signed_bridge_approval_budget_preflight_digest_and_transfer() -> Result
 async fn pinned_mcp_result_gate_and_preflight_block() -> Result<()> {
     let dir = tempdir()?;
     let wd = dir.path().join("wallet");
-    init_wallet_dir(&wd, "https://alice.example", false).await?;
+    let id = init_empty_wallet_dir(&wd, "https://alice.example", false).await?;
+    install_examples(&wd, &id, &["github"]).await?;
     let svc = runtime::open(&wd, pass(), None).await?;
     svc.connect_account(
         "alice".into(),
@@ -382,7 +383,8 @@ async fn owner_pkce_and_singleflight_refresh_persist_before_dispatch() -> Result
         }))).await?;
     let dir = tempdir()?;
     let wd = dir.path().join("wallet");
-    init_wallet_dir(&wd, "https://alice.example", false).await?;
+    let id = init_empty_wallet_dir(&wd, "https://alice.example", false).await?;
+    install_examples(&wd, &id, &["github"]).await?;
     let svc = runtime::open_with_config(
         &wd,
         pass(),
@@ -695,8 +697,9 @@ async fn signed_write_failures_charge_only_after_dispatch_and_audit_the_invocati
     let wd = dir.path().join("wallet");
     let mirror = dir.path().join("mirror");
     std::fs::create_dir(&mirror)?;
-    let wallet = init_wallet_dir(&wd, "https://alice.example", false).await?;
-    let bob = init_wallet_dir(&dir.path().join("agent"), "https://bob.example", false).await?;
+    let wallet = init_empty_wallet_dir(&wd, "https://alice.example", false).await?;
+    let bob =
+        init_empty_wallet_dir(&dir.path().join("agent"), "https://bob.example", false).await?;
     write_mirror(&mirror, &bob.did, &bob.history)?;
     let http = include_bytes!("../../tests/fixtures/packs/stripe/stripe.refund.create.v1.json");
     install(&wd, &wallet, http).await?;
@@ -1015,7 +1018,7 @@ async fn manifest_author_controls_linear_issue_mapping_across_mcp_sessions() -> 
     use axum::response::IntoResponse;
     let dir = tempdir()?;
     let wd = dir.path().join("wallet");
-    let wallet = init_wallet_dir(&wd, "https://alice.example", false).await?;
+    let wallet = init_empty_wallet_dir(&wd, "https://alice.example", false).await?;
     let create_manifest = include_bytes!("../../packs/linear/linear.issue.create.v2.json");
     let read_manifest = include_bytes!("../../packs/linear/linear.issue.read.v3.json");
     install(&wd, &wallet, create_manifest).await?;
@@ -1178,8 +1181,8 @@ async fn authenticated_catalog_is_wallet_caller_and_request_bound() -> Result<()
     let carol_dir = root.path().join("carol");
     let mirror = root.path().join("mirror");
     std::fs::create_dir(&mirror)?;
-    let alice = init_wallet_dir(&alice_dir, "https://alice.example", false).await?;
-    let carol = init_wallet_dir(&carol_dir, "https://carol.example", false).await?;
+    let alice = init_empty_wallet_dir(&alice_dir, "https://alice.example", false).await?;
+    let carol = init_empty_wallet_dir(&carol_dir, "https://carol.example", false).await?;
     let bob = LocalIdentity::create("https://bob.example", false).await?;
     write_mirror(&mirror, &bob.did, &bob.history)?;
     let op = "linear.issue.read.v3";
@@ -1444,11 +1447,14 @@ async fn authenticated_catalog_is_wallet_caller_and_request_bound() -> Result<()
 }
 
 #[tokio::test]
-async fn replacement_manifest_keeps_native_grant_history_portable() -> Result<()> {
+async fn conflicting_manifest_rejected_and_pinned_grant_history_portable() -> Result<()> {
     use signet_core::policy::PolicyStore;
     let dir = tempdir()?;
     let wd = dir.path().join("wallet");
-    let wallet = init_wallet_dir(&wd, "https://alice.example", false).await?;
+    let wallet = init_empty_wallet_dir(&wd, "https://alice.example", false).await?;
+    let mut first: Value = serde_json::from_str(COMMENT_DOC)?;
+    first["description"] = json!("First comment contract");
+    install(&wd, &wallet, &serde_json::to_vec(&first)?).await?;
     let agent = LocalIdentity::create("https://agent.example", false).await?;
     write_mirror(dir.path(), &agent.did, &agent.history)?;
     let service = runtime::open_with_config(
@@ -1477,12 +1483,18 @@ async fn replacement_manifest_keeps_native_grant_history_portable() -> Result<()
                 approval_ttl: 300,
                 attachments: vec![],
             },
-            &signet_core::providers::CapabilityRegistry::default(),
+            &service.registry(),
         )
         .await?;
     service.revoke_grant(&grant.id).await?;
     drop(service);
-    install(&wd, &wallet, COMMENT_DOC.as_bytes()).await?;
+    assert!(
+        install(&wd, &wallet, COMMENT_DOC.as_bytes())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("already pinned")
+    );
     let bundle = dir.path().join("move");
     signet_core::transfer::export(&wd, &bundle, &pass(), true).await?;
     let dest = dir.path().join("dest");
@@ -1498,7 +1510,11 @@ async fn replacement_manifest_keeps_native_grant_history_portable() -> Result<()
     assert_eq!(history.len(), 2);
     assert!(history[1].revoked);
     assert_eq!(history[0].permit_digest, grant.permit_digest);
-    assert!(history.iter().all(|g| g.manifest_sha256.is_none()));
+    assert!(
+        history
+            .iter()
+            .all(|g| g.manifest_sha256.is_some() && g.manifest_sha256 == grant.manifest_sha256)
+    );
     assert!(
         store
             .capability_registry()
@@ -1507,5 +1523,53 @@ async fn replacement_manifest_keeps_native_grant_history_portable() -> Result<()
             .manifest_digest()
             .is_some()
     );
+    sqlx::query("UPDATE grant_revisions SET manifest_sha256=NULL WHERE id=?")
+        .bind(&grant.id)
+        .execute(&store.pool)
+        .await?;
+    assert!(
+        store
+            .validate_policy_restore()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("without a pinned operation manifest")
+    );
+    Ok(())
+}
+
+#[test]
+fn signed_get_requires_a_pinned_local_contract() -> Result<()> {
+    let raw = include_bytes!("../fixtures/packs/s3/s3.presign.get.v1.json");
+    let adapter = DeclarativeAdapter::parse(raw)?;
+    let args = json!({"bucket":"example-bucket","key":"a/b.txt"});
+    assert_eq!(
+        adapter.audit_execution_target(&args).as_deref(),
+        Some("s3://example-bucket/a/b.txt")
+    );
+    assert_eq!(adapter.review_args(&args), Some(args.clone()));
+    assert!(
+        adapter
+            .validate_args(&json!({"bucket":"example-bucket","key":"a/../b"}))
+            .is_err()
+    );
+    for (field, value) in [
+        ("method", json!("PUT")),
+        ("origin", json!("https://attacker.example")),
+        ("required_scope_fields", json!(["bucket"])),
+        ("max_ttl_secs", json!(61)),
+        ("max_ttl_secs", json!(0)),
+        ("signing_service", json!("")),
+        ("review_fields", json!(["token"])),
+        ("auth_scheme", json!("bearer")),
+        ("transport", json!("http")),
+    ] {
+        let mut contract: Value = serde_json::from_slice(raw)?;
+        contract[field] = value;
+        assert!(
+            DeclarativeAdapter::parse(&serde_json::to_vec(&contract)?).is_err(),
+            "{field}"
+        );
+    }
     Ok(())
 }

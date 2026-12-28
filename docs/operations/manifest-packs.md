@@ -69,7 +69,7 @@ jq -n --slurpfile index packs/linear/pack.json \
     -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:8091/api/v1/packs
 ```
 
-`GET /api/v1/packs` lists the latest installed receipt and member operations of each pack. Installation is additive. Existing operations keep their individual digest. Reinstalling an identical version is safe. A new version can add operations, and dropping a member from an index leaves the previously installed operation and its grants in place. Live installation only adds previously unknown operations or confirms identical ones. Replacing a native operation with a reviewed manifest uses the stopped-wallet path and requires outstanding authority and pending work for that operation to clear.
+`GET /api/v1/packs` lists the latest installed receipt and member operations of each pack. Installation is additive. Existing operations keep their individual digest. Reinstalling an identical version is safe. A new version can add operations, and dropping a member from an index leaves the previously installed operation and its grants in place. Live installation only adds previously unknown operations or confirms identical ones. An empty wallet has no provider operations. Offline installation also rejects a conflicting digest.
 
 The pack route accepts up to 1 MiB and 32 operations. A wallet accepts up to 128 installed manifest operations. The owner can list an eligible operation for a paired agent after installation. A signed invocation still goes through grant and wallet-policy checks. A successful live install emits `pack.installed` with the pack ID, publisher DID when signed, and index digest.
 

@@ -16,13 +16,9 @@ pub enum Credential {
         #[zeroize(skip)]
         network: Option<Box<crate::network::Network>>,
     },
-    Stripe {
-        api_key: Zeroizing<String>,
-    },
-    Github {
-        token: Zeroizing<String>,
-    },
-    S3 {
+    Sigv4 {
+        provider: String,
+        service: String,
         region: String,
         endpoint: String,
         access_key: String,
@@ -66,9 +62,7 @@ impl Credential {
     pub fn provider_kind(&self) -> &str {
         match self {
             Self::HttpAuth { provider, .. } => provider,
-            Self::Stripe { .. } => "stripe",
-            Self::Github { .. } => "github",
-            Self::S3 { .. } => "s3",
+            Self::Sigv4 { provider, .. } => provider,
         }
     }
 
@@ -107,68 +101,61 @@ impl Credential {
                 }
                 auth.validate()
             }
-            Self::Stripe { api_key } => {
-                ensure!(
-                    !api_key.is_empty()
-                        && api_key.len() <= 512
-                        && api_key.bytes().all(|b| (0x21..=0x7e).contains(&b)),
-                    "invalid Stripe API key"
-                );
-                Ok(())
-            }
-            Self::Github { token } => {
-                ensure!(
-                    !token.is_empty()
-                        && token.len() <= 512
-                        && token.bytes().all(|b| (0x21..=0x7e).contains(&b)),
-                    "invalid GitHub token"
-                );
-                Ok(())
-            }
-            Self::S3 {
+            Self::Sigv4 {
+                provider,
+                service,
                 region,
                 endpoint,
                 access_key,
                 secret_key,
             } => {
                 ensure!(
+                    crate::identity::valid_request_id(provider)
+                        && !service.is_empty()
+                        && service.len() <= 64
+                        && service
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                    "invalid signing scope"
+                );
+                ensure!(
                     !region.is_empty()
                         && region.len() <= 64
                         && region
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-                    "invalid S3 region"
+                    "invalid SigV4 region"
                 );
                 ensure!(
                     !access_key.is_empty()
                         && access_key.len() <= 256
                         && access_key.bytes().all(|b| (0x21..=0x7e).contains(&b)),
-                    "invalid S3 access key"
+                    "invalid SigV4 access key"
                 );
                 ensure!(
                     !secret_key.is_empty()
                         && secret_key.len() <= 512
                         && secret_key.bytes().all(|b| (0x21..=0x7e).contains(&b)),
-                    "invalid S3 secret key"
+                    "invalid SigV4 secret key"
                 );
-                validate_s3_endpoint(endpoint)
+                validate_signing_endpoint(endpoint)
             }
         }
     }
 }
 
-pub fn validate_s3_endpoint(raw: &str) -> Result<()> {
+pub fn validate_signing_endpoint(raw: &str) -> Result<()> {
     let parsed = Url::parse(raw)?;
     ensure!(
         parsed.username().is_empty()
             && parsed.password().is_none()
             && parsed.query().is_none()
             && parsed.fragment().is_none(),
-        "S3 endpoint must not contain credentials, query, or fragment"
+        "SigV4 endpoint must not contain credentials, query, or fragment"
     );
     let host = parsed
         .host_str()
-        .ok_or_else(|| anyhow::anyhow!("S3 endpoint requires host"))?;
+        .ok_or_else(|| anyhow::anyhow!("SigV4 endpoint requires host"))?;
     match parsed.scheme() {
         "https" => Ok(()),
         "http" => {
@@ -176,11 +163,11 @@ pub fn validate_s3_endpoint(raw: &str) -> Result<()> {
                 || host == "host.docker.internal";
             ensure!(
                 loopback,
-                "insecure HTTP S3 endpoint is permitted only on loopback/local test hosts"
+                "insecure HTTP SigV4 endpoint is permitted only on loopback/local test hosts"
             );
             Ok(())
         }
-        _ => anyhow::bail!("unsupported S3 endpoint scheme"),
+        _ => anyhow::bail!("unsupported SigV4 endpoint scheme"),
     }
 }
 
@@ -229,7 +216,7 @@ impl Vault {
         // Do not reject opening the entire wallet if a legacy credential entry fails current
         // validation rules—owners must always be able to open, inspect, delete/repair, or export.
         // Credentials are validated strictly at `insert`/`connect` and at dispatch time.
-        Ok(serde_json::from_slice(&plain)?)
+        serde_json::from_slice(&plain).map_err(|_| anyhow::anyhow!("unsupported or invalid wallet contents; preserve the vault and use the version that wrote it to review credentials"))
     }
 
     pub fn encrypt_bytes(&self, pass: &SecretString) -> Result<Vec<u8>> {

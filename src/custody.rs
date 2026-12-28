@@ -1,7 +1,7 @@
 //! Pure key and secret custody boundary (`CustodyBackend`, ADR-0007).
 //!
 //! `CustodyBackend` owns non-extractable keys, sealed credentials, wallet DID signing,
-//! and pure cryptographic capability minting (such as S3 SigV4 presigning). It never
+//! and pure cryptographic capability minting (such as SigV4 presigning). It never
 //! executes arbitrary outbound provider HTTP calls—`WalletExecuted` adapters build pinned
 //! requests and ask custody only to attach authorization headers at dispatch.
 
@@ -37,7 +37,7 @@ pub struct PresignedCapability {
 
 #[async_trait]
 pub trait CustodyBackend: Send + Sync {
-    /// Non-secret mapping of connected account handle -> provider kind (`stripe`, `github`, `s3`).
+    /// Non-secret mapping of connected account handle -> pack provider identifier.
     async fn accounts(&self) -> BTreeMap<String, String>;
 
     /// Non-secret connection metadata. Never return provider tokens.
@@ -58,13 +58,6 @@ pub trait CustodyBackend: Send + Sync {
 
     /// `WalletExecuted` secret injection: attach provider authorization to a pre-validated
     /// outbound request without returning raw secret strings to external callers or adapters.
-    async fn inject_bearer(
-        &self,
-        handle: &str,
-        expected_provider: &str,
-        request: &mut reqwest::Request,
-    ) -> Result<()>;
-
     async fn inject_http_auth(
         &self,
         handle: &str,
@@ -74,13 +67,14 @@ pub trait CustodyBackend: Send + Sync {
         egress: &crate::providers::EgressClient,
     ) -> Result<()>;
 
-    /// `TargetEnforced` pure cryptographic capability minting: presign an S3 GET request
+    /// `TargetEnforced` pure cryptographic capability minting: presign an SigV4 GET request
     /// without network I/O.
-    async fn presign_s3_get(
+    async fn presign_get(
         &self,
         handle: &str,
-        bucket: &str,
-        key: &str,
+        provider: &str,
+        service: &str,
+        path: &str,
         adapter_limit: u64,
         permit: &crate::policy::DispatchPermit,
     ) -> Result<PresignedCapability>;
@@ -232,36 +226,6 @@ impl CustodyBackend for LocalCustody {
         identity.sign_agent_card(card).await
     }
 
-    async fn inject_bearer(
-        &self,
-        handle: &str,
-        expected_provider: &str,
-        request: &mut reqwest::Request,
-    ) -> Result<()> {
-        let vault = self.vault.lock().await;
-        let cred = vault
-            .credentials
-            .get(handle)
-            .context("credential unavailable")?;
-        cred.validate()?;
-        ensure!(
-            cred.provider_kind() == expected_provider,
-            "credential provider mismatch"
-        );
-        let secret: &str = match cred {
-            Credential::Stripe { api_key } => api_key.as_str(),
-            Credential::Github { token } => token.as_str(),
-            Credential::HttpAuth { .. } => anyhow::bail!("requires origin-bound HTTP auth"),
-            Credential::S3 { .. } => anyhow::bail!("S3 credentials do not use bearer injection"),
-        };
-        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {secret}"))?;
-        value.set_sensitive(true);
-        request
-            .headers_mut()
-            .insert(reqwest::header::AUTHORIZATION, value);
-        Ok(())
-    }
-
     async fn inject_http_auth(
         &self,
         handle: &str,
@@ -297,19 +261,6 @@ impl CustodyBackend for LocalCustody {
                     }
                     auth.clone()
                 }
-                Credential::Github { .. } | Credential::Stripe { .. } => {
-                    let origin = match credential {
-                        Credential::Github { .. } => crate::providers::github::GITHUB_ORIGIN,
-                        _ => "https://api.stripe.com",
-                    };
-                    ensure!(
-                        scheme == "bearer"
-                            && request.url().origin().ascii_serialization() == origin,
-                        "credential destination mismatch"
-                    );
-                    drop(vault);
-                    return self.inject_bearer(handle, provider, request).await;
-                }
                 _ => anyhow::bail!("unsupported credential"),
             }
         };
@@ -331,11 +282,12 @@ impl CustodyBackend for LocalCustody {
         auth.attach(request)
     }
 
-    async fn presign_s3_get(
+    async fn presign_get(
         &self,
         handle: &str,
-        bucket: &str,
-        key: &str,
+        provider: &str,
+        service: &str,
+        path: &str,
         adapter_limit: u64,
         permit: &crate::policy::DispatchPermit,
     ) -> Result<PresignedCapability> {
@@ -347,12 +299,14 @@ impl CustodyBackend for LocalCustody {
                 .context("credential unavailable")?;
             cred.validate()?;
             match cred {
-                Credential::S3 {
+                Credential::Sigv4 {
+                    provider: bound,
+                    service: signing,
                     region,
                     endpoint,
                     access_key,
                     secret_key,
-                } => (
+                } if bound == provider && signing == service => (
                     region.clone(),
                     endpoint.clone(),
                     access_key.clone(),
@@ -364,14 +318,14 @@ impl CustodyBackend for LocalCustody {
         permit.check().await?;
         let now_dt = Utc::now();
         let ttl_seconds = permit.artifact_lifetime(now_dt.timestamp(), adapter_limit)?;
-        ensure!((1..=604_800).contains(&ttl_seconds), "invalid S3 TTL");
+        ensure!((1..=604_800).contains(&ttl_seconds), "invalid SigV4 TTL");
         let url = sigv4_presign_get(
             &endpoint,
             &region,
             &access_key,
             secret_key.as_str(),
-            bucket,
-            key,
+            service,
+            path,
             ttl_seconds,
             now_dt,
         )?;
@@ -410,37 +364,40 @@ fn sigv4_encode(input: &str, encode_slash: bool) -> String {
     out
 }
 
-/// Pure-Rust AWS Signature Version 4 presigned GET URL generator (no `aws-sdk-s3` dependency).
+/// Signature Version 4 presigned GET URL generator.
 #[allow(clippy::too_many_arguments)]
 pub fn sigv4_presign_get(
     endpoint: &str,
     region: &str,
     access_key: &str,
     secret_key: &str,
-    bucket: &str,
-    key: &str,
+    service: &str,
+    path: &str,
     ttl_seconds: u64,
     now: DateTime<Utc>,
 ) -> Result<String> {
     let base = Url::parse(endpoint)?;
     let host = base
         .host_str()
-        .ok_or_else(|| anyhow::anyhow!("S3 endpoint missing host"))?;
+        .ok_or_else(|| anyhow::anyhow!("SigV4 endpoint missing host"))?;
     let host_header = match base.port() {
         Some(port) => format!("{host}:{port}"),
         None => host.to_owned(),
     };
     let base_path = base.path().trim_end_matches('/');
-    let canonical_uri = format!(
-        "{}/{}/{}",
-        base_path,
-        sigv4_encode(bucket, true),
-        sigv4_encode(key.trim_start_matches('/'), false)
+    ensure!(
+        path.starts_with('/')
+            && path[1..].split('/').all(|part| !part.is_empty()
+                && part != "."
+                && part != ".."
+                && !part.chars().any(char::is_control)),
+        "invalid signing path"
     );
+    let canonical_uri = format!("{}{}", base_path, sigv4_encode(path, false));
 
     let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
     let date_stamp = now.format("%Y%m%d").to_string();
-    let scope = format!("{date_stamp}/{region}/s3/aws4_request");
+    let scope = format!("{date_stamp}/{region}/{service}/aws4_request");
     let credential = format!("{access_key}/{scope}");
 
     let mut params = [
@@ -474,7 +431,7 @@ pub fn sigv4_presign_get(
         date_stamp.as_bytes(),
     )?;
     let k_region = hmac_sha256(&k_date, region.as_bytes())?;
-    let k_service = hmac_sha256(&k_region, b"s3")?;
+    let k_service = hmac_sha256(&k_region, service.as_bytes())?;
     let k_signing = hmac_sha256(&k_service, b"aws4_request")?;
     let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes())?);
 

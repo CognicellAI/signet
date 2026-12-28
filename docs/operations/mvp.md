@@ -14,6 +14,7 @@ SIGNET=./target/release/signet
   --address https://wallet.example.org/alice \
   --service-url http://127.0.0.1:8090/a2a
 
+"$SIGNET" --dir ./alice pack add tests/fixtures/packs/stripe --allow-unsigned
 "$SIGNET" --dir ./alice wallet start --owner 127.0.0.1:8091 \
   --public-url http://127.0.0.1:8090 \
   --visibility full \
@@ -48,7 +49,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/
 # Alice connects Stripe (Test Mode sk_test_...) and creates a bounded grant with cumulative budget_max:
 # Max $50/charge, $150 total cumulative budget, max 5 calls, auto <= $25, step-up > $25
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"handle":"stripe-main","credential":{"type":"stripe","api_key":"sk_test_replace_me"}}' \
+  -d '{"handle":"stripe-main","credential":{"type":"http_auth","provider":"stripe","origin":"https://api.stripe.com","auth":{"scheme":"bearer","token":"sk_test_replace_me"}}}' \
   http://127.0.0.1:8091/api/v1/accounts | jq .
 
 EXPIRES=$(( $(date +%s) + 3600 ))

@@ -64,6 +64,11 @@ async fn main() -> Result<()> {
     .await?;
     let manifest = include_bytes!("../sdk/python/examples/local-status.json");
     store.install_manifest(manifest).await?;
+    store
+        .install_manifest(include_bytes!(
+            "../tests/fixtures/packs/s3/s3.presign.get.v1.json"
+        ))
+        .await?;
     store.pool.close().await;
     Vault {
         identity: Some(identity),
@@ -91,7 +96,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     service.connect_account("fixture-s3".into(), serde_json::from_value(json!({
-        "type": "s3", "region": "us-east-1", "endpoint": "https://s3.us-east-1.amazonaws.com",
+        "type": "sigv4", "provider": "s3", "service": "s3", "region": "us-east-1", "endpoint": "https://s3.us-east-1.amazonaws.com",
         "access_key": "DEMOACCESSKEY", "secret_key": "disposable-sdk-test-signing-material"
     }))?).await?;
     let doc: Value = serde_json::from_slice(manifest)?;

@@ -24,7 +24,7 @@ Signet v3 pairs **one lightweight deterministic Rust core (`signet`, zero LLM in
 - **`WalletExecuted` adapters** (e.g., `stripe.refund.create.v1`, `github.issue.comment.v1`): the wallet constructs the upstream HTTP request from scratch from validated typed inputs, injects the owner's credential only at dispatch through a hardened SSRF-safe `EgressClient`, tracks cumulative budgets atomically, and returns only allowlisted output fields.
 - **`TargetEnforced` adapters** (e.g., `s3.presign.get.v1`): the wallet mints a short-lived cryptographic capability (such as a 60-second pure-Rust AWS SigV4 presigned URL) enforced mathematically by the downstream provider or verifier, redacting expired artifacts without silent re-minting.
 
-Reviewed manifests can be installed in a wallet without rebuilding Signet. The [manifest guide](packs/README.md) covers installation, provider authorization, GitHub REST operations, and OAuth-backed Linear MCP operations. Agents invoke the wallet directly over signed A2A. [Verified create, approval, read and app handoff](docs/operations/acceptance.md#declarative-manifests-on-main)
+New wallets start with no provider operations. Install a reviewed pack before connecting an account. See the [provider boundary and upgrade notes](docs/decisions/0023-provider-packs-only.md). The [manifest guide](packs/README.md) covers installation, provider authorization, GitHub REST operations, and OAuth-backed Linear MCP operations. Agents invoke the wallet directly over signed A2A. [Verified create, approval, read and app handoff](docs/operations/acceptance.md#declarative-manifests-on-main)
 
 [Registry development imports](docs/operations/development-registry.md) require a fresh development wallet and an independent bundle digest.
 

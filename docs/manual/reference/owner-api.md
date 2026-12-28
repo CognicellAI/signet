@@ -15,7 +15,7 @@ The default request body limit is **64 KiB**. Pack installation accepts **1 MiB*
 | `GET /api/v1/wallet` | Wallet DID, SCID, `public_base_url`, `agent_card_visibility`, installed `operations`, and `authorization` settings. Each operation includes `discovery_eligible`, the wallet’s decision on whether the owner may list it for an agent. |
 | `PUT /api/v1/settings` | Update `public_base_url`, `agent_card_visibility` (`minimal` \| `full`), `wallet_labels`, `agent_labels`, or PDP mode (`cedar` \| `authzen`). |
 | `GET /api/v1/packs` | List installed manifest packs and their receipts. |
-| `POST /api/v1/packs` | Verify and atomically install an inline pack bundle (`<= 1 MiB`, `<= 32` ops) on a running wallet without replacing native ops. |
+| `POST /api/v1/packs` | Verify and atomically install an inline pack bundle (`<= 1 MiB`, `<= 32` ops) on a running wallet without changing pinned operation contracts. |
 | `GET /api/v1/policies` | List immutable Cedar revisions (`policy_id`, `policy_revision`, `source`, `enabled`). |
 | `GET /api/v1/authorization/describe` | Read versioned operation and Cedar schemas. |
 | `POST /api/v1/authorization/draft` | Expand an amount, threshold, restriction or grant from installed operation metadata without granting authority. |
@@ -24,7 +24,6 @@ The default request body limit is **64 KiB**. Pack installation accepts **1 MiB*
 | `POST /api/v1/policies/simulate` | Compare current and proposed state or run synthetic fixtures. |
 | `POST /api/v1/authorization/confirm` | Commit the exact reviewed change with its digest. |
 | `GET /api/v1/accounts` | List connected provider handles (`handle`, `provider`, `operations`). Private and loopback accounts also return `network_approved`. |
-| `POST /api/v1/accounts/{handle}/verify` | Send {} for a no-egress preview. Return the review_id once within 120 seconds for the reviewed read. Unsupported accounts cannot be verified. |
 | `POST /api/v1/accounts/{handle}/network/preview` | Check the configured IPs and TLS without credentials. Returns the origin, addresses, CA fingerprint, approval state and `review_id`. |
 | `POST /api/v1/accounts/{handle}/network` | Confirm with `{"review_id":"…"}`. Rechecks the destination. Stale or unsuccessful confirmations return 409. |
 | `DELETE /api/v1/accounts/{handle}/network` | Withdraw network approval and invalidate prior review IDs. The credential and grants remain. |

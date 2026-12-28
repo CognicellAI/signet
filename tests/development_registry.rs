@@ -52,20 +52,20 @@ async fn development_import_is_pinned_isolated_and_grants_nothing() {
         )
     };
     let name = "example/stripe";
-    add("normal", name, "2", &pin, "requires a development wallet");
+    add("normal", name, "3", &pin, "requires a development wallet");
     assert!(!tmp.path().join("normal/policy.sqlite").exists());
-    add("dev", "other/stripe", "2", &pin, "name or version mismatch");
-    add("dev", name, "3", &pin, "name or version mismatch");
-    add("dev", name, "2", "bad", "SHA-256 mismatch");
+    add("dev", "other/stripe", "3", &pin, "name or version mismatch");
+    add("dev", name, "4", &pin, "name or version mismatch");
+    add("dev", name, "3", "bad", "SHA-256 mismatch");
     let mut changed = serde_json::to_value(bundle).unwrap();
     changed["index"]["operations"][0]["discovery_safe"] = false.into();
     let bad = serde_json::to_vec(&changed).unwrap();
     fs::write(&file, &bad).unwrap();
-    add("dev", name, "2", &sha256_hex(&bad), "manifest mismatch");
+    add("dev", name, "3", &sha256_hex(&bad), "manifest mismatch");
     assert!(!tmp.path().join("dev/policy.sqlite").exists());
     fs::write(&file, &bytes).unwrap();
     let result: serde_json::Value =
-        serde_json::from_slice(&add("dev", name, "2", &pin, "")).unwrap();
+        serde_json::from_slice(&add("dev", name, "3", &pin, "")).unwrap();
     assert_eq!(result["trust"], "development");
     assert_eq!(result["publisher_verified"], false);
     let db = sqlx::SqlitePool::connect(tmp.path().join("dev/policy.sqlite").to_str().unwrap())

@@ -1,6 +1,7 @@
 """Give a disposable local agent one signed download link. Requires Python 3."""
 import json
 import hashlib
+import os
 from pathlib import Path
 import secrets
 import shutil
@@ -46,6 +47,10 @@ def demo(signet, root):
     owner = f"127.0.0.1:{port()}"
     endpoint = f"http://{public}/a2a"
     did = cli(wallet, "wallet", "create", "--address", "https://demo-wallet.example", "--service-url", endpoint)
+    pack = Path(os.environ.get("SIGNET_S3_PACK", "tests/fixtures/packs/s3"))
+    if not pack.is_dir():
+        sys.exit("Set SIGNET_S3_PACK to the reviewed example/s3 pack directory.")
+    cli(wallet, "pack", "add", str(pack), "--allow-unsigned")
     caller = cli(agent, "wallet", "create", "--address", "https://demo-agent.example")
     (root / cli(agent, "history-name", caller)).write_bytes((agent / "did.jsonl").read_bytes())
 
@@ -125,7 +130,7 @@ def demo(signet, root):
             {
                 "handle": "demo-s3",
                 "credential": {
-                    "type": "s3", "region": "us-east-1",
+                    "type": "sigv4", "provider": "s3", "service": "s3", "region": "us-east-1",
                     "endpoint": "https://s3.amazonaws.com",
                     "access_key": "AKIA_DEMO_ONLY", "secret_key": "demo-secret-never-leaves-wallet",
                 },

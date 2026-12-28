@@ -143,9 +143,6 @@ pub enum AccountAction {
     Describe {
         handle: String,
     },
-    Verify {
-        handle: String,
-    },
     #[command(name = "list")]
     Ls,
     /// Check pinned addresses and HTTPS without sending credentials.
@@ -463,7 +460,6 @@ pub async fn run(
                 "handle",
                 &handle,
             )?,
-            AccountAction::Verify { handle } => owner.verify_account(&handle).await?,
             AccountAction::Ls => print_json(&owner.get_json("/accounts").await?),
             AccountAction::ReviewNetwork { handle } => print_json(
                 &owner
@@ -516,11 +512,16 @@ pub async fn run(
                             let mut origins = std::collections::BTreeSet::new();
                             for op in desc["operations"].as_array().context("operations")? {
                                 if op["provider"] == provider
+                                    && op["inspection"]["upstream"]["auth_scheme"] == "bearer"
                                     && let Some(v) = op["inspection"]["upstream"]["origin"].as_str()
                                 {
                                     origins.insert(v);
                                 }
                             }
+                            anyhow::ensure!(
+                                !origins.is_empty(),
+                                "no installed bearer operation for this provider. Use --file for other credential types"
+                            );
                             anyhow::ensure!(
                                 origins.len() == 1,
                                 "specify --origin for this provider"

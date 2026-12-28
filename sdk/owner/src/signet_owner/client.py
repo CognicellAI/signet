@@ -136,9 +136,6 @@ class OwnerClient:
     async def _json(self, method: str, path: str, **kwargs: Any) -> Any:
         return (await self._request(method, path, **kwargs)).json()
 
-    async def verify_account(self, handle: str, review_id: str | None = None) -> dict:
-        return await self._json("POST", f"accounts/{segment(handle)}/verify", body={"review_id": review_id} if review_id else {})
-
     async def draft(self, draft: dict) -> dict:
         return await self._json("POST", "authorization/draft", body=draft)
 

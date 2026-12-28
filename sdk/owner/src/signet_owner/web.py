@@ -35,7 +35,7 @@ LOGIN_TTL = 5 * 60
 FORM_LIMIT = 3 * 1024 * 1024
 
 DESTINATIONS = {
-    "mode-preview":"accounts", "mode-verify":"accounts", "connect-bearer":"accounts",
+    "connect-bearer":"accounts",
     "review-network": "accounts", "trust-network": "accounts", "revoke-network": "accounts",
     "inspect": "connect", "confirm": "connect", "oauth": "accounts", "add-account": "accounts",
     "delete-account": "accounts", "install-pack": "packs", "disconnect": "agents",
@@ -315,13 +315,6 @@ def make_app(client: OwnerClient, port: int, login_secret: str, expected_did: st
                     return HTMLResponse(pages.page("Authorize provider", body, "accounts"))
                 case "connect-bearer":
                     await client.add_account(get("handle"), {"type":"http_auth", "provider":get("provider"), "origin":get("origin"), "auth":{"scheme":"bearer","token":get("token")}})
-                case "mode-preview":
-                    preview = await client.verify_account(identifier)
-                    content = pages.details([("Account", identifier), ("Destination", preview["destination"]), ("Read", preview["purpose"])])
-                    content += pages.form("mode-verify", current.csrf, "", "Authorize one read", scope=pages.hidden("identifier",identifier)+pages.hidden("review_id",preview["review_id"]))
-                    return HTMLResponse(pages.page("Verify account mode", content, "accounts"))
-                case "mode-verify":
-                    await client.verify_account(identifier, get("review_id"))
                 case "add-account":
                     credential = json_object(get("credential"))
                     access = get("access", "public")

@@ -66,7 +66,7 @@ enum PackCommand {
     Live(owner_cli::PackAction),
     /// Install an unsigned example bundle in an isolated development wallet.
     AddDevelopment {
-        /// Qualified example name, e.g. example/stripe
+        /// Qualified example name, e.g. example/demo
         name: String,
         #[arg(long)]
         version: u32,

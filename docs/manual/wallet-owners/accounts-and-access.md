@@ -25,13 +25,21 @@ Installing a pack creates **zero grants** and **zero discovery listings**. For l
 
 ## 2. Connect a provider account
 
-Static credentials (`http_auth` bearer, custom header key, Basic, pasted OAuth2 refresh profile, or AWS S3 keys) can be sealed offline with `signet account add <handle>` or while running via `POST /api/v1/accounts`.
+Static credentials (`http_auth` bearer, custom header key, Basic, pasted OAuth2 refresh profile, or SigV4 signing credentials) can be sealed offline with `signet account add <handle>` or while running via `POST /api/v1/accounts`.
 
 For providers supporting OAuth 2.1 + PKCE discovery, start authorization from the Owner Control API:
 
 1. Register `http://127.0.0.1:8091/oauth/callback` as the redirect URI with the provider.
 2. Call `POST /api/v1/oauth/start` with `handle`, `provider`, `issuer`, `resource`, `client_id`, `client_auth_method`, and `scopes`.
 3. Open the returned `authorization_url` in the owner's browser, review the consent screen, and confirm `GET /api/v1/accounts` lists the new handle once the callback finishes (transactions expire after 5 minutes).
+
+### Check the account before granting access
+
+Connecting seals a static credential locally. Signet does not probe the provider or claim an account is in test mode. Check the intended account and environment in the provider console. A handle such as `sandbox` is only a label. Private network review and OAuth flows remain separate.
+
+Install the reviewed pack before connecting. For bearer authentication use `account connect` with the pack provider and exact origin. For local GET signing, supply a protected credential file to `account connect HANDLE --file FILE` with `type` set to `sigv4`, the pack's `provider` and signing `service`, and your `region`, `endpoint`, `access_key` and `secret_key`. Treat issued URLs like credentials until they expire.
+
+**Upgrading a development wallet.** Keep an encrypted backup and the previous binary. Wallets with legacy provider-specific credential variants cannot open in this version. Use the previous binary to review and revoke affected grants and disconnect those credentials before switching, or use a fresh wallet. Install reviewed packs, reconnect with generic credentials and review new grants. Existing generic credentials require no conversion. A conflicting operation digest requires a separate wallet. Export and restore reject historical grants without a manifest digest, including revoked grants. Keep the original wallet and binary for that history.
 
 ### Connect a private HTTPS provider
 

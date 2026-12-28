@@ -664,9 +664,8 @@ fn interrupted_write(owner: bool) -> Result<()> {
             }));
         tokio::spawn(async move{axum::serve(listener,app).await});
         let w=PolicyWallet::open(egress).await?;
-        w.service.connect_account("payments".into(),Credential::Stripe{
-            api_key:zeroize::Zeroizing::new("sk_test_mock_key_12345".into())
-        }).await?;
+        w.service.connect_account("payments".into(),Credential::HttpAuth {provider:"stripe".into(),origin:"https://api.stripe.com".into(),network:None,auth:Box::new(signet_core::http_auth::HttpAuthScheme::Bearer { token:zeroize::Zeroizing::new("sk_test_mock_key_12345".into())
+         })}).await?;
         let grant=w.service.create_grant(&NewGrant{agent_did:w.agent.did.clone(),op:STRIPE_REFUND.into(),
             target:json!({"charge":"ch_test","currency":"usd","max_amount_cents":10000}),
             credential_handle:"payments".into(),pinned_kid:None,limit_calls:Some(2),
@@ -795,7 +794,6 @@ async fn authorization_confirmation_requires_its_own_scope_and_recovers_once() -
         "/authorization/draft",
         "/authorization/prepare",
         "/authorization/confirm",
-        "/accounts/s3/verify",
     ] {
         assert_eq!(
             request(&w, bridge["token"].as_str().unwrap(), Method::POST, path)
@@ -859,23 +857,14 @@ async fn authorization_confirmation_requires_its_own_scope_and_recovers_once() -
 }
 
 #[tokio::test]
-async fn guided_refund_matrix_and_explicit_account_verification() -> Result<()> {
+async fn guided_refund_matrix() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let reads = Arc::new(AtomicUsize::new(0));
     let writes = Arc::new(AtomicUsize::new(0));
     let spent = Arc::new(AtomicUsize::new(0));
-    let count = reads.clone();
     let total = spent.clone();
     let sum = spent.clone();
     let posts = writes.clone();
-    let server=Router::new().route("/v1/balance",get(move ||async move{
-    let evidence = match count.fetch_add(1,Ordering::SeqCst) {
-        0 => json!(false),
-        1 => json!(true),
-        _ => Value::Null,
-    };
-    Json(json!({"object":"balance","livemode":evidence,"available":"private"}))
- })).route("/v1/charges/{id}",get(move ||async move{
+    let server=Router::new().route("/v1/charges/{id}",get(move ||async move{
     Json(json!({"id":"ch_guided","amount_refunded":total.load(Ordering::SeqCst),"currency":"usd","amount":10000}))
  })).route("/v1/refunds",post(move |axum::Form(form):axum::Form<std::collections::HashMap<String,String>>|async move{
     let n=posts.fetch_add(1,Ordering::SeqCst)+1;
@@ -883,10 +872,10 @@ async fn guided_refund_matrix_and_explicit_account_verification() -> Result<()> 
     Json(json!({"id":format!("re_guided{n}"),"status":"succeeded","currency":"usd","amount":form["amount"].parse::<usize>().unwrap(),"charge":"ch_guided"}))
  }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let w = PolicyWallet::with_pack(
-        EgressClient::loopback_for_test(&format!("http://{}", listener.local_addr()?))?,
-        Some(Path::new("tests/fixtures/packs/stripe")),
-    )
+    let w = PolicyWallet::open(EgressClient::loopback_for_test(&format!(
+        "http://{}",
+        listener.local_addr()?
+    ))?)
     .await?;
     let serving = tokio::spawn(async move { axum::serve(listener, server).await });
     let account = json!({"handle":"sandbox","credential":{"type":"http_auth","provider":"stripe","origin":"https://api.stripe.com","auth":{"scheme":"bearer","token":"fixture_only"}}});
@@ -895,28 +884,28 @@ async fn guided_refund_matrix_and_explicit_account_verification() -> Result<()> 
         .send()
         .await?
         .error_for_status()?;
-    let verify = |body: Value| {
+    let accounts: Value = w
+        .owner_request(Method::GET, "/accounts")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(
+        accounts["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a.get("verification").is_none())
+    );
+    assert_eq!(
         w.owner_request(Method::POST, "/accounts/sandbox/verify")
-            .json(&body)
-    };
-    let plan: Value = verify(json!({}))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(reads.load(Ordering::SeqCst), 0);
-    let consent = json!({"review_id":plan["review_id"]});
-    let mode: Value = verify(consent.clone())
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(mode["mode"], "sandbox", "{mode}");
-    assert!(mode.get("available").is_none());
-    assert!(!verify(consent).send().await?.status().is_success());
-    assert_eq!(reads.load(Ordering::SeqCst), 1);
+            .json(&json!({}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     let target = json!({"currency":"usd","max_amount_cents":7500,"charge":"ch_guided"});
     let mut pins = vec![];
     for (name, review, value) in [("ask", true, "25.00"), ("cap", false, "50.00")] {
@@ -992,45 +981,6 @@ async fn guided_refund_matrix_and_explicit_account_verification() -> Result<()> 
             (calls as i64, cents as i64)
         );
     }
-    for expected in ["live", "unknown"] {
-        let preview: Value = verify(json!({}))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        let response: Value = verify(json!({"review_id":preview["review_id"]}))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        assert_eq!(response["mode"], expected);
-        assert!(response.get("available").is_none());
-    }
-    let pending: Value = verify(json!({}))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    w.service.disconnect_account("sandbox").await?;
-    let mut rotated = account;
-    rotated["credential"]["auth"]["token"] = json!("fixture_rotated");
-    w.owner_request(Method::POST, "/accounts")
-        .json(&rotated)
-        .send()
-        .await?
-        .error_for_status()?;
-    assert_eq!(
-        verify(json!({"review_id":pending["review_id"]}))
-            .send()
-            .await?
-            .status(),
-        StatusCode::CONFLICT
-    );
-    assert_eq!(reads.load(Ordering::SeqCst), 3);
-    assert_eq!(writes.load(Ordering::SeqCst), 3);
     serving.abort();
     Ok(())
 }

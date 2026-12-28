@@ -9,13 +9,19 @@ A manifest describes one operation that Signet can execute using an owner's cred
 | **Manifest** | The reviewed authority contract for one operation: input schema, grant bounds, output projection, optional preflight. Pinned by a canonical SHA-256 digest; the only durable artifact. |
 | **Pack** | A signed transfer carton of manifests (`pack.json` + one file per operation). A distribution unit, not a runtime object — it dissolves into `policy.sqlite` and digest-named files on install. |
 | **Provider** | A label threading manifests and accounts together. Not a component. |
-| **Account** | The owner's credential for a provider (bearer, header key, Basic, or OAuth 2.1). Independent of manifests. |
+| **Account** | The owner's credential for a provider (bearer, header key, Basic, OAuth 2.1 or SigV4). Independent of manifests. |
 | **Grant** | Per-agent authority over one operation, pinning that manifest's digest. |
-| **Adapter** | The runtime executor instance built from a manifest (or a compiled native primitive such as S3 signing). |
+| **Adapter** | The runtime executor instance built from a manifest. |
 
 The runtime only knows operations, grants, and adapters. "Provider catalog" means the set of reviewed manifests available to install, not a running service.
 
 See the [pack guide](../docs/operations/manifest-packs.md) to inventory a provider, publish a reviewed pack and install several operations together.
+
+## Pack-defined review and local signing
+
+`sample_arguments` supplies a schema-checked example for policy simulation. Omit it to require explicit inputs. `review_fields` lists the required scalar identifiers and budget fields permitted in a signed remote review. Omission disables signed remote task review. Review those fields for sensitive values before admitting the pack.
+
+For local signing, set `transport` to `sigv4_query`, `auth_scheme` to `sigv4`, `origin` to `credential` and `method` to `GET`. Set `signing_service` and a `max_ttl_secs` between 1 and 60. Pin every path parameter in the grant. The credential supplies the endpoint and region and must match the provider and service. The wallet signs locally and returns projected artifact fields. See the [example contract](../tests/fixtures/packs/s3/s3.presign.get.v1.json) and [provider boundary](../docs/decisions/0023-provider-packs-only.md).
 
 ## Catalog contents
 
@@ -25,7 +31,7 @@ See the [pack guide](../docs/operations/manifest-packs.md) to inventory a provid
 |---|---|---|
 | [`linear`](linear/pack.json) | Remote MCP (OAuth 2.1, Streamable HTTP) | `live-verified` — recorded signed-agent run plus fixture conformance |
 | [`slack`](slack/pack.json) | HTTP REST (bearer, OpenAPI-imported) | [`live-verified`](../docs/operations/acceptance.md#slack-pack-live-verification--8-december-2026) — live signed-agent run plus fixture conformance |
-| Development-era GitHub and Stripe manifests | HTTP REST | Moved to `tests/fixtures/packs/` as conformance fixtures; superseded catalog slots pending reviewed packs |
+| GitHub, Stripe and S3 examples | HTTP and local SigV4 signing | Maintained in Signet Registry and mirrored under `tests/fixtures/packs/` for testing |
 
 Every pack records its verification level per operation digest, never as a blanket pack badge:
 
@@ -127,7 +133,7 @@ target/release/signet --dir "$wallet" manifest add tests/fixtures/packs/github/g
 target/release/signet --dir "$wallet" manifest add tests/fixtures/packs/github/github.issue.comment.v1.json
 ```
 
-Each installation prints the SHA-256 digest of the canonical JSON. A repeated installation of an identical definition is safe. Changed semantics require a new operation name/version. An installed definition can replace a built-in provider operation only after its active grants and pending work have cleared. The S3 signing primitive is reserved.
+Each installation prints the SHA-256 digest of the canonical JSON. A repeated installation of an identical definition is safe. Changed semantics require a new operation name/version. An empty wallet has no provider operations. The same operation ID cannot be repinned to different bytes.
 
 The wallet stores the digest on new grants, verifies it against the operation registry and the owner-only manifest file at evaluation and dispatch, and includes it in the security event. The encrypted transfer bundle carries the definitions and the sealed accounts. Normal backup restore revokes grants. Planned handoff preserves them under the existing handoff rules.
 

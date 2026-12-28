@@ -181,7 +181,6 @@ pub struct Scenario {
     pub expected: Option<BTreeMap<String, Value>>,
 }
 pub struct ContextData<'a> {
-    pub verification: BTreeMap<String, Value>,
     pub registry: &'a CapabilityRegistry,
     pub accounts: &'a BTreeMap<String, String>,
 }
@@ -648,11 +647,6 @@ impl SqlitePolicyStore {
         if let Some(grant) = &issued {
             review["authority"] = guided::review_facts(grant, &after, &current, now);
             review["inspection"] = json!(registry.get(&grant.op)?.inspection());
-            review["account_verification"] = ctx
-                .verification
-                .get(&grant.credential_handle)
-                .cloned()
-                .unwrap_or_else(|| json!({"mode":"unknown"}));
         }
         review["description_digest"] = describe(registry)?["description_digest"].take();
         review["prior_snapshot_digest"] = json!(digest(&(

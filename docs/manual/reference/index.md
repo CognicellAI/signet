@@ -17,7 +17,7 @@ Use these pages to look up exact commands, endpoints, wire schemas, and manifest
 | `wallet_did` | `did:webvh:<SCID>:<host>[:path]` | Wallet identity (`signet wallet create`); changes on domain rename (`migrate-domain`). |
 | `wallet_scid` | Immutable self-certifying identifier | Derived at `did:webvh` genesis; anchors grants, policies, and manifests across domain moves. |
 | `agent_did` | `did:webvh:...` | External agent's verifiable identity (`iss` in `request-proof+jwt`). |
-| `op` | Versioned operation ID (e.g. `github.issue.read.v1`) | Installed manifest or built-in capability (`s3.presign.get.v1`). |
+| `op` | Versioned operation ID (e.g. `github.issue.read.v1`) | Installed manifest. |
 | `manifest_sha256` | 64-char hex SHA-256 of canonical manifest JSON | Pinned on `manifests` and `grants`; verified at evaluation and dispatch. |
 | `grant_id` | `grt_...` | Created when an owner approves a task or calls `POST /api/v1/grants`. |
 | `request_id` | Caller-chosen ID (`1..=128` `[A-Za-z0-9-_.]`) | Business idempotency key unique per `(iss, request_id)` (falls back to `message.messageId`). |

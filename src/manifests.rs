@@ -110,7 +110,6 @@ impl SqlitePolicyStore {
     ) -> Result<bool> {
         let op = a.operation();
         let digest = a.manifest_digest().unwrap();
-        ensure!(op != "s3.presign.get.v1", "reserved native operation");
         let existing: Option<String> =
             sqlx::query_scalar("SELECT manifest_sha256 FROM manifests WHERE operation=?")
                 .bind(op)

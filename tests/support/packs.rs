@@ -47,7 +47,7 @@ async fn catalog(
 async fn signed_offline_and_live_pack_install_during_authorized_dispatch() -> Result<()> {
     let root = tempdir()?;
     let wd = root.path().join("wallet");
-    let w = init_wallet_dir(&wd, "https://alice.example", false).await?;
+    let w = init_empty_wallet_dir(&wd, "https://alice.example", false).await?;
     let publisher = LocalIdentity::create("https://publisher.example", false).await?;
     let bob = LocalIdentity::create("https://bob.example", false).await?;
     let mirror = root.path().join("mirror");

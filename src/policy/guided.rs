@@ -310,10 +310,16 @@ mod tests {
     }
     #[test]
     fn template_compiles_and_pins() {
-        let registry = CapabilityRegistry::default_registry();
+        let mut registry = CapabilityRegistry::default_registry();
+        registry.register_manifest(
+            crate::providers::declarative::DeclarativeAdapter::parse(include_bytes!(
+                "../../tests/fixtures/packs/stripe/stripe.refund.create.v1.json"
+            ))
+            .unwrap(),
+        );
         let draft = Draft::Threshold {
-            operation: crate::providers::STRIPE_REFUND.into(),
-            target: json!({"currency":"usd"}),
+            operation: "stripe.refund.create.v1".into(),
+            target: json!({"currency":"usd","max_amount_cents":5000}),
             value: "25.00".into(),
             policy_id: "review".into(),
             revision: "1".into(),

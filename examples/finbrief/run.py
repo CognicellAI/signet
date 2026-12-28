@@ -121,7 +121,7 @@ class Demo:
                 "csv": week1,
                 "versions": [week1, week2, week3],
             }
-            s3 = {"type": "s3", "region": "us-east-1", "endpoint": f"http://127.0.0.1:{storage['port']}", **fixture}
+            s3 = {"type": "sigv4", "provider": "s3", "service": "s3", "region": "us-east-1", "endpoint": f"http://127.0.0.1:{storage['port']}", **fixture}
             if external:
                 settings = external[name]
                 bucket = settings["bucket"]
@@ -141,6 +141,7 @@ class Demo:
             password = save(self.state / (name + ".pass"), nonce())
             wallet = self.cli(directory, password, "wallet", "create", "--address", base if peer else f"https://{name}.example/wallet",
                               "--service-url", base + "/a2a")
+            self.cli(directory, password, "pack", "add", str(Path(__file__).resolve().parents[2] / "tests/fixtures/packs/s3"), "--allow-unsigned")
             proc = self.spawn(self.binary, "--dir", str(directory), "--passphrase-file", password, "wallet", "start",
                 "--listen", f"127.0.0.1:{public_port}", "--owner", f"127.0.0.1:{owner_port}",
                 "--public-url", base, "--history-dir", str(mirror), wallet_telemetry=True)

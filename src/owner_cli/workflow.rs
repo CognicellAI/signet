@@ -233,7 +233,7 @@ impl OwnerClient {
             opts().profile.as_deref().unwrap_or("local"),
             wallet["wallet_did"]
         );
-        let summary = json!({"account_verification":review["account_verification"],"manifest_sha256":review["issued"]["manifest_sha256"],"change":review["change"],"authority":review["authority"],"limits":review["limit_review"],"warnings":review["warnings"],"errors":review["errors"],"provider_checks":review["inspection"]["grant_bounds"],"external_check":review["external_check"],"review_digest":review["review_digest"],"authorization_challenge":review["authorization_challenge"]});
+        let summary = json!({"manifest_sha256":review["issued"]["manifest_sha256"],"change":review["change"],"authority":review["authority"],"limits":review["limit_review"],"warnings":review["warnings"],"errors":review["errors"],"provider_checks":review["inspection"]["grant_bounds"],"external_check":review["external_check"],"review_digest":review["review_digest"],"authorization_challenge":review["authorization_challenge"]});
         if review["issued"].is_object() && change["policy"].is_null() {
             eprintln!("{}", serde_json::to_string_pretty(&summary)?);
             if !review["authority"]["additional_rules"]
@@ -280,18 +280,6 @@ impl OwnerClient {
         };
         let result=self.post("/authorization/confirm",&json!({"change":change,"confirm_delete":change["delete"],"proof":proof,"review_digest":review["review_digest"],"acknowledgements":required})).await?;
         Ok(result)
-    }
-    pub(super) async fn verify_account(&self, handle: &str) -> Result<()> {
-        let route = format!("/accounts/{}/verify", percent_encode(handle));
-        let preview = self.post(&route, &json!({})).await?;
-        eprintln!("{}", serde_json::to_string_pretty(&preview)?);
-        confirm("Authorize this one read")?;
-        print_json(
-            &self
-                .post(&route, &json!({"review_id":preview["review_id"]}))
-                .await?,
-        );
-        Ok(())
     }
     async fn pending_decision(&self, row: &Value) -> Result<bool> {
         let reviewed_at = identity::now();
@@ -434,13 +422,6 @@ impl OwnerClient {
             .iter()
             .find(|r| r["handle"] == handle)
             .context("unknown account")?;
-        if account["verification"]["mode"] != "sandbox" {
-            eprintln!(
-                "Account mode is {}. Sandbox mode has not been verified.",
-                account["verification"]["mode"]
-            );
-            confirm("Continue outside the sandbox walkthrough")?;
-        }
         let operations = self.get_json("/authorization/describe").await?;
         let choices: Vec<_> = operations["operations"]
             .as_array()

@@ -61,7 +61,9 @@
       "currency"
     ]
   },
-  "required_scope_fields": ["currency"],
+  "required_scope_fields": [
+    "currency"
+  ],
   "budget_unit": "USD_CENTS",
   "target_ref_template": "stripe:charge:{charge}",
   "output_schema": {
@@ -128,5 +130,15 @@
         "add_arg": "amount_cents"
       }
     ]
+  },
+  "review_fields": [
+    "charge",
+    "currency",
+    "amount_cents"
+  ],
+  "sample_arguments": {
+    "charge": "ch_123",
+    "currency": "usd",
+    "amount_cents": 500
   }
 }

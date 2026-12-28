@@ -21,7 +21,7 @@ use signet_core::{
         CardVisibility, NewGrant, STATE_AUTH_REQUIRED, STATE_CANCELED, STATE_COMPLETED,
         STATE_REJECTED, TaskApproval, TaskFilter,
     },
-    providers::{COMMENT, EgressClient, PRESIGN_GET, STRIPE_REFUND},
+    providers::EgressClient,
     runtime::{self, RuntimeConfig, WalletService},
     transfer,
     vault::{Credential, Vault},
@@ -39,11 +39,37 @@ use std::{
 use tempfile::tempdir;
 use tokio::sync::Mutex;
 
+const COMMENT: &str = "github.issue.comment.v1";
+const PRESIGN_GET: &str = "s3.presign.get.v1";
+const STRIPE_REFUND: &str = "stripe.refund.create.v1";
+async fn install_examples(dir: &Path, id: &LocalIdentity, names: &[&str]) -> Result<()> {
+    let db = signet_core::policy::SqlitePolicyStore::open(
+        &dir.join("policy.sqlite"),
+        id.did.clone(),
+        id.scid()?,
+        None,
+    )
+    .await?;
+    for name in names {
+        let pack =
+            signet_core::packs::Bundle::from_dir(&Path::new("tests/fixtures/packs").join(name))?
+                .verify(None, true, None)
+                .await?;
+        db.install_pack(pack, None).await?;
+    }
+    Ok(())
+}
 fn pass() -> SecretString {
     SecretString::from("test-passphrase-15chars".to_owned())
 }
 
 async fn init_wallet_dir(dir: &Path, address: &str, p256: bool) -> Result<LocalIdentity> {
+    let id = init_empty_wallet_dir(dir, address, p256).await?;
+    install_examples(dir, &id, &["s3", "stripe", "github"]).await?;
+    Ok(id)
+}
+
+async fn init_empty_wallet_dir(dir: &Path, address: &str, p256: bool) -> Result<LocalIdentity> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -62,6 +88,7 @@ async fn init_wallet_dir(dir: &Path, address: &str, p256: bool) -> Result<LocalI
     }
     .save(&dir.join("wallet.age"), &pass(), true)?;
     transfer::private_write(&dir.join("did.jsonl"), id.history.as_bytes(), false)?;
+
     Ok(id)
 }
 
@@ -580,7 +607,9 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     .await?;
     svc.connect_account(
         "alice-s3".into(),
-        Credential::S3 {
+        Credential::Sigv4 {
+            provider: "s3".into(),
+            service: "s3".into(),
             region: "us-east-1".into(),
             endpoint: "https://s3.us-east-1.amazonaws.com".into(),
             access_key: "AKIAALICEDEMO".into(),
@@ -1122,7 +1151,7 @@ async fn a2a_jit_grant_narrowing_recurring_step_up_and_cancel() -> Result<()> {
     assert_eq!(
         row["approval_summary"],
         json!({
-            "operation": PRESIGN_GET, "bucket": "alice-vault", "key": "recurring.txt"
+            "operation": PRESIGN_GET, "args":{"bucket": "alice-vault", "key": "recurring.txt"}
         })
     );
     let current = svc
@@ -1420,6 +1449,7 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
     async fn post_refund(
         State(st): State<MockStripe>,
         headers: axum::http::HeaderMap,
+        axum::Form(form): axum::Form<std::collections::HashMap<String, String>>,
     ) -> Json<Value> {
         let count = st.refund_posts.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(idem) = headers.get("Idempotency-Key").and_then(|v| v.to_str().ok()) {
@@ -1427,7 +1457,7 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
         }
         st.refunded_total.fetch_add(1500, Ordering::SeqCst);
         Json(json!({
-            "id": format!("re_mock_{count}"),
+            "id": format!("re_mock_{count}"), "amount": form["amount"].parse::<i64>().unwrap(), "charge":form["charge"],
             "status": "succeeded",
             "currency": "usd",
             "receipt_email": "pii-must-be-stripped@acme.com",
@@ -1466,8 +1496,13 @@ async fn business_idempotency_cumulative_budget_and_stripe_output_projection() -
     let svc = runtime::open_with_config(&wdir, pass(), cfg).await?;
     svc.connect_account(
         "alice-stripe".into(),
-        Credential::Stripe {
-            api_key: zeroize::Zeroizing::new("sk_test_mock_key_12345".into()),
+        Credential::HttpAuth {
+            provider: "stripe".into(),
+            origin: "https://api.stripe.com".into(),
+            network: None,
+            auth: Box::new(signet_core::http_auth::HttpAuthScheme::Bearer {
+                token: zeroize::Zeroizing::new("sk_test_mock_key_12345".into()),
+            }),
         },
     )
     .await?;
@@ -1780,7 +1815,9 @@ async fn target_enforced_expired_artifact_redaction() -> Result<()> {
     let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
     svc.connect_account(
         "alice-s3".into(),
-        Credential::S3 {
+        Credential::Sigv4 {
+            provider: "s3".into(),
+            service: "s3".into(),
             region: "us-east-1".into(),
             endpoint: "https://s3.us-east-1.amazonaws.com".into(),
             access_key: "AKIAALICEDEMO".into(),
@@ -1914,7 +1951,9 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
     .await?;
     svc.connect_account(
         "alice-s3".into(),
-        Credential::S3 {
+        Credential::Sigv4 {
+            provider: "s3".into(),
+            service: "s3".into(),
             region: "us-east-1".into(),
             endpoint: "https://s3.us-east-1.amazonaws.com".into(),
             access_key: "AKIAALICE".into(),
@@ -1977,7 +2016,6 @@ async fn portability_service_move_and_portable_domain_rename() -> Result<()> {
     let mut standing = Vec::new();
     for key in ["standing.txt", "retired.txt"] {
         let ctx = signet_core::policy::authoring::ContextData {
-            verification: Default::default(),
             registry: &svc.registry(),
             accounts: &svc.custody.accounts().await,
         };
@@ -2421,7 +2459,9 @@ async fn multi_owner_alice_and_carol_concurrency_isolation() -> Result<()> {
     alice_svc
         .connect_account(
             "alice-s3".into(),
-            Credential::S3 {
+            Credential::Sigv4 {
+                provider: "s3".into(),
+                service: "s3".into(),
                 region: "us-east-1".into(),
                 endpoint: "https://s3.us-east-1.amazonaws.com".into(),
                 access_key: "AKIAALICE".into(),
@@ -2432,7 +2472,9 @@ async fn multi_owner_alice_and_carol_concurrency_isolation() -> Result<()> {
     carol_svc
         .connect_account(
             "carol-s3".into(),
-            Credential::S3 {
+            Credential::Sigv4 {
+                provider: "s3".into(),
+                service: "s3".into(),
                 region: "us-east-1".into(),
                 endpoint: "https://s3.us-east-1.amazonaws.com".into(),
                 access_key: "AKIACAROL".into(),
@@ -2769,7 +2811,9 @@ async fn a2a_subscribe_to_task_sse_streams_approval_to_completion() -> Result<()
     let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
     svc.connect_account(
         "alice-s3".into(),
-        Credential::S3 {
+        Credential::Sigv4 {
+            provider: "s3".into(),
+            service: "s3".into(),
             region: "us-east-1".into(),
             endpoint: "https://s3.us-east-1.amazonaws.com".into(),
             access_key: "AKIASSE".into(),
@@ -3040,7 +3084,9 @@ async fn bearer_auth_peer_onboarding_separation_and_message_id_fallback() -> Res
     let svc = runtime::open(&wdir, pass(), Some(mirror)).await?;
     svc.connect_account(
         "alice-s3".into(),
-        Credential::S3 {
+        Credential::Sigv4 {
+            provider: "s3".into(),
+            service: "s3".into(),
             region: "us-east-1".into(),
             endpoint: "https://s3.us-east-1.amazonaws.com".into(),
             access_key: "AKIABEARER".into(),
@@ -3248,8 +3294,8 @@ fn sigv4_presign_url_includes_expected_query_params() -> Result<()> {
         "us-east-1",
         "AKIAEXAMPLE",
         "secret",
-        "alice-vault",
-        "q4.txt",
+        "s3",
+        "/alice-vault/q4.txt",
         60,
         chrono::Utc::now(),
     )?;

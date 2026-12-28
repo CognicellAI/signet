@@ -232,7 +232,6 @@ pub struct WalletService {
     registry: std::sync::RwLock<CapabilityRegistry>,
     pub(crate) pack_store: Arc<SqlitePolicyStore>,
     pub(crate) authoring_lock: Mutex<()>,
-    pub(crate) account_checks: Mutex<AccountChecks>,
     pub egress: EgressClient,
     pub public_history: std::sync::RwLock<String>,
     pub history_dir: Option<PathBuf>,
@@ -446,7 +445,6 @@ impl WalletService {
         }
         let _guard = self.authoring_lock.lock().await;
         self.pack_store.invalidate_reviews().await?;
-        self.account_checks.lock().await.clear(handle);
         self.custody.set_network_trust(handle, review_id).await?;
         self.telemetry.emit_event(
             trace,
@@ -516,7 +514,6 @@ impl WalletService {
         let _lease = self.pack_store.writer_lease()?;
         let _guard = self.authoring_lock.lock().await;
         self.pack_store.invalidate_reviews().await?;
-        self.account_checks.lock().await.clear(&handle);
         self.custody.connect(handle.clone(), credential).await?;
         self.telemetry.emit_event(
             trace,
@@ -563,7 +560,6 @@ impl WalletService {
             .store
             .revoke_grants_for_credential(handle, &operations)
             .await?;
-        self.account_checks.lock().await.clear(handle);
         self.custody.disconnect(handle).await?;
         self.telemetry.emit_event(
             trace,
@@ -2698,7 +2694,6 @@ pub async fn open_with_config(
         store: sqlite.clone(),
         pack_store: sqlite,
         authoring_lock: Mutex::new(()),
-        account_checks: Mutex::default(),
         custody,
         registry: std::sync::RwLock::new(registry),
         egress: config.egress,
@@ -2735,24 +2730,5 @@ pub fn boundary_label(boundary: EnforcementBoundary) -> &'static str {
     match boundary {
         EnforcementBoundary::WalletExecuted => "wallet_executed",
         EnforcementBoundary::TargetEnforced { .. } => "target_enforced",
-    }
-}
-
-// Ephemeral evidence bound to the current wallet process and credential lifetime.
-#[derive(Default)]
-pub(crate) struct AccountChecks {
-    pub(crate) pending: std::collections::BTreeMap<String, (String, i64, String)>,
-    pub(crate) evidence: std::collections::BTreeMap<String, Value>,
-}
-impl AccountChecks {
-    pub(crate) fn clear(&mut self, handle: &str) {
-        self.pending.remove(handle);
-        self.evidence.remove(handle);
-    }
-    pub(crate) fn display(&self, handle: &str) -> Value {
-        self.evidence
-            .get(handle)
-            .cloned()
-            .unwrap_or_else(|| json!({"mode":"unknown"}))
     }
 }

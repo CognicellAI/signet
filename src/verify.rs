@@ -379,7 +379,6 @@ async fn run_case_inner(
     pair_agent(&service, &agent).await?;
     // The fixture describes authority for this isolated, disposable wallet.
     let ctx = crate::policy::authoring::ContextData {
-        verification: Default::default(),
         registry: &service.registry(),
         accounts: &service.custody.accounts().await,
     };

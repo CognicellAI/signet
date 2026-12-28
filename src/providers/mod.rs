@@ -6,15 +6,8 @@
 //! A2A transport, or Owner Control API handlers.
 
 pub mod declarative;
-pub mod github;
 #[cfg(test)]
 mod owner_fixture;
-pub mod s3;
-pub mod stripe;
-
-pub use github::{COMMENT, Comment};
-pub use s3::{PRESIGN_GET, S3Object};
-pub use stripe::{STRIPE_REFUND, StripeRefund};
 
 use crate::custody::CustodyBackend;
 use anyhow::{Result, anyhow, bail, ensure};
@@ -393,6 +386,9 @@ pub trait CapabilityAdapter: Send + Sync {
     fn approval_threshold(&self, _target: &Value) -> Result<Option<ApprovalThreshold>> {
         Ok(None)
     }
+    fn review_args(&self, _args: &Value) -> Option<Value> {
+        None
+    }
     fn sample_arguments(&self) -> Option<Value> {
         None
     }
@@ -500,14 +496,8 @@ impl Default for CapabilityRegistry {
 
 impl CapabilityRegistry {
     pub fn default_registry() -> Self {
+        #[allow(unused_mut)]
         let mut map: BTreeMap<String, Arc<dyn CapabilityAdapter>> = BTreeMap::new();
-        for adapter in [
-            Arc::new(stripe::StripeRefundAdapter) as Arc<dyn CapabilityAdapter>,
-            Arc::new(github::GithubCommentAdapter) as Arc<dyn CapabilityAdapter>,
-            Arc::new(s3::S3PresignGetAdapter) as Arc<dyn CapabilityAdapter>,
-        ] {
-            map.insert(adapter.operation().to_owned(), adapter);
-        }
         #[cfg(test)]
         if let Ok(adapter) = owner_fixture::ADAPTER.try_with(Arc::clone) {
             map.insert(adapter.operation().into(), adapter);
@@ -575,22 +565,4 @@ pub fn validate_provider_operation(
         bail!("credential provider mismatch for operation");
     }
     Ok(())
-}
-
-pub(crate) fn verification_destination(provider: &str) -> Option<&'static str> {
-    match provider {
-        "stripe" => Some(stripe::VERIFY_URL),
-        _ => None,
-    }
-}
-pub(crate) async fn verify_mode(
-    provider: &str,
-    handle: &str,
-    custody: &dyn crate::custody::CustodyBackend,
-    egress: &EgressClient,
-) -> Result<&'static str> {
-    match provider {
-        "stripe" => stripe::verify_mode(handle, custody, egress).await,
-        _ => bail!("unsupported mode check"),
-    }
 }

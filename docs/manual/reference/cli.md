@@ -22,7 +22,7 @@ Global wallet options
 | --- | --- |
 | `pack add <DIR>` | Install a reviewed pack (`pack.json` + manifests). Supply `--publisher <DID>` (plus optional `--history-dir PATH`) or `--allow-unsigned` for trusted local packs. |
 | `manifest add <FILE>` | Install a single reviewed manifest JSON file. |
-| `account add <HANDLE>` | Read one JSON credential (`http_auth`, `stripe`, `github`, or `s3`) from stdin and seal it into `wallet.age`. |
+| `account add <HANDLE>` | Read one JSON credential (`http_auth` or `sigv4`) from stdin and seal it into `wallet.age`. |
 
 ### Backup, handoff & portability
 
@@ -75,7 +75,7 @@ Use the Rust `signet` binary for wallet administration. The web companion and CL
 
 ### First sandbox delegation
 
-Use a new development profile for unsigned examples. If the wallet already exists, select it with `signet configure set /absolute/wallet/path --expected-did DID --profile sandbox` and skip creation. Stop a running wallet before installing a pack that replaces a built-in operation. Live installation rejects this conflict.
+Use a new development profile for unsigned examples. If the wallet already exists, select it with `signet configure set /absolute/wallet/path --expected-did DID --profile sandbox` and skip creation. A new wallet starts with no provider operations. A conflicting digest for the same operation ID is rejected even while stopped. Use a separate development wallet for conflicting versions.
 
 ```sh
 signet configure --profile sandbox
@@ -84,21 +84,20 @@ signet wallet create --development --address https://wallet.example.org
 signet pack search stripe
 ```
 
-Replace the example address with your DID address. Search reads public metadata without sending credentials. Obtain the exact version and digest independently from a reviewed [development registry lock](../../operations/development-registry.md). Replace the placeholder before running this command. The example is unsigned. Run the live command only if search reports Stripe v2 and its digest matches the reviewed lock. If the registry still lists v1, stop or replace `--live` with `--bundle "$HOME/workspace/signet-registry/dist/v1/packs/example/stripe/2/bundle.json"` from a reviewed local build. Keep the v2 pin. The older pack lacks the required disclosure declaration.
+Replace the example address with your DID address. Search reads public metadata without sending credentials. Obtain the exact version and digest independently from a reviewed [development registry lock](../../operations/development-registry.md). Replace the placeholder before running this command. The example is unsigned. Run the live command only if search reports Stripe v2 and its digest matches the reviewed lock. If the registry lists only v1, stop or replace `--live` with `--bundle "$HOME/workspace/signet-registry/dist/v1/packs/example/stripe/2/bundle.json"` from a reviewed local build. The v2 example supports local owner approval. For remote review, use the separately reviewed v3 bundle and its v3 digest in a fresh wallet.
 
 ```sh
 signet pack add-development example/stripe --version 2 --live --confirm-sha256 REVIEWED_SHA256
 signet wallet start --public-url http://127.0.0.1:8090
 ```
 
-Start runs in the foreground. In a second terminal select the same profile. Use a sandbox credential and a fresh, unrefunded USD 100 sandbox charge. No network call is made when sealing a static token. Verification shows a destination before asking permission for a read. Stop if the reported mode is live or unknown. Restart and credential replacement clear the evidence.
+Start runs in the foreground. In a second terminal select the same profile. Use a sandbox credential and a fresh, unrefunded USD 100 sandbox charge. No network call is made when sealing a static token. Check the sandbox independently in Stripe before continuing.
 
 ```sh
 export SIGNET_PROFILE=sandbox
 signet wallet status
 signet pack describe stripe.refund.create.v1 --plain
 signet account connect stripe --name stripe-test
-signet account verify stripe-test
 ```
 
 The caller creates a signed Connect request in its own environment using the wallet DID. The owner inspects and confirms that request. Review existing listings before replacing them. Pairing and listing alone grant no access.
@@ -111,7 +110,7 @@ signet agent listing set CALLER_DID stripe.refund.create.v1
 signet grant create --cli-auto-prompt
 ```
 
-Select the caller, account and refund operation. Pin one charge and currency `usd`. Leave optional invocation fields blank unless intended as restrictions. Enter 75.00 for the decimal charge cap, 3 calls, 30m, and a 75.00 total budget. Choose `rules` to allow automatic calls where permitted. Create attachment-only revisions `refund-review@1` above 25.00 and `refund-ceiling@1` above 50.00. Confirm each policy separately. Saved policies can be reused if you cancel issuance. Simulate `25 25.01 50 50.01`. Stop if the outcome differs from allow, step-up, step-up, deny. Verify the caller DID, account mode, target, expiry, policy revisions, limits, warnings and manifest before confirming.
+Select the caller, account and refund operation. Pin one charge and currency `usd`. Leave optional invocation fields blank unless intended as restrictions. Enter 75.00 for the decimal charge cap, 3 calls, 30m, and a 75.00 total budget. Choose `rules` to allow automatic calls where permitted. Create attachment-only revisions `refund-review@1` above 25.00 and `refund-ceiling@1` above 50.00. Confirm each policy separately. Saved policies can be reused if you cancel issuance. Simulate `25 25.01 50 50.01`. Stop if the outcome differs from allow, step-up, step-up, deny. Verify the caller DID, account handle, target, expiry, policy revisions, limits, warnings and manifest before confirming.
 
 ```sh
 signet grant list
@@ -134,7 +133,7 @@ For an independent revocation check, revoke before exhaustion and expiry, then a
 | --- | --- |
 | wallet | status |
 | pack | list, describe OPERATION, install DIRECTORY |
-| account | connect, verify, list, describe, oauth, review-network, trust-network, revoke-network, rm |
+| account | connect, list, describe, oauth, review-network, trust-network, revoke-network, rm |
 | agent | list, describe, pair, listing list, listing set, disconnect |
 | grant | create, list, describe, revisions, simulate, rebind, revoke |
 | policy | schema, list, describe, create, validate, export, prepare, confirm, simulate, delete |

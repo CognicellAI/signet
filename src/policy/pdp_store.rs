@@ -464,23 +464,23 @@ impl SqlitePolicyStore {
                 WHERE g.id IS NULL OR r.version<1 OR r.version>=g.version OR r.wallet_scid<>g.wallet_scid)")
             .fetch_one(&mut *conn).await?;
         ensure!(!gap, "incomplete grant revision history");
-        let now = identity::now();
-        // An offline manifest may replace a native operation once all of its
-        // grants are inactive. History still belongs to the original adapter.
-        let native = CapabilityRegistry::default_registry();
-        for row in sqlx::query("SELECT *,0 AS archived FROM grants UNION ALL SELECT *,1 AS archived FROM grant_revisions")
+        for row in sqlx::query("SELECT * FROM grants UNION ALL SELECT * FROM grant_revisions")
             .fetch_all(&mut *conn)
             .await?
         {
             let mut g = Self::row_to_grant(&row)?;
             ensure!(g.wallet_scid == self.wallet_scid, "foreign grant");
-            let inactive = row.try_get::<bool,_>("archived")? || g.revoked || g.expires_at.is_some_and(|e|e<=now);
-            let adapter = if inactive && g.manifest_sha256.is_none() {
-                native.get(&g.op)?
-            } else {
-                registry.get(&g.op)?
-            };
-            validate_limits(g.limit_calls,g.budget_max,g.expires_at,adapter.meta().budget_field.is_some())?;
+            ensure!(
+                g.manifest_sha256.is_some(),
+                "cannot restore grant history without a pinned operation manifest"
+            );
+            let adapter = registry.get(&g.op)?;
+            validate_limits(
+                g.limit_calls,
+                g.budget_max,
+                g.expires_at,
+                adapter.meta().budget_field.is_some(),
+            )?;
             ensure!(
                 g.manifest_sha256.as_deref() == adapter.manifest_digest(),
                 "manifest_drift"
@@ -489,7 +489,10 @@ impl SqlitePolicyStore {
             if g.revoked {
                 g.version = g.version.checked_sub(1).context("invalid revision")?;
             }
-            schema::validate(&schema::action_schema(&g.op,&adapter.input_schema())?, &rules::main_rules(&g, adapter.as_ref())?)?;
+            schema::validate(
+                &schema::action_schema(&g.op, &adapter.input_schema())?,
+                &rules::main_rules(&g, adapter.as_ref())?,
+            )?;
             validate_bindings(&g.attachments, &state.policies)?;
         }
         Ok(())

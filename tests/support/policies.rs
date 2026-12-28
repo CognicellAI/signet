@@ -17,25 +17,9 @@ struct PolicyWallet {
 
 impl PolicyWallet {
     async fn open(egress: EgressClient) -> Result<Self> {
-        Self::with_pack(egress, None).await
-    }
-    async fn with_pack(egress: EgressClient, pack: Option<&Path>) -> Result<Self> {
         let dir = tempdir()?;
         let wallet_dir = dir.path().join("wallet");
-        let id = init_wallet_dir(&wallet_dir, "https://policy-wallet.example", false).await?;
-        if let Some(path) = pack {
-            let db = signet_core::policy::SqlitePolicyStore::open(
-                &wallet_dir.join("policy.sqlite"),
-                id.did.clone(),
-                id.scid()?,
-                None,
-            )
-            .await?;
-            let pack = signet_core::packs::Bundle::from_dir(path)?
-                .verify(None, true, None)
-                .await?;
-            db.install_pack(pack, None).await?;
-        }
+        init_wallet_dir(&wallet_dir, "https://policy-wallet.example", false).await?;
         let agent = LocalIdentity::create("https://policy-agent.example", false).await?;
         write_mirror(dir.path(), &agent.did, &agent.history)?;
         let service = runtime::open_with_config(
@@ -53,7 +37,9 @@ impl PolicyWallet {
         service
             .connect_account(
                 "s3".into(),
-                Credential::S3 {
+                Credential::Sigv4 {
+                    provider: "s3".into(),
+                    service: "s3".into(),
                     region: "us-east-1".into(),
                     endpoint: "https://s3.us-east-1.amazonaws.com".into(),
                     access_key: "AKIAEXAMPLE".into(),
@@ -506,8 +492,13 @@ async fn authzen_v1_conformance_fail_closed_narrowing_and_concurrent_reservation
         .service
         .connect_account(
             "stripe".into(),
-            Credential::Stripe {
-                api_key: zeroize::Zeroizing::new("sk_fixture_test_policy".into()),
+            Credential::HttpAuth {
+                provider: "stripe".into(),
+                origin: "https://api.stripe.com".into(),
+                network: None,
+                auth: Box::new(signet_core::http_auth::HttpAuthScheme::Bearer {
+                    token: zeroize::Zeroizing::new("sk_fixture_test_policy".into()),
+                }),
             },
         )
         .await?;
@@ -813,7 +804,7 @@ async fn starter_policy_fixtures() -> Result<()> {
             );
             let result = serde_json::to_value(
                 signet_core::pdp::simulate(
-                    &Default::default(),
+                    &wallet.service.registry(),
                     &Default::default(),
                     &[],
                     &input,
@@ -850,7 +841,19 @@ fn policy_cli(wallet_dir: &Path, args: &[&str]) -> Result<std::process::Output> 
 }
 
 fn policy_cli_json(wallet_dir: &Path, args: &[&str]) -> Result<Value> {
-    let output = policy_cli(wallet_dir, args)?;
+    let mut cmd = args.to_vec();
+    let file = tempfile::NamedTempFile::new()?;
+    if let ["policy", "sample", "--op", op] = args {
+        let sample = match *op {
+            COMMENT => Some(json!({"owner":"example","repo":"demo","issue":7,"body":"Reviewed"})),
+            _ => None,
+        };
+        if let Some(value) = sample {
+            serde_json::to_writer(&file, &value)?;
+            cmd.extend(["--args", file.path().to_str().unwrap()]);
+        }
+    }
+    let output = policy_cli(wallet_dir, &cmd)?;
     anyhow::ensure!(
         output.status.success(),
         "{}",
@@ -916,7 +919,7 @@ async fn policy_samples_use_the_installed_manifest_and_validate_example_args() -
 
     let root = tempdir()?;
     let directory = root.path().join("wallet");
-    let wallet = init_wallet_dir(&directory, "https://samples.example", false).await?;
+    let wallet = init_empty_wallet_dir(&directory, "https://samples.example", false).await?;
     let store = SqlitePolicyStore::open(
         &directory.join("policy.sqlite"),
         wallet.did.clone(),
@@ -961,7 +964,6 @@ async fn policy_samples_use_the_installed_manifest_and_validate_example_args() -
     assert_eq!(input["resource"]["target_ref"], "linear:issue:ENG-42");
     assert_eq!(input["resource"]["grant_target"], json!({"id":"ENG-42"}));
 
-    // This installed manifest replaces a native adapter with the same operation ID.
     let input = policy_cli_json(&directory, &["policy", "sample", "--op", STRIPE_REFUND])?;
     assert_eq!(input["action"]["manifest_sha256"], stripe);
     assert_eq!(input["resource"]["grant_target"]["max_amount_cents"], 500);
@@ -1159,8 +1161,13 @@ async fn tuned_amount_policy_simulation_matches_live_decision() -> Result<()> {
         .service
         .connect_account(
             "stripe".into(),
-            Credential::Stripe {
-                api_key: zeroize::Zeroizing::new("sk_fixture_test_policy".into()),
+            Credential::HttpAuth {
+                provider: "stripe".into(),
+                origin: "https://api.stripe.com".into(),
+                network: None,
+                auth: Box::new(signet_core::http_auth::HttpAuthScheme::Bearer {
+                    token: zeroize::Zeroizing::new("sk_fixture_test_policy".into()),
+                }),
             },
         )
         .await?;
@@ -2155,7 +2162,7 @@ async fn approval_cannot_substitute_a_different_valid_scope() -> Result<()> {
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("cannot replace")
+                .contains("cannot change requested target")
         );
         assert!(w.service.list_grants().await?.is_empty());
     }
@@ -2188,7 +2195,9 @@ async fn replaced_credential_invalidates_unissued_approval() -> Result<()> {
     w.service
         .connect_account(
             "s3".into(),
-            Credential::S3 {
+            Credential::Sigv4 {
+                provider: "s3".into(),
+                service: "s3".into(),
                 region: "us-east-1".into(),
                 endpoint: "https://s3.us-east-1.amazonaws.com".into(),
                 access_key: "AKIAOTHER".into(),

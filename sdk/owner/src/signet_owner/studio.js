@@ -517,7 +517,6 @@
         const g = plan.issued;
         if (plan.authority) {
             const facts = plan.authority;
-            box.append(node("p","Account mode · "+(plan.account_verification?.mode || "unknown")));
             for (const b of facts.template_bounds) {
                 const message = b.effect === "deny" ? "Deny" : "Ask for approval";
                 box.append(node("p",message+" above "+b.above+" "+b.unit+" · "+b.revision));

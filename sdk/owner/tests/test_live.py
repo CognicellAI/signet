@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[3]
 OPERATION = "s3.presign.get.v1"
 TARGET = {"bucket": "fixture-bucket", "key": "report.csv"}
 CREDENTIAL = {
-    "type": "s3", "region": "us-east-1", "endpoint": "https://s3.example.test",
+    "type": "sigv4", "provider":"s3","service":"s3", "region": "us-east-1", "endpoint": "https://s3.example.test",
     "access_key": "fixture-access", "secret_key": "fixture-secret",
 }
 
@@ -69,6 +69,8 @@ class WalletFixture:
             self.wallet_dir, "wallet", "create", "--address", "https://wallet.example.test",
             "--service-url", self.public_url + "/a2a",
         )
+        for pack in ("s3", "stripe"):
+            self.command(self.wallet_dir, "pack", "add", str(ROOT / "tests/fixtures/packs" / pack), "--allow-unsigned")
         self.agent_did = self.command(self.agent_dir, "wallet", "create", "--address", "https://agent.example.test")
         name = hashlib.sha256(self.agent_did.encode()).hexdigest() + ".jsonl"
         (self.history / name).write_bytes((self.agent_dir / "did.jsonl").read_bytes())
@@ -168,9 +170,9 @@ def test_live_sdk_routes_and_restart(wallet):
             assert (await owner.wallet())["wallet_did"] == wallet.did
             updated = await owner.update_settings({"wallet_labels": {"tier": "test"}})
             assert updated["authorization"]["wallet_labels"] == {"tier": "test"}
-            assert await owner.packs() == []
+            assert {pack["pack_id"] for pack in await owner.packs()} == {"s3", "stripe"}
             receipt = await owner.install_pack({"bundle": {"index": index, "manifests": manifest_set}, "allow_unsigned": True})
-            assert (await owner.packs())[0]["pack_sha256"] == receipt["pack_sha256"]
+            assert receipt["pack_sha256"] in {pack["pack_sha256"] for pack in await owner.packs()}
             assert await owner.policies() == []
             code = 'forbid(principal,action,resource) when { context.phase == "fixture" };'
             await reviewed(owner, policy={"policy_id": "fixture", "source": code, "enabled": False})
@@ -238,7 +240,7 @@ def test_playwright_pair_list_approve_revoke(wallet):
     async def seal():
         async with wallet.owner() as owner:
             await owner.add_account("fixture", CREDENTIAL)
-            await owner.add_account("metered", {"type":"stripe","api_key":"fixture-only"})
+            await owner.add_account("metered", {"type":"http_auth","origin":"https://api.stripe.com","provider":"stripe","auth":{"scheme":"bearer","token":"fixture-only"}})
             root = ROOT / "packs" / "slack"
             index = json.loads((root / "pack.json").read_bytes())
             manifests = {r["file"]: json.loads((root / r["file"]).read_bytes()) for r in index["operations"]}
@@ -374,7 +376,7 @@ def test_playwright_pair_list_approve_revoke(wallet):
             unit = page.locator('#target [data-name="currency"]')
             unit.fill("eur")
             page.locator("#prepare").click()
-            playwright.expect(page.locator("#problem")).to_contain_text("threshold unit")
+            playwright.expect(page.locator("#problem")).to_contain_text("currency does not match operation unit")
             playwright.expect(page.locator("#commit")).to_be_disabled()
             unit.fill("usd")
             page.locator('#args [data-name="amount_cents"]').fill("120000")
@@ -399,7 +401,7 @@ def test_playwright_pair_list_approve_revoke(wallet):
                                      "--owner-url", wallet.owner_url + "/api/v1"], check=True, text=True, capture_output=True)
             cli_plan = json.loads(review.stdout)
             for key in ("change", "review_digest", "prior_snapshot_digest", "limit_review", "required_acknowledgements",
-                        "authority", "warnings", "after", "account_verification", "inspection"):
+                        "authority", "warnings", "after", "inspection"):
                 assert cli_plan[key] == browser_plan[key], key
             file.write_text(json.dumps(suite))
             result = subprocess.run([wallet.binary, "grant", "simulate",
@@ -818,7 +820,7 @@ def test_interactive_grant_from_scratch_then_revoke(wallet):
     args = ["grant", "create", "--cli-auto-prompt", *flags]
     with pexpect.spawn(wallet.binary, args, encoding="utf-8", timeout=20) as term:
         for prompt, reply in [("Caller DID", "1"), ("Connected account", "1"),
-                              ("Continue outside", "y"), ("Operation >", "1"),
+                              ("Operation >", "1"),
                               ("bucket (", "fixture-bucket"), ("key (", "report.csv"),
                               ("Maximum calls", "3"), ("Duration,", "30m"),
                               ("Always require", "always"), ("Show full review", "n"),

@@ -206,8 +206,6 @@ async def accounts_page(client: OwnerClient, csrf: str, did: str) -> str:
     cards = "".join(
         f'<article><h2>{e(account["handle"])}</h2><p>{e(account["provider"])}</p>'
         f'<p>{e(", ".join(account["operations"]))}</p><p>Removal revokes this account’s linked grants.</p>'
-        f'<p>Mode · {e(account.get("verification", {}).get("mode", "unknown"))}</p>'
-        + form("mode-preview", csrf, "", "Review mode check", scope=hidden("identifier",account["handle"]))
         + f'{network_controls(account, csrf)}'
         f'{destructive("delete-account", csrf, account["handle"], "Remove account")}</article>'
         for account in accounts

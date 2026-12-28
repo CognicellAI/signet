@@ -1,0 +1,13 @@
+{
+  "pack_id": "s3",
+  "version": 1,
+  "publisher_did": null,
+  "operations": [
+    {
+      "op": "s3.presign.get.v1",
+      "manifest_sha256": "bddb2d711ec5068d9b40928b3bcec99acd26fa928ecc6ad62a6cb380cd473bd5",
+      "file": "s3.presign.get.v1.json",
+      "discovery_safe": true
+    }
+  ]
+}

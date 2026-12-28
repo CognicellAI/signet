@@ -127,11 +127,23 @@ impl Recorder {
 fn credential(account: &Value) -> Result<Credential> {
     let token = Zeroizing::new("fixture-only-token".to_string());
     Ok(match text(account, "template")? {
-        "github" => Credential::Github { token },
-        "stripe" => Credential::Stripe {
-            api_key: Zeroizing::new("sk_test_mock_key_12345".into()),
+        "github" => Credential::HttpAuth {
+            provider: "github".into(),
+            origin: "https://api.github.com".into(),
+            network: None,
+            auth: Box::new(HttpAuthScheme::Bearer { token }),
         },
-        "s3" => Credential::S3 {
+        "stripe" => Credential::HttpAuth {
+            provider: "stripe".into(),
+            origin: "https://api.stripe.com".into(),
+            network: None,
+            auth: Box::new(signet_core::http_auth::HttpAuthScheme::Bearer {
+                token: Zeroizing::new("sk_test_mock_key_12345".into()),
+            }),
+        },
+        "s3" => Credential::Sigv4 {
+            provider: "s3".into(),
+            service: "s3".into(),
             region: "us-east-1".into(),
             endpoint: "https://s3.us-east-1.amazonaws.com".into(),
             access_key: "AKIAEXAMPLE".into(),

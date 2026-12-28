@@ -30,7 +30,7 @@ After publication, a fresh machine can install the browser companion with `pytho
 Use the directory you supplied when starting your wallet. The browser opens on `127.0.0.1:8092`. If you use `--no-open`, paste the printed single-use link into your browser. The link expires after five minutes. Restart the companion for a fresh link when the 15-minute browser session expires.
 
 1. In **Manifest packs**, paste the bundle and enter the expected publisher DID. Check the receipt and operation list after installation.
-2. In **Accounts**, start the provider’s OAuth flow, authorize in the new tab, then refresh Accounts. A provider credential can also be sealed directly. Use Verify to review the proposed destination before allowing a provider read. Restart or credential rotation clears the previous result.
+2. In **Accounts**, start the provider’s OAuth flow, authorize in the new tab, then refresh Accounts. A provider credential can also be sealed directly.
 3. In **Connect**, paste the signed envelope from the agent’s app. Inspect the verified origin, DID, and account label before confirming. Return the proof to the app that initiated pairing.
 4. In **Agents**, open the paired agent’s discovery listings and select the operations it may discover.
 5. In **Approvals**, review the requester, operation details, target, and limits. For a new grant, choose a provider account and approve the requested bounds, narrow them, or deny. When an existing grant requires another approval, review its effective bounds and approve or deny that invocation.

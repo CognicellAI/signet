@@ -6,7 +6,6 @@
 //! constant time.
 
 mod bridge;
-pub(crate) mod verification;
 use crate::decisions::Action;
 
 use crate::{
@@ -403,7 +402,6 @@ async fn prepare(
 ) -> Response {
     let _guard = st.service.authoring_lock.lock().await;
     let ctx = authoring::ContextData {
-        verification: st.service.account_checks.lock().await.evidence.clone(),
         registry: &st.service.registry(),
         accounts: &st.service.custody.accounts().await,
     };
@@ -416,7 +414,6 @@ async fn confirm(
 ) -> Response {
     let _guard = st.service.authoring_lock.lock().await;
     let ctx = authoring::ContextData {
-        verification: st.service.account_checks.lock().await.evidence.clone(),
         registry: &st.service.registry(),
         accounts: &st.service.custody.accounts().await,
     };
@@ -521,7 +518,6 @@ async fn simulate_policy(
         Simulation::Wallet(req) => {
             let _guard = st.service.authoring_lock.lock().await;
             let ctx = authoring::ContextData {
-                verification: st.service.account_checks.lock().await.evidence.clone(),
                 registry: &st.service.registry(),
                 accounts: &st.service.custody.accounts().await,
             };
@@ -625,11 +621,7 @@ async fn start_oauth(
 
 async fn list_accounts(State(st): State<OwnerState>) -> Response {
     let _guard = st.service.authoring_lock.lock().await;
-    let mut accounts = json!(st.service.list_accounts().await);
-    let checks = st.service.account_checks.lock().await;
-    for account in accounts.as_array_mut().unwrap() {
-        account["verification"] = checks.display(account["handle"].as_str().unwrap());
-    }
+    let accounts = st.service.list_accounts().await;
     Json(json!({"accounts":accounts})).into_response()
 }
 
@@ -1068,7 +1060,6 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         )
         .route("/oauth/start", post(start_oauth))
         .route("/accounts", get(list_accounts).post(connect_account))
-        .route("/accounts/{handle}/verify", post(verification::verify))
         .route("/accounts/{handle}", delete(delete_account))
         .route("/accounts/{handle}/network/preview", post(preview_network))
         .route(

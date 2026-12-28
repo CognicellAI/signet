@@ -26,6 +26,11 @@ struct Manifest {
     description: Option<String>,
     provider: String,
     transport: String,
+    signing_service: Option<String>,
+    max_ttl_secs: Option<u64>,
+    sample_arguments: Option<Value>,
+    #[serde(default)]
+    review_fields: Vec<String>,
     auth_scheme: String,
     origin: String,
     method: String,
@@ -171,7 +176,9 @@ pub struct DeclarativeAdapter {
 pub fn plain_summary(inspection: &Inspection) -> String {
     let upstream = &inspection.upstream;
     let mut lines = Vec::new();
-    if upstream.transport == "mcp_http" {
+    if upstream.transport == "sigv4_query" {
+        lines.push(format!("Locally sign GET {} for service {} using the credential endpoint. The returned URL may work for up to {} seconds even after revocation.",upstream.path_template.as_deref().unwrap_or_default(),upstream.signing_service.as_deref().unwrap_or_default(),upstream.max_ttl_secs.unwrap_or_default()));
+    } else if upstream.transport == "mcp_http" {
         let session = if upstream.initialize_session == Some(true) {
             "with session negotiation"
         } else {
@@ -361,7 +368,18 @@ pub fn plain_summary(inspection: &Inspection) -> String {
             ResponseBody::Json => lines.push(format!("HTTP {statuses} requires JSON.")),
         }
     }
-    if !outputs.is_empty() {
+    if !upstream.review_fields.is_empty() {
+        lines.push(format!(
+            "Signed approval review fields: {}.",
+            upstream.review_fields.join(", ")
+        ));
+    }
+    if upstream.transport == "sigv4_query" {
+        lines.push(format!(
+            "The wallet returns these fields locally: {}.",
+            outputs.join(", ")
+        ));
+    } else if !outputs.is_empty() {
         lines.push(format!(
         "The provider response is filtered to only: {} — every other response field is discarded.",
         outputs.join(", ")
@@ -413,6 +431,12 @@ pub struct Inspection {
 
 #[derive(Serialize)]
 pub struct InspectUpstream {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signing_service: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_ttl_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub review_fields: Vec<String>,
     pub transport: String,
     pub auth_scheme: String,
     pub origin: String,
@@ -674,15 +698,66 @@ impl DeclarativeAdapter {
                 && !m.redirects,
             "invalid manifest"
         );
-        http_auth::origin(&m.origin)?;
-        ensure!(
-            matches!(
-                m.auth_scheme.as_str(),
-                "bearer" | "basic" | "header_key" | "oauth2"
-            ),
-            "invalid auth scheme"
-        );
+        let signed = m.transport == "sigv4_query";
+        if signed {
+            ensure!(
+                m.auth_scheme == "sigv4"
+                    && m.origin == "credential"
+                    && m.method == "GET"
+                    && m.signing_service.as_deref().is_some_and(slug)
+                    && matches!(m.max_ttl_secs, Some(1..=60))
+                    && m.preflight.is_none()
+                    && m.success_status.is_none()
+                    && !m.supports_idempotency_key
+                    && m.budget_field.is_none()
+                    && response.is_none()
+                    && m.param_bindings.values().all(|v| v.location == "path")
+                    && m.output_projection
+                        .iter()
+                        .all(|(k, v)| matches!(v,Projection::Field(ptr) if ptr==&format!("/{k}"))),
+                "invalid signed URL contract"
+            );
+        } else {
+            http_auth::origin(&m.origin)?;
+            ensure!(
+                m.signing_service.is_none()
+                    && m.max_ttl_secs.is_none()
+                    && matches!(
+                        m.auth_scheme.as_str(),
+                        "bearer" | "basic" | "header_key" | "oauth2"
+                    ),
+                "invalid auth scheme"
+            );
+        }
         let input = parse_schema(&m.input_schema)?;
+        if signed {
+            ensure!(
+                input
+                    .properties
+                    .keys()
+                    .all(|k| m.required_scope_fields.contains(k)),
+                "every signed path field must be pinned"
+            );
+        }
+        if let Some(sample) = &m.sample_arguments {
+            input.validate(sample)?;
+        }
+        ensure!(
+            m.review_fields.iter().all(|k| input.required.contains(k)
+                && (m.required_scope_fields.contains(k)
+                    || m.budget_field.as_ref() == Some(k)
+                    || m.target_ref_template.contains(&format!("{{{k}}}")))
+                && input
+                    .properties
+                    .get(k)
+                    .is_some_and(|field| field.kind == "integer"
+                        || (field.kind == "string"
+                            && matches!(
+                                field.ascii_class.as_deref(),
+                                Some("slug" | "relativePath")
+                            )))),
+            "review fields must be required identifiers or budget values"
+        );
         let scope_schema = scope_schema(&m)?;
         let target = parse_schema(&scope_schema)?;
         crate::pdp::schema::action_schema(&m.operation, &m.input_schema)?;
@@ -693,7 +768,10 @@ impl DeclarativeAdapter {
             .map(parse_schema)
             .transpose()?;
         let is_mcp = m.transport == "mcp_http";
-        ensure!(is_mcp || m.transport == "http", "invalid transport");
+        ensure!(
+            signed || is_mcp || m.transport == "http",
+            "invalid transport"
+        );
         ensure!(
             matches!(
                 m.method.as_str(),
@@ -955,6 +1033,9 @@ impl DeclarativeAdapter {
             .map(|(k, s)| input_view(k, s))
             .collect();
         let upstream = InspectUpstream {
+            signing_service: self.m.signing_service.clone(),
+            max_ttl_secs: self.m.max_ttl_secs,
+            review_fields: self.m.review_fields.clone(),
             transport: self.m.transport.clone(),
             auth_scheme: self.m.auth_scheme.clone(),
             origin: self.m.origin.clone(),
@@ -1182,7 +1263,12 @@ impl CapabilityAdapter for DeclarativeAdapter {
     }
     fn meta(&self) -> AdapterMeta {
         AdapterMeta {
-            boundary: EnforcementBoundary::WalletExecuted,
+            boundary: self
+                .m
+                .max_ttl_secs
+                .map_or(EnforcementBoundary::WalletExecuted, |max_ttl_secs| {
+                    EnforcementBoundary::TargetEnforced { max_ttl_secs }
+                }),
             supports_idempotency_key: self.m.supports_idempotency_key,
             budget_field: self.m.budget_field.clone(),
         }
@@ -1200,7 +1286,12 @@ impl CapabilityAdapter for DeclarativeAdapter {
     fn audit_target(&self, v: &Value) -> Option<String> {
         template(&self.m.target_ref_template, |k| {
             let s = scalar(v.get(k).context("missing target")?)?;
-            ensure!(slug(&s), "unsafe audit value");
+            ensure!(
+                slug(&s)
+                    || (self.m.input_schema["properties"][k]["asciiClass"] == "relativePath"
+                        && schema::relative_path(&s)),
+                "unsafe audit value"
+            );
             Ok(s)
         })
         .ok()
@@ -1221,12 +1312,18 @@ impl CapabilityAdapter for DeclarativeAdapter {
         Ok(self.m.budget_unit.clone().unwrap_or_else(|| "calls".into()))
     }
     fn sample_arguments(&self) -> Option<Value> {
-        // Installed versions of built-in operations can reuse their sample.
-        // The installed schema still validates every supplied field.
-        super::CapabilityRegistry::default_registry()
-            .get(self.operation())
-            .ok()?
-            .sample_arguments()
+        self.m.sample_arguments.clone()
+    }
+    fn review_args(&self, args: &Value) -> Option<Value> {
+        if self.m.review_fields.is_empty() || !crate::discovery::disclosable(self) {
+            return None;
+        }
+        self.validate_args(args).ok()?;
+        let mut summary = json!({});
+        for field in &self.m.review_fields {
+            summary[field] = args[field].clone();
+        }
+        Some(summary)
     }
 
     fn invocation_target(&self, args: &Value) -> Result<Value> {
@@ -1269,6 +1366,30 @@ impl CapabilityAdapter for DeclarativeAdapter {
         args: &Value,
         bounds: DispatchBounds,
     ) -> Result<DispatchResult> {
+        if let (Some(service), Some(limit)) = (&self.m.signing_service, self.m.max_ttl_secs) {
+            self.validate_args(args)?;
+            ensure!(target == args, "signed path differs from grant");
+            let resource = path(&self.m.path_template, Some(&self.input), |k| {
+                scalar(&args[k])
+            })?;
+            let cap = c
+                .presign_get(
+                    h,
+                    &self.m.provider,
+                    service,
+                    &resource,
+                    bounds.remaining_seconds.min(limit),
+                    e.permit()?,
+                )
+                .await
+                .context(BeforeDispatch("artifact_not_issued"))?;
+            let payload=self.project(&json!({"method":cap.method,"presigned_url":cap.url,"ttl_seconds":cap.ttl_seconds,"expires_at":cap.expires_at}))?;
+            return Ok(DispatchResult {
+                payload,
+                provider_status: None,
+                artifact_expires_at: Some(cap.expires_at),
+            });
+        }
         let (req, id) = self
             .prepare(c, e, h, idem, target, args)
             .await

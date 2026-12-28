@@ -3,7 +3,6 @@
 use crate::{
     identity,
     policy::{STATE_AUTH_REQUIRED, TaskRecord},
-    providers::{PRESIGN_GET, STRIPE_REFUND},
     runtime::WalletService,
 };
 use anyhow::{Context, Result};
@@ -45,11 +44,11 @@ impl WalletService {
             return Ok(None);
         }
         let a = &t.payload["args"];
-        let summary = match t.op.as_deref() {
-            Some(PRESIGN_GET) => json!({"bucket":a["bucket"],"key":a["key"]}),
-            Some(STRIPE_REFUND) => json!({"charge":a["charge"],"amount_cents":a["amount_cents"],
-                "currency":a["currency"],"reason":a["reason"]}),
-            _ => return Ok(None),
+        let Some(summary) = registry
+            .get(t.op.as_deref().context("missing operation")?)?
+            .review_args(a)
+        else {
+            return Ok(None);
         };
         let decision = t.decision.as_ref().context("missing decision")?;
         let agent = self

@@ -93,17 +93,12 @@ pub fn verify_adapters() {
         }
         assert!(count > 0);
     }
-    // Read the literal in the real adapter without linking the wallet into the size probe.
-    let source = include_str!("../../../../../src/providers/s3.rs");
-    let literal = source
-        .split_once("fn input_schema(")
-        .unwrap()
-        .1
-        .split_once("json!(")
-        .unwrap()
-        .1
-        .split_once(')')
-        .unwrap()
-        .0;
-    check("s3.presign.get.v1", &serde_json::from_str(literal).unwrap());
+    let manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/packs/s3/s3.presign.get.v1.json"
+    ))
+    .unwrap();
+    check(
+        manifest["operation"].as_str().unwrap(),
+        &manifest["input_schema"],
+    );
 }

@@ -228,10 +228,29 @@ fn collection_facts_are_closed_and_never_rewrite_dispatch_arguments() -> Result<
 
 #[tokio::test]
 async fn simulation_preserves_independent_grant_facts() -> Result<()> {
-    use crate::providers::{COMMENT, CapabilityRegistry, PRESIGN_GET, STRIPE_REFUND};
-    let registry = CapabilityRegistry::default();
+    use crate::providers::CapabilityRegistry;
+    const COMMENT: &str = "github.issue.comment.v1";
+    const PRESIGN_GET: &str = "s3.presign.get.v1";
+    let mut registry = CapabilityRegistry::default();
+    assert!(registry.specs().is_empty());
+    for path in [
+        "s3/s3.presign.get.v1.json",
+        "github/github.issue.comment.v1.json",
+    ] {
+        registry.register_manifest(DeclarativeAdapter::parse(&std::fs::read(format!(
+            "tests/fixtures/packs/{path}"
+        ))?)?);
+    }
     let settings = PolicySettings::default();
-    let sample = |op| sample_input("wallet", &settings, registry.get(op)?.as_ref(), None);
+    let sample = |op| {
+        sample_input(
+            "wallet",
+            &settings,
+            registry.get(op)?.as_ref(),
+            (op == COMMENT)
+                .then(|| json!({"owner":"example","repo":"demo","issue":7,"body":"Reviewed"})),
+        )
+    };
     let input = sample(PRESIGN_GET)?;
     for draft in [json!([]), json!("invalid"), json!(false), json!(1)] {
         let mut malformed = input.clone();
@@ -284,11 +303,7 @@ async fn simulation_preserves_independent_grant_facts() -> Result<()> {
     mixed["grants"] = json!([mixed["grant"], input["grant"]]);
     mixed.as_object_mut().unwrap().remove("grant");
     assert_eq!(check(&mixed).await?.decision.verdict, Allow);
-    let mut stripe = sample(STRIPE_REFUND)?;
-    stripe["resource"]["grant_target"]["step_up_above_cents"] = json!(500);
-    assert_eq!(check(&stripe).await?.decision.verdict, Allow);
-    stripe["resource"]["grant_target"]["step_up_above_cents"] = json!(499);
-    assert_eq!(check(&stripe).await?.decision.verdict, StepUp);
+    // Monetary threshold boundaries run through the installed pack in guided_refund_matrix.
     Ok(())
 }
 
