@@ -312,10 +312,15 @@ async def grants_page(client: OwnerClient, csrf: str, did: str) -> str:
         if not grant["revoked"]:
             label = "Review renewal" if status in ("Expired", "Exhausted") else "Clone permission"
             actions += f'<p><a href="/grants?grant={quote(grant["id"])}&amp;clone=1">{label}</a></p>'
+        if status == "Active":
+            calls_left = grant["limit_calls"] - grant["used_calls"] if grant["limit_calls"] is not None else "Uncapped"
+            budget_left = f'{maximum - grant["budget_spent"]} {grant.get("budget_unit", "")}' if maximum is not None else budget
+        else:
+            calls_left = budget_left = f"Unavailable ({status.lower()})"
         usage += details([
             ("Resource", json.dumps(grant.get("target", {}))),
-            ("Remaining calls", max(0,grant["limit_calls"]-grant["used_calls"]) if grant["limit_calls"] is not None else "Uncapped"),
-            ("Remaining budget", f'{max(0, maximum-grant["budget_spent"])} {grant.get("budget_unit", "")}' if maximum is not None else budget),
+            ("Remaining calls", calls_left),
+            ("Remaining budget", budget_left),
             ("Approval", "Always ask" if grant.get("step_up") else "Apply policy rules"),
             ("Pinned rules", ", ".join(f'{b["policy_id"]}@{b["policy_revision"]}' for b in grant.get("attachments", [])) or "None"),
         ])

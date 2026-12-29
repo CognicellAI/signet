@@ -111,7 +111,22 @@ def test_steps_with_existing_grants_discovery_listings_and_revocation_notice():
         assert response.status_code == 400 and "Standing grants" in response.text
         picker = browser.get("/agents", params={"did": agent["did"]}).text
         assert "stripe.refund.create.v1" in picker and "ineligible.op" not in picker
-        assert "Previously issued capabilities remain usable until they expire" in browser.get("/grants").text
+        active = browser.get("/grants").text
+        assert "Remaining calls</dt><dd>1</dd>" in active
+        assert "Remaining budget</dt><dd>80" in active
+        for changes, reason in [
+            ({"revoked": True}, "revoked"),
+            ({"revoked": True, "limit_calls": None, "budget_max": None}, "revoked"),
+            ({"expires_at": 1}, "expired"),
+            ({"limit_calls": 2}, "exhausted"),
+            ({"budget_max": 20}, "exhausted"),
+        ]:
+            rows["grants"] = [{**grant, **changes}]
+            card = browser.get("/grants").text
+            assert "Previously issued capabilities remain usable until they expire" in card
+            for label in ("Remaining calls", "Remaining budget"):
+                assert f"{label}</dt><dd>Unavailable ({reason})</dd>" in card
+            assert "Calls used</dt><dd>2 /" in card
 
 
 def test_network_review_requires_explicit_confirmation_and_supports_revocation():

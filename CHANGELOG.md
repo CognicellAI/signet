@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `signet invoke` reports wallet policy denials with exit code 5 and the request ID. Owners can use `signet activity list --request-id ID` to inspect the decision.
+- The Owner Companion marks remaining calls and budget unavailable on revoked, expired and exhausted grants. Historical usage stays visible.
+
 ## [0.3.1] - 2026-12-21
 
 ### Upgrading

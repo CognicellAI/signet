@@ -495,13 +495,35 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
     );
 
     // 9. Revoke through the CLI; the grant is marked revoked.
-    let _ = run_cli(
+    run_cli(
         &wallet_dir,
         &owner_addr,
         &["grant", "revoke", &step_grant_id],
-    );
-    let grants = run_cli(&wallet_dir, &owner_addr, &["grant", "list"])?;
-    assert!(grants.to_string().contains("revoked"));
+    )?;
+    let mut denied_args = invocation_args;
+    let denied_id = "cli-revoked-test";
+    for (flag, value) in [
+        ("--grant-id", step_grant_id.as_str()),
+        ("--request-id", denied_id),
+    ] {
+        let index = denied_args.iter().position(|arg| *arg == flag).unwrap();
+        denied_args[index + 1] = value;
+    }
+    let denied = Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args(denied_args)
+        .output()?;
+    let message = String::from_utf8(denied.stderr)?;
+    assert_eq!(denied.status.code(), Some(5), "{message}");
+    assert!(message.contains("policy_denied") && message.contains(denied_id));
+    assert!(!message.contains("grant_revoked"));
+    let activity = run_cli(
+        &wallet_dir,
+        &owner_addr,
+        &["activity", "list", "--request-id", denied_id],
+    )?;
+    let events = activity["events"].as_array().unwrap();
+    assert!(events.iter().all(|e| e["request_id"] == denied_id));
+    assert!(events.iter().any(|e| e["reason_code"] == "grant_revoked"));
 
     // Silence unused warnings for the a2a harness handle.
     let _ = a2a_addr;
