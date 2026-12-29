@@ -15,6 +15,17 @@ Read the [Signet North Star Narrative](docs/narrative/north-star.md) first (*"Gi
 
 - **Caller-agnostic authorization.** Apply the same authentication, authorization and enforcement contracts to AI agents, applications, enterprise services and other wallets. Evaluate each request using the authenticated identity, requested operation, applicable grants and policies. Never grant implicit trust or special privileges based on caller type.
 
+## Proposal discipline
+
+Apply these rules when writing or revising proposals and when reviewing implementation scope.
+
+1. Start with the smallest enforceable invariant. Name the actor, decision and consequence of failure.
+2. Inventory existing mechanisms first. Explain why reuse or a small extension falls short before adding another mechanism.
+3. Require a demonstrated use case for new complexity. Identify the concrete failure or operator need it addresses.
+4. Separate production requirements from hypothetical future needs. Preserve essential security guarantees and list deferred work explicitly.
+5. Identify what can be removed, consolidated or left out, including redundant state, protocols and workflows.
+6. Define observable acceptance tests before expanding scope. Cover the intended journey, denied actions, failure behavior and evidence that would prove the design wrong.
+
 ## Compatibility before 1.0
 
 Until Signet releases v1.0.0, do not maintain backwards compatibility. Replace superseded contracts and remove obsolete code, aliases and fallback paths. Update the affected documentation, examples and tests together. Document breaking changes and safe upgrade steps. Never silently reset owner data or broaden existing authority.
