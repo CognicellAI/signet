@@ -292,6 +292,16 @@ def test_playwright_pair_list_approve_revoke(wallet):
             page.get_by_role("link", name="Give access").click()
             article = page.locator("#issued + article")
             grant_id = article.locator("code").inner_text()
+            article.get_by_role("link", name="Clone permission").click()
+            playwright.expect(page.locator("#successor")).to_be_visible()
+            draft = json.loads(page.locator("#document").input_value())
+            assert draft["target"] == TARGET and draft["limit_calls"] == 2
+            assert "used_calls" not in draft and "id" not in draft
+            page.locator("#renew-minutes").fill("30")
+            page.locator("#update-expiry").click()
+            page.locator("#prepare").click()
+            playwright.expect(page.locator("#impact")).to_contain_text("Overlapping grants")
+            page.get_by_role("link", name="Give access").click()
             article.locator("summary").filter(has_text="Revoke grant").click()
             article.get_by_label(f"Type {grant_id} to confirm").fill(grant_id)
             article.get_by_role("button", name="Revoke grant").click()
@@ -784,7 +794,11 @@ def test_local_socket_profile_and_companion(tmp_path, monkeypatch):
             return subprocess.run([binary, *args], check=True, env=env, capture_output=True, text=True, timeout=30).stdout
         profile = json.loads(run("configure", "set", str(wallet), "--display", "table"))
         assert profile["registry"] == "https://registry.signetlock.dev"
+        history = root / "mirror"
+        history.mkdir()
+        assert json.loads(run("configure","history",str(history)))["history_dir"] == str(history.resolve())
         did = run("--passphrase-file", str(key), "wallet", "create", "--address", "https://local.example.test").strip()
+        assert json.loads(run("configure","get"))["history_dir"] == str(history.resolve())
         process = subprocess.Popen([binary, "--passphrase-file", str(key), "wallet", "start",
                                     "--listen", f"127.0.0.1:{free_port()}"], env=env)
         try:
@@ -891,3 +905,74 @@ def test_setup_create_install_and_explicit_start():
             child = launcher.child
             assert child.returncode is None
         assert child.returncode is not None
+
+
+def test_saved_plan_replay_and_renewal(wallet, tmp_path):
+    pexpect = pytest.importorskip("pexpect")
+    async def setup():
+        async with wallet.owner() as client:
+            await client.add_account("reports", CREDENTIAL)
+            await client.connect(wallet.envelope())
+    asyncio.run(setup())
+    flags = ["--dir", str(wallet.wallet_dir), "--owner-url", wallet.owner_url + "/api/v1"]
+    def run(*args):
+        return subprocess.run([wallet.binary, *args, *flags], capture_output=True, timeout=15, stdin=subprocess.DEVNULL)
+    def confirm(*args):
+        with pexpect.spawn(wallet.binary, [*args, *flags], encoding="utf-8", timeout=15) as term:
+            term.expect_exact("Show full review")
+            term.sendline("n")
+            term.expect_exact("Apply exactly")
+            term.sendline("y")
+            term.expect(pexpect.EOF)
+        assert term.exitstatus == 0
+    draft, plan = str(tmp_path / "change.json"), str(tmp_path / "plan.json")
+    Path(draft).write_text(json.dumps({"grant":dict(agent_did=wallet.agent_did,credential_handle="reports",
+        op=OPERATION,target=TARGET,limit_calls=1,budget_max=None,step_up=True,expires_at=int(time.time())+5)}))
+    assert run("plan",draft,"--out",plan).returncode == 0
+    confirm("apply",plan)
+    assert run("apply",plan).returncode != 0
+    original, = json.loads(run("grant","list").stdout)["grants"]
+    time.sleep(max(0,original["expires_at"]-time.time()+0.1))
+    confirm("grant","renew",original["id"],"--ttl","2h")
+    rows = json.loads(run("grant","list").stdout)["grants"]
+    assert len(rows) == 2 and original in rows
+    successor, = [r for r in rows if r["id"] != original["id"]]
+    assert successor["target"] == original["target"] and successor["step_up"]
+    assert successor["expires_at"] > original["expires_at"]+7100
+
+
+def test_bridge_recovers_after_offline_start(wallet):
+    bridge = os.getenv("SIGNET_MCP_BRIDGE")
+    if not bridge:
+        pytest.skip("Set SIGNET_MCP_BRIDGE to the standalone binary")
+    async def exercise():
+        async with wallet.owner() as client:
+            await client.add_account("reports", CREDENTIAL)
+            await client.connect(wallet.envelope())
+            await client.put_listings(wallet.agent_did, [OPERATION])
+        wallet.stop()
+        cmd = [bridge, "--wallet", wallet.did, "--endpoint", wallet.public_url+"/a2a",
+               "--agent-did",wallet.agent_did,"--agent-dir",str(wallet.agent_dir),
+               "--passphrase-file",str(wallet.secret_file),"--allow-loopback","--signet",wallet.binary]
+        process = await asyncio.create_subprocess_exec(*cmd,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE)
+        async def request(i,method):
+            process.stdin.write((json.dumps(dict(jsonrpc="2.0",id=i,method=method,params={}))+"\n").encode())
+            while True:
+                frame=json.loads(await asyncio.wait_for(process.stdout.readline(),30))
+                if frame.get("id")==i:
+                    return frame["result"]
+        try:
+            assert (await request(1,"initialize"))["capabilities"]["tools"]["listChanged"]
+            tools=(await request(2,"tools/list"))["tools"]
+            assert [tool["name"] for tool in tools] == ["signet.get_task"]
+            wallet.start()
+            event=json.loads(await asyncio.wait_for(process.stdout.readline(),50))
+            assert event["method"] == "notifications/tools/list_changed"
+            tools=(await request(3,"tools/list"))["tools"]
+            assert any(t["name"].endswith(OPERATION) for t in tools)
+            result=subprocess.run([*cmd,"--doctor"],capture_output=True,check=True,timeout=30)
+            assert OPERATION in json.loads(result.stdout)["operations"]
+        finally:
+            process.stdin.close()
+            await asyncio.wait_for(process.wait(),10)
+    asyncio.run(exercise())

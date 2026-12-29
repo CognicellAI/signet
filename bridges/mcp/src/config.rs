@@ -7,6 +7,9 @@ use url::Url;
 #[derive(Parser)]
 #[command(version, about)]
 pub struct Flags {
+    /// Verify the peer and signed operation catalog, then exit without invoking.
+    #[arg(long)]
+    pub doctor: bool,
     #[arg(long)]
     config: Option<PathBuf>,
     #[arg(long)]

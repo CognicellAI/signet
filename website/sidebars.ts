@@ -7,6 +7,11 @@ export default {
     'playground-guide',
     {
       type: 'category',
+      label: 'Operator tutorials',
+      items: ['operators/cli', 'operators/gui', 'operators/configuration', 'operators/assistant'],
+    },
+    {
+      type: 'category',
       label: 'Wallet owners',
       items: [
         'wallet-owners/quickstart',

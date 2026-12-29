@@ -157,8 +157,8 @@ pub async fn proof(cfg: &Config, raw: &[u8]) -> Result<Proof> {
                 raw,
             )
             .await?;
-            let parsed: HttpMessageHeaders = serde_json::from_slice(&raw_proof)
-                .context("Invalid RFC 9421 proof from signer")?;
+            let parsed: HttpMessageHeaders =
+                serde_json::from_slice(&raw_proof).context("Invalid RFC 9421 proof from signer")?;
             Ok(Proof::HttpMessage(parsed))
         }
         Custody::Key(path) => Ok(Proof::Bearer(sign_jwk(cfg, path, raw)?)),

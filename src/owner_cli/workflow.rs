@@ -33,8 +33,11 @@ pub(super) fn render(v: &Value) {
         for (name, val) in map {
             if let Some(rows) = val.as_array() {
                 println!("{}", name.to_uppercase());
+                if rows.is_empty() {
+                    println!("  (none)");
+                }
                 for row in rows {
-                    println!("  {row}")
+                    super::operator::row(name, row);
                 }
             } else {
                 println!("{name:24} {val}")
@@ -143,7 +146,7 @@ pub enum PolicyAction {
     },
 }
 impl OwnerClient {
-    async fn post(&self, path: &str, doc: &Value) -> Result<Value> {
+    pub(super) async fn post(&self, path: &str, doc: &Value) -> Result<Value> {
         self.send_json(reqwest::Method::POST, path, doc).await
     }
     pub(super) async fn simulate(&self, file: &Path) -> Result<()> {
@@ -219,13 +222,17 @@ impl OwnerClient {
     pub(super) async fn review(&self, change: Value) -> Result<Value> {
         self.review_after(change, None).await
     }
-    async fn review_after(&self, change: Value, simulated: Option<Value>) -> Result<Value> {
+    pub(super) async fn review_after(
+        &self,
+        change: Value,
+        simulated: Option<Value>,
+    ) -> Result<Value> {
         let wallet = self.get_json("/wallet").await?;
         let review = self.post("/authorization/prepare", &change).await?;
         if let Some(digest) = simulated {
             ensure!(
                 digest == review["review_digest"],
-                "wallet changed after simulation, review again"
+                "wallet or planned change has changed, prepare and review again"
             );
         }
         eprintln!(
@@ -233,9 +240,12 @@ impl OwnerClient {
             opts().profile.as_deref().unwrap_or("local"),
             wallet["wallet_did"]
         );
-        let summary = json!({"manifest_sha256":review["issued"]["manifest_sha256"],"change":review["change"],"authority":review["authority"],"limits":review["limit_review"],"warnings":review["warnings"],"errors":review["errors"],"provider_checks":review["inspection"]["grant_bounds"],"external_check":review["external_check"],"review_digest":review["review_digest"],"authorization_challenge":review["authorization_challenge"]});
-        if review["issued"].is_object() && change["policy"].is_null() {
-            eprintln!("{}", serde_json::to_string_pretty(&summary)?);
+        if review["issued"].is_object()
+            && change["policy"].is_null()
+            && review["rebound"] == json!([])
+            && change["delete"].is_null()
+        {
+            super::operator::grant_review(&review);
             if !review["authority"]["additional_rules"]
                 .as_array()
                 .is_some_and(Vec::is_empty)
@@ -439,7 +449,9 @@ impl OwnerClient {
             desc["operation"], desc["manifest_sha256"]
         );
         if let Some(summary) = desc["inspection"]["summary"].as_str() {
-            eprintln!("{}", json!(summary));
+            for line in summary.lines() {
+                eprintln!("{}", line.escape_debug());
+            }
         }
         let schema = &desc["grant_target_schema"];
         let mut target = json!({});
@@ -576,7 +588,21 @@ impl OwnerClient {
                     )
                     .await?;
                 simulated = Some(result["review_digest"].clone());
-                eprintln!("{}", serde_json::to_string_pretty(&result)?);
+                eprintln!("Simulation only. Provider state and external vetoes are unchecked.");
+                for (case, row) in cases.iter().zip(
+                    result["results"]
+                        .as_array()
+                        .context("missing simulation results")?,
+                ) {
+                    eprintln!(
+                        "{} {}  {}  {}",
+                        case["args"][key],
+                        desc["unit"],
+                        row["candidate"]["verdict"],
+                        row["candidate"]["reason_code"]
+                    );
+                }
+                eprintln!("Review digest {}", result["review_digest"]);
             }
         }
         let result = self.review_after(change.clone(), simulated).await?;

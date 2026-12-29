@@ -6,6 +6,10 @@ hide_table_of_contents: true
 
 Signet lets you give an agent limited access to an account you control. Your wallet holds the credential and checks each request against the permission you granted.
 
+## Operator tutorials
+
+Grant a support agent limited refund access using the [CLI](operators/cli.md) or [browser](operators/gui.md), [test a JSON plan](operators/configuration.md), or [review an assistant’s draft](operators/assistant.md).
+
 <div className="manual-paths">
 <section>
 

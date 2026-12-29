@@ -294,6 +294,11 @@ async def grants_page(client: OwnerClient, csrf: str, did: str) -> str:
     for grant in grants:
         maximum = grant.get("budget_max")
         status = "Revoked" if grant["revoked"] else "Expired" if grant["expires_at"] is not None and grant["expires_at"] <= time.time() else "Active"
+        if status == "Active" and (
+            (grant["limit_calls"] is not None and grant["used_calls"] >= grant["limit_calls"])
+            or (maximum is not None and grant["budget_spent"] >= maximum)
+        ):
+            status = "Exhausted"
         budget = f'{grant["budget_spent"]} / {maximum}' if maximum is not None else ("No budget limit" if any(op["operation"]==grant["op"] and op["meta"].get("budget_field") for op in wallet["operations"]) else "Not metered")
         usage = details([
             ("Agent DID", grant["agent_did"]), ("Provider credential", grant["credential_handle"]),
@@ -304,6 +309,16 @@ async def grants_page(client: OwnerClient, csrf: str, did: str) -> str:
         if maximum is not None:
             bar += f'<progress aria-label="Budget used" value="{e(grant["budget_spent"])}" max="{e(max(1, maximum))}"></progress>'
         actions = "" if grant["revoked"] else destructive("revoke", csrf, grant["id"], "Revoke grant")
+        if not grant["revoked"]:
+            label = "Review renewal" if status in ("Expired", "Exhausted") else "Clone permission"
+            actions += f'<p><a href="/grants?grant={quote(grant["id"])}&amp;clone=1">{label}</a></p>'
+        usage += details([
+            ("Resource", json.dumps(grant.get("target", {}))),
+            ("Remaining calls", max(0,grant["limit_calls"]-grant["used_calls"]) if grant["limit_calls"] is not None else "Uncapped"),
+            ("Remaining budget", f'{max(0, maximum-grant["budget_spent"])} {grant.get("budget_unit", "")}' if maximum is not None else budget),
+            ("Approval", "Always ask" if grant.get("step_up") else "Apply policy rules"),
+            ("Pinned rules", ", ".join(f'{b["policy_id"]}@{b["policy_revision"]}' for b in grant.get("attachments", [])) or "None"),
+        ])
         notice = ""
         if grant["op"] in target_enforced:
             notice = "<p>Revocation stops future issuance. Previously issued capabilities remain usable until they expire.</p>"

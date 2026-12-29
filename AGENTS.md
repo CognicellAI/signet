@@ -13,6 +13,8 @@ Read the [Signet North Star Narrative](docs/narrative/north-star.md) first (*"Gi
 
 - **Provider configuration belongs in Signet Registry packs.** Core starts empty. Keep provider names, endpoints, operations, defaults, credential conventions and approval layouts out of runtime logic. Extend generic contract primitives when needed. Exercise real pack snapshots only as explicit fixtures.
 
+- **Caller-agnostic authorization.** Apply the same authentication, authorization and enforcement contracts to AI agents, applications, enterprise services and other wallets. Evaluate each request using the authenticated identity, requested operation, applicable grants and policies. Never grant implicit trust or special privileges based on caller type.
+
 ## Compatibility before 1.0
 
 Until Signet releases v1.0.0, do not maintain backwards compatibility. Replace superseded contracts and remove obsolete code, aliases and fallback paths. Update the affected documentation, examples and tests together. Document breaking changes and safe upgrade steps. Never silently reset owner data or broaden existing authority.

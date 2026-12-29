@@ -510,6 +510,15 @@ async fn execute(mut c: Cli) -> Result<()> {
         if std::io::stdout().is_terminal() && c.output_format.is_none() {
             c.output_format = config.output;
         }
+        if let Command::Wallet {
+            action: Wallet::Start { history_dir, .. },
+        } = &mut c.cmd
+            && history_dir.is_none()
+            && let Some(saved) = config.history_dir
+        {
+            ensure!(saved.is_dir(), "profile history directory unavailable");
+            *history_dir = Some(saved);
+        }
         c.dir = Some(config.directory);
         expected = config.expected_did;
     }
@@ -797,7 +806,14 @@ async fn execute(mut c: Cli) -> Result<()> {
             if let Some(name) = &profile {
                 let profile = profiles::read(name)?;
                 ensure!(profile.directory == dir, "profile changed during setup");
-                profiles::save(name, &dir, Some(did.clone()), profile.output, true)?;
+                profiles::save(
+                    name,
+                    &dir,
+                    Some(did.clone()),
+                    profile.output,
+                    profile.history_dir,
+                    true,
+                )?;
             }
             println!("{did}");
         }

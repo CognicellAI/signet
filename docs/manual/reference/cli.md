@@ -69,7 +69,7 @@ Standalone authoring CLI for building inventories, reviewing manifests, and publ
 
 ## Unified owner CLI
 
-For a browser-led setup, use the [local companion walkthrough](../../../sdk/owner/README.md#create-a-wallet-from-the-browser). Its launcher uses `--passphrase-stdin` for wallet creation, development import and startup. This option consumes a dedicated pipe through EOF with a 4096-byte limit. It conflicts with `--passphrase-file` and agent key import. Use the terminal prompt for manual entry.
+For a browser-led setup, use the [local companion walkthrough](../wallet-owners/owner-companion.md#create-or-start-a-wallet). Its launcher uses `--passphrase-stdin` for wallet creation, development import and startup. This option consumes a dedicated pipe through EOF with a 4096-byte limit. It conflicts with `--passphrase-file` and agent key import. Use the terminal prompt for manual entry.
 
 Use the Rust `signet` binary for wallet administration. The web companion and CLI submit changes to the same wallet. The standalone caller keeps its signing key. No agent host, cloud service or Python interpreter is required by the CLI.
 
@@ -84,10 +84,10 @@ signet wallet create --development --address https://wallet.example.org
 signet pack search stripe
 ```
 
-Replace the example address with your DID address. Search reads public metadata without sending credentials. Obtain the exact version and digest independently from a reviewed [development registry lock](../../operations/development-registry.md). Replace the placeholder before running this command. The example is unsigned. Run the live command only if search reports Stripe v2 and its digest matches the reviewed lock. If the registry lists only v1, stop or replace `--live` with `--bundle "$HOME/workspace/signet-registry/dist/v1/packs/example/stripe/2/bundle.json"` from a reviewed local build. The v2 example supports local owner approval. For remote review, use the separately reviewed v3 bundle and its v3 digest in a fresh wallet.
+Replace the example address with your DID address. Search reads public metadata without sending credentials. For a fresh wallet use version 3. Obtain the exact bundle digest independently from the reviewed Registry checkout in `development-lock.json` under `example/stripe@3`. The example is unsigned. Stop if search and the reviewed digest disagree. Existing version 2 installations can continue with local approvals. Do not install a conflicting version over a pinned operation.
 
 ```sh
-signet pack add-development example/stripe --version 2 --live --confirm-sha256 REVIEWED_SHA256
+signet pack add-development example/stripe --version 3 --live --confirm-sha256 REVIEWED_SHA256
 signet wallet start --public-url http://127.0.0.1:8090
 ```
 
@@ -135,12 +135,20 @@ For an independent revocation check, revoke before exhaustion and expiry, then a
 | pack | list, describe OPERATION, install DIRECTORY |
 | account | connect, list, describe, oauth, review-network, trust-network, revoke-network, rm |
 | agent | list, describe, pair, listing list, listing set, disconnect |
-| grant | create, list, describe, revisions, simulate, rebind, revoke |
+| grant | create, clone, template, renew, authority, list, describe, revisions, simulate, rebind, revoke |
 | policy | schema, list, describe, create, validate, export, prepare, confirm, simulate, delete |
 | approval | watch, list, describe, approve, deny |
 | activity | list, describe SEQUENCE |
 
 Use `signet configure list-profiles`, `get` or `set` without a running wallet. Profiles record the directory, optional expected DID, fixed public registry origin and preferred terminal display. For example, use `signet configure set /absolute/wallet/path --expected-did DID --display json --profile sandbox`. Keep keys out of profiles. Explicit profile selection takes precedence over SIGNET_PROFILE. A configured default profile applies when no directory or profile is supplied. Keep caller profiles and owner directories separate. Use `--output json` in automation. `--output table` is for terminals. `--no-cli-auto-prompt` disables interactive review. Never place a provider token in command history.
+
+### Operator workflows
+
+Use [the CLI guide](../operators/cli.md) to persist a trusted history mirror with `configure history PATH`. Reset with `configure clear-history`. Replacing the profile using `configure set` clears its mirror. Check the saved profile before restart.
+
+Use `grant authority ID` to inspect remaining limits and policy references. `grant clone ID --ttl 2h --out draft.json` fixes a cutoff now. `grant template ID --ttl 2h --out template.json` defers it until planning. `grant renew ID --ttl 2h` asks for confirmation before issuing separate authority for an expired or exhausted grant.
+
+For [one JSON change](../operators/configuration.md), run `validate FILE`, `plan FILE --cases CASES --out PLAN`, then `apply PLAN`. Planning accepts an optional scenario suite. Saved plans require interactive review. Do not commit private plans or real account identifiers.
 
 ### Review files and automation
 

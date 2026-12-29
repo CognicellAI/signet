@@ -470,11 +470,12 @@ impl SqlitePolicyStore {
         {
             let mut g = Self::row_to_grant(&row)?;
             ensure!(g.wallet_scid == self.wallet_scid, "foreign grant");
+            let adapter = registry.get(&g.op)?;
+            // Only unit tests can register a synthetic adapter without a manifest.
             ensure!(
-                g.manifest_sha256.is_some(),
+                g.manifest_sha256.is_some() || (cfg!(test) && adapter.manifest_digest().is_none()),
                 "cannot restore grant history without a pinned operation manifest"
             );
-            let adapter = registry.get(&g.op)?;
             validate_limits(
                 g.limit_calls,
                 g.budget_max,

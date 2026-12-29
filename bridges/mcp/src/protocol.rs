@@ -16,6 +16,7 @@ pub type Output = mpsc::Sender<Value>;
 type TaskStore = Mutex<HashMap<String, watch::Sender<Value>>>;
 pub struct Server {
     pub wallet: Wallet,
+    watching: AtomicBool,
     modern: AtomicBool,
     tasks: TaskStore,
     monitors: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -64,11 +65,58 @@ fn jit_schema() -> Value {
         "requested_budget_max":{"type":["integer","null"],"minimum":1},"requested_ttl_secs":{"type":["integer","null"],"minimum":1}
     }})
 }
+pub fn diagnostic(e: &anyhow::Error) -> &'static str {
+    if e.to_string().contains("HTTP 401") {
+        "Discovery unavailable. Wallet rejected agent authentication. Check the signer, time and agent DID history mirror."
+    } else if e.to_string().contains("HTTP 403") {
+        "Discovery unavailable. Check agent pairing and wallet access."
+    } else {
+        "Discovery unavailable. Check wallet listener, endpoint, signer and verified DID history."
+    }
+}
+
+fn fingerprint(catalog: Option<&[crate::wallet::Operation]>) -> Value {
+    json!(
+        catalog
+            .unwrap_or_default()
+            .iter()
+            .map(|op| (&op.name, &op.description, &op.schema))
+            .collect::<Vec<_>>()
+    )
+}
+
 impl Server {
+    async fn watch_catalog(self: &Arc<Self>, mut last: Value) {
+        if self.watching.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let monitor = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                let Some(server) = weak.upgrade() else { return };
+                let catalog = server.wallet.catalog().await.ok();
+                let current = fingerprint(catalog.as_ref().map(|ops| ops.as_slice()));
+                if current != last {
+                    last = current;
+                    if server
+                        .out
+                        .send(json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        });
+        self.monitors.lock().await.push(monitor.abort_handle());
+    }
     pub fn new(wallet: Wallet, out: Output) -> Self {
         Self {
             wallet,
             out,
+            watching: AtomicBool::new(false),
             modern: AtomicBool::new(false),
             tasks: Mutex::new(HashMap::new()),
             monitors: Mutex::new(Vec::new()),
@@ -85,7 +133,7 @@ impl Server {
                 let requested = p["protocolVersion"].as_str().unwrap_or("");
                 let modern = requested == "2025-11-25";
                 self.modern.store(modern, Ordering::Relaxed);
-                let mut caps = json!({"tools":{},"logging":{}});
+                let mut caps = json!({"tools":{"listChanged":true},"logging":{}});
                 if modern {
                     caps["tasks"] = json!({"cancel":{},"requests":{"tools":{"call":{}}}});
                 }
@@ -96,10 +144,13 @@ impl Server {
             "ping" | "logging/setLevel" => Ok(json!({})),
             "tools/list" => {
                 let mut tools = Vec::new();
-                if let Err(catalog_error) = self.wallet.catalog().await {
-                    let _=self.out.send(json!({"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","logger":"signet","data":format!("Discovery unavailable: {catalog_error:#}")}})).await;
+                let discovery = self.wallet.catalog().await;
+                if let Err(catalog_error) = &discovery {
+                    let _=self.out.send(json!({"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","logger":"signet","data":diagnostic(catalog_error)}})).await;
                 }
-                let catalog = self.wallet.catalog().await.ok();
+                let catalog = discovery.ok();
+                self.watch_catalog(fingerprint(catalog.as_ref().map(|ops| ops.as_slice())))
+                    .await;
                 if let Some(catalog) = catalog {
                     for op in catalog.iter() {
                         let mut args_schema = op.schema.clone();

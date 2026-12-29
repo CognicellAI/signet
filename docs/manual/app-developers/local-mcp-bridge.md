@@ -30,3 +30,15 @@ Create a private config file with the paired DIDs, verified endpoint and identit
 Configure the MCP client to launch `signet-mcp-bridge --config /absolute/path/to/config.json`; an example registration and task behavior are in the [bridge README](https://github.com/CognicellAI/signet/tree/main/bridges/mcp). The tools require a stable `request_id`; reuse the same ID and exact arguments, including `jit_grant`, for a retry. On an approval pause, the owner approves in the wallet and the client polls `signet.get_task` or uses negotiated MCP tasks. Use a fresh ID for a new operation.
 
 The Rust crate has its own workspace and lockfile; it has not been published as a separate repository. Recorded Claude Code, Cursor and OpenCode sessions remain release gates.
+
+## Diagnose missing tools
+
+Run this with the agent's existing configuration in its trusted environment.
+
+```sh
+signet-mcp-bridge --config /absolute/path/to/bridge.json --doctor
+```
+
+The check verifies the peer and requests the signed catalog as the paired agent. It does not invoke an operation. Check the endpoint and wallet DID first. On authentication failure check the signer, clock and wallet history mirror. For a verified empty list check pairing, listings and disclosure eligibility.
+
+After a client requests tools, the bridge checks the catalog every 15 seconds, using cached entries until their signed expiry. On failure it hides operation tools. It sends `notifications/tools/list_changed` when the available definitions change. A client must request the updated list. Reconnect clients that ignore notifications. Discovery never retries a provider action.

@@ -13,9 +13,26 @@ use tokio::{
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cfg = config::Flags::parse().load()?;
+    let flags = config::Flags::parse();
+    let doctor = flags.doctor;
+    let cfg = flags.load()?;
     let wallet = wallet::Wallet::new(cfg).await?;
-    wallet.verify_peer().await?;
+    if doctor {
+        wallet.verify_peer().await.map_err(|_| {
+            anyhow::anyhow!(
+                "Cannot verify wallet. Check listener, configured DID, endpoint and history cache."
+            )
+        })?;
+        let catalog = wallet
+            .catalog()
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", protocol::diagnostic(&e)))?;
+        println!(
+            "{}",
+            json!({"verified":true,"operations":catalog.iter().map(|op|&op.name).collect::<Vec<_>>(),"empty":catalog.is_empty()})
+        );
+        return Ok(());
+    }
     let (out, mut events) = mpsc::channel::<Value>(128);
     let server = Arc::new(protocol::Server::new(wallet, out.clone()));
     let writer = tokio::spawn(async move {

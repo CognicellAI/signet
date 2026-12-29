@@ -271,6 +271,8 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
             "slack.conversations.history.v1",
         ],
     )?;
+    let alias = run_cli(&wallet_dir, &owner_addr, &["agent", "describe", "cli"])?;
+    assert_eq!(alias["did"], agent.did);
     let listings = run_cli(
         &wallet_dir,
         &owner_addr,
@@ -325,6 +327,48 @@ async fn owner_cli_drives_the_full_journey() -> Result<()> {
     let grant_id = grant["id"].as_str().context("grant id")?.to_owned();
     assert_eq!(grant["manifest_sha256"].as_str().unwrap_or("").len(), 64);
 
+    let cli = |args: &[&str]| run_cli(&wallet_dir, &owner_addr, args);
+    let draft = dir.path().join("draft.json");
+    let plan = dir.path().join("plan.json");
+    let draft = draft.to_str().unwrap();
+    let plan = plan.to_str().unwrap();
+    assert_eq!(
+        cli(&["grant", "authority", &grant_id])?["remaining_calls"],
+        3
+    );
+    assert!(cli(&["grant", "renew", &grant_id, "--ttl", "2h"]).is_err());
+    cli(&["grant", "clone", &grant_id, "--ttl", "2h", "--out", draft])?;
+    assert_eq!(cli(&["validate", draft])?["valid"], true);
+    let cases = dir.path().join("cases.json");
+    let cases = cases.to_str().unwrap();
+    let mut suite = json!({"scenarios":[{"name":"permitted channel","grant_id":"$new","args":{"channel":"C-LIVE","text":"hello"},"expected":{"verdict":"deny"}}]});
+    std::fs::write(cases, serde_json::to_vec(&suite)?)?;
+    assert!(cli(&["plan", draft, "--cases", cases, "--out", plan]).is_err());
+    assert!(!Path::new(plan).exists());
+    suite["scenarios"][0]["expected"]["verdict"] = json!("allow");
+    std::fs::write(cases, serde_json::to_vec(&suite)?)?;
+    let review = cli(&["plan", draft, "--cases", cases, "--out", plan])?;
+    assert_eq!(review["issued"]["target"], grant["target"]);
+    assert_eq!(review["issued"]["used_calls"], 0);
+    assert!(cli(&["plan", draft, "--out", plan]).is_err());
+    assert!(cli(&["apply", plan]).is_err()); // no interactive consent
+    assert_eq!(
+        cli(&["grant", "list"])?["grants"].as_array().unwrap().len(),
+        1
+    );
+    let reusable = dir.path().join("template.json");
+    let reusable = reusable.to_str().unwrap();
+    cli(&[
+        "grant", "template", &grant_id, "--ttl", "2h", "--out", reusable,
+    ])?;
+    assert_eq!(
+        cli(&["plan", reusable])?["issued"]["target"],
+        grant["target"]
+    );
+    let mut edited: Value = serde_json::from_slice(&std::fs::read(reusable)?)?;
+    edited["manifest_sha256"] = json!("different");
+    std::fs::write(reusable, serde_json::to_vec(&edited)?)?;
+    assert!(cli(&["validate", reusable]).is_err());
     // 7. Signed invocation through the CLI (agent-side signing).
     let args_file = dir.path().join("args.json");
     std::fs::write(

@@ -11,6 +11,8 @@ pub struct Profile {
     pub output: Option<String>,
     #[serde(default = "registry")]
     pub registry: String,
+    #[serde(default)]
+    pub history_dir: Option<PathBuf>,
 }
 fn registry() -> String {
     "https://registry.signetlock.dev".to_owned()
@@ -18,6 +20,11 @@ fn registry() -> String {
 #[derive(Subcommand)]
 pub enum Action {
     ListProfiles,
+    /// Persist a trusted local DID history mirror for wallet start.
+    History {
+        directory: PathBuf,
+    },
+    ClearHistory,
     Get,
     Set {
         directory: PathBuf,
@@ -54,6 +61,7 @@ pub fn read(name: &str) -> Result<Profile> {
     )?;
     ensure!(
         profile.directory.is_absolute()
+            && profile.history_dir.as_ref().is_none_or(|p| p.is_absolute())
             && profile.registry == registry()
             && matches!(profile.output.as_deref(), None | Some("json" | "table"))
             && profile
@@ -69,6 +77,7 @@ pub fn save(
     directory: &Path,
     did: Option<String>,
     output: Option<String>,
+    history_dir: Option<PathBuf>,
     replace: bool,
 ) -> Result<()> {
     ensure!(directory.is_absolute(), "use an absolute wallet directory");
@@ -81,6 +90,7 @@ pub fn save(
             expected_did: did,
             output,
             registry: registry(),
+            history_dir,
         })?,
         replace,
     )
@@ -102,6 +112,19 @@ pub fn configure(name: &str, action: &Option<Action>, dir: Option<&Path>) -> Res
             return Ok(());
         }
         Some(Action::Get) => {}
+        Some(Action::History { .. } | Action::ClearHistory) => {
+            let p = read(name)?;
+            let history = if let Some(Action::History { directory }) = action {
+                ensure!(
+                    directory.is_absolute() && directory.is_dir(),
+                    "use an existing absolute history directory"
+                );
+                Some(directory.canonicalize()?)
+            } else {
+                None
+            };
+            save(name, &p.directory, p.expected_did, p.output, history, true)?;
+        }
         Some(Action::Set {
             directory,
             expected_did,
@@ -111,11 +134,18 @@ pub fn configure(name: &str, action: &Option<Action>, dir: Option<&Path>) -> Res
                 expected_did.as_ref().is_none_or(|did| !did.is_empty()),
                 "empty DID"
             );
-            save(name, directory, expected_did.clone(), display.clone(), true)?
+            save(
+                name,
+                directory,
+                expected_did.clone(),
+                display.clone(),
+                None,
+                true,
+            )?
         }
         None => {
             let default = root()?.parent().unwrap().join(name);
-            save(name, dir.unwrap_or(&default), None, None, false)?
+            save(name, dir.unwrap_or(&default), None, None, None, false)?
         }
     }
     println!("{}", serde_json::to_string_pretty(&read(name)?)?);

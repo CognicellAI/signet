@@ -242,7 +242,7 @@ fn threshold_source(operation: &str, unit: &str, pin: &str, limit: i64, review: 
 
 /// Only exact compiler output can substantiate a numeric boundary. Never
 /// extrapolate from a simulation or infer the meaning of arbitrary Cedar.
-pub(super) fn review_facts(
+pub(crate) fn review_facts(
     grant: &super::GrantSummary,
     policies: &[crate::pdp::StoredPolicy],
     previous: &[super::GrantSummary],

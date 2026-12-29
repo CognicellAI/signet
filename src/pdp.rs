@@ -166,7 +166,7 @@ pub(crate) async fn authzen_endpoint(
     Ok(endpoint)
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct StoredPolicy {
     pub policy_id: String,
     pub policy_revision: String,

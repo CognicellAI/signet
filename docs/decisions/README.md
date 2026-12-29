@@ -24,5 +24,6 @@
 | [0021](0021-standing-delegation.md) | Explicit standing delegation | Accepted |
 | [0022](0022-signed-decisions.md) | Relay consent through untrusted bridges | Proposed · implementation under test |
 | [0023](0023-provider-packs-only.md) | Provider operations come from installed packs | Accepted for development |
+| [0024](0024-reviewed-operator-plans.md) | Review one authorization change at a time | Accepted for development |
 
 The [v3 proposal](../v3-a2a-wallet-agent-proposal.md) and [A2A wire contract](../contracts/a2a-v1.md) define the architecture and delivery gates. The [delegated-use contract](../../delegated-use.md) defines behavior shared by implementations.

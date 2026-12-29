@@ -28,6 +28,7 @@ struct Catalog {
 pub struct Wallet {
     pub cfg: Config,
     http: Client,
+    verified: tokio::sync::OnceCell<()>,
     signing: Mutex<()>,
     catalog: Mutex<Option<Catalog>>,
 }
@@ -197,6 +198,7 @@ impl Wallet {
         Ok(Self {
             cfg,
             http: builder.build()?,
+            verified: tokio::sync::OnceCell::new(),
             signing: Mutex::new(()),
             catalog: Mutex::new(None),
         })
@@ -279,6 +281,7 @@ impl Wallet {
         params: Value,
         stream: bool,
     ) -> Result<(Response, String, String)> {
+        self.verify_peer().await?;
         let id = nonce();
         let body =
             serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
@@ -363,6 +366,7 @@ impl Wallet {
         }
         *slot = None;
         let history = self.history().await?;
+        self.verified.get_or_init(|| async {}).await;
         let (card, hash) = self.rpc("GetExtendedAgentCard", json!({})).await?;
         ensure!(
             card["supportedInterfaces"][0]["url"] == self.cfg.endpoint.as_str(),
@@ -401,7 +405,10 @@ impl Wallet {
         Ok(entries)
     }
     pub async fn verify_peer(&self) -> Result<()> {
-        self.history().await.map(drop)
+        self.verified
+            .get_or_try_init(|| async { self.history().await.map(drop) })
+            .await
+            .map(|_| ())
     }
 }
 fn pin_history(dir: &PathBuf, did: &str, history: &str) -> Result<()> {

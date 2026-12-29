@@ -17,6 +17,19 @@ use std::{
 
 #[derive(Clone, Subcommand)]
 pub enum Command {
+    /// Validate a change against the selected live wallet without issuing it.
+    Validate { file: PathBuf },
+    /// Review one authorization change. Optionally save a private, wallet-bound plan.
+    Plan {
+        file: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Require all expected candidate verdicts in a JSON scenario suite to match.
+        #[arg(long)]
+        cases: Option<PathBuf>,
+    },
+    /// Recheck a saved plan and request explicit owner confirmation.
+    Apply { file: PathBuf },
     #[command(skip)]
     Policies { action: PolicyAction },
     /// Review wallet activity
@@ -220,6 +233,32 @@ pub enum ListingAction {
 #[derive(Clone, Subcommand)]
 #[allow(clippy::large_enum_variant)] // Parsed once per CLI invocation.
 pub enum GrantAction {
+    /// Export the grant's restrictions as a reusable wallet-bound template.
+    Template {
+        id: String,
+        #[arg(long)]
+        ttl: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Save a new, unissued authorization draft from an existing grant.
+    Clone {
+        id: String,
+        #[arg(long)]
+        ttl: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Issue a separately reviewed successor to an expired or exhausted grant.
+    Renew {
+        id: String,
+        #[arg(long)]
+        ttl: String,
+    },
+    /// Inspect remaining limits, applicable restrictions and potential overlap.
+    Authority {
+        id: String,
+    },
     Revisions {
         id: String,
     },
@@ -406,6 +445,13 @@ pub async fn run(
     }
     match command {
         Command::PairStart { .. } => unreachable!("handled above"),
+        Command::Validate { file } => owner.plan(&file, None, None, true).await?,
+        Command::Plan { file, out, cases } => {
+            owner
+                .plan(&file, out.as_deref(), cases.as_deref(), false)
+                .await?
+        }
+        Command::Apply { file } => owner.apply_plan(&file).await?,
         Command::Policies { action } => owner.policies(action).await?,
         Command::Activity { action } => {
             let all = owner.get_json("/events/recent").await?;
@@ -583,6 +629,7 @@ pub async fn run(
         },
         Command::Agents { action } => match action {
             Some(AgentAction::Describe { did }) => {
+                let did = owner.resolve_agent(&did).await?;
                 select(&owner.get_json("/agents").await?, "agents", "did", &did)?
             }
             Some(AgentAction::Pair { .. } | AgentAction::Listing { .. }) => unreachable!(),
@@ -659,6 +706,22 @@ pub async fn run(
                     .get_json(&format!("/grants/{}/revisions", percent_encode(&id)))
                     .await?,
             ),
+            GrantAction::Template { id, ttl, out } => {
+                owner
+                    .successor(&id, &ttl, operator::Successor::Template(&out))
+                    .await?
+            }
+            GrantAction::Clone { id, ttl, out } => {
+                owner
+                    .successor(&id, &ttl, operator::Successor::Draft(&out))
+                    .await?
+            }
+            GrantAction::Renew { id, ttl } => {
+                owner
+                    .successor(&id, &ttl, operator::Successor::Renew)
+                    .await?
+            }
+            GrantAction::Authority { id } => owner.authority(&id).await?,
             GrantAction::Describe { id } => {
                 select(&owner.get_json("/grants").await?, "grants", "id", &id)?
             }
@@ -718,13 +781,17 @@ pub async fn run(
                         crate::policy::read_owner_document(&std::fs::read(from)?)?
                     }
                 } else {
-                    let agent_did = agent.context("--agent required (or pass --cli-input-json)")?;
                     let handle =
                         account.context("--account required (or pass --cli-input-json)")?;
                     let op = op.context("--op required (or pass --cli-input-json)")?;
                     let target = read_json_arg(
                         &target.context("--target JSON required (or pass --cli-input-json)")?,
                     )?;
+                    let agent_did = owner
+                        .resolve_agent(
+                            &agent.context("--agent required (or pass --cli-input-json)")?,
+                        )
+                        .await?;
                     let expires_at = if no_expiry {
                         None
                     } else {
@@ -883,6 +950,7 @@ pub async fn run(
     Ok(())
 }
 
+mod operator;
 mod workflow;
 use workflow::*;
 pub use workflow::{ActivityAction, PolicyAction, options};

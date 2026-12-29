@@ -34,6 +34,11 @@ def workspace(csrf: str, issue: bool) -> str:
 <p id="instant" role="status"></p>
 <label><input type="checkbox" id="always" checked> Ask every time under this grant</label>
 </div>
+<div id="successor" hidden>
+<p>This creates a separate grant with fresh limits. Existing usage and permissions stay unchanged.</p>
+<label>New duration in minutes<input id="renew-minutes" type="number" min="1" max="525600" value="120"></label>
+<button id="update-expiry">Set new expiry</button>
+</div>
 <div id="document-grant" hidden><label>Grant document<textarea id="document" spellcheck="false"></textarea></label></div>
 <h3>Agent can choose</h3><p id="freedom"></p><h3>Returned to the agent</h3><p id="output"></p>
 <p id="boundary"></p>
@@ -99,6 +104,7 @@ def workspace(csrf: str, issue: bool) -> str:
 </article>
 <article><h2>Review</h2>
 <button id="prepare">Review change</button>
+<button id="save-change">Save draft for CLI</button>
 <div id="impact"></div>
 <label id="typed" hidden>Type the policy ID to delete all revisions<input id="confirmation"></label>
 <button id="commit" disabled>Confirm reviewed change</button> <a href="/{"grants" if issue else "policies"}">Cancel</a>

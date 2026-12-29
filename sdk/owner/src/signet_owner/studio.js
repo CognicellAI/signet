@@ -351,6 +351,8 @@
         return {policy_id:value("pid"),policy_revision:value("rev"),source,enabled:checked("enabled")};
     }
     async function change() {
+        if (!el("successor").hidden && value("renew-minutes") !== el("renew-minutes").dataset.applied)
+            fail("Set the new expiry before reviewing this change.");
         const intent = value("intent");
         const doc = {};
         const p = intent === "publish" ? policy() : selected();
@@ -684,7 +686,26 @@
         if (!checked("issue") && !initial) el("intent").value = "publish";
         configure();
         if (selected()) await loadRevision();
-        if (initial) {
+        if (params.get("clone") === "1") {
+            if (!initial || initial.revoked || !initial.manifest_sha256 ||
+                initial.manifest_sha256 !== op.manifest_sha256)
+                fail("The original permission is unavailable, revoked or has a different manifest.");
+            const draft = {};
+            for (const k of ["agent_did","pinned_kid","op","credential_handle","target","attachments",
+                             "limit_calls","budget_max","approval_ttl","step_up"])
+                if (Object.hasOwn(initial,k)) draft[k] = initial[k];
+            el("issue").checked = true;
+            el("mode").value = "Native Cedar";
+            el("intent").value = "";
+            el("selector").value = "$new";
+            caseSelector();
+            el("document").value = pretty(draft);
+            show("successor",true);
+            setExpiry();
+            renderFields("args",op.input_schema,initial.target);
+            text("description","New permission based on "+initial.id+". Check the account, recipient, limits and pinned rules.");
+            scope();
+        } else if (initial) {
             el("issue").checked = false;
             renderFields("args",op.input_schema,initial.target);
             text("description",op.description+" · New simulation. Supply missing arguments. Historical values are unknown.");
@@ -731,6 +752,18 @@
             } catch { highlight(); }
         }
     }
+    function setExpiry() {
+        const minutes = Number(value("renew-minutes"));
+        if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 525600)
+            fail("Enter a duration from 1 to 525600 whole minutes.");
+        const grant = exactJSON(value("document"));
+        grant.expires_at = Math.floor(Date.now()/1000) + minutes * 60;
+        el("document").value = pretty(grant);
+        el("renew-minutes").dataset.applied = String(minutes);
+        invalidate();
+    }
+    on("update-expiry",setExpiry);
+    on("save-change",async () => download("authorization.json",pretty(await change())));
     on("revision",loadRevision,"change");
     function limitControls() {
         el("calls").disabled = checked("unlimited-calls");
