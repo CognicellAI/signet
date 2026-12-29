@@ -522,6 +522,10 @@ impl SqlitePolicyStore {
             &record,
         )?;
         let (mut tx, _lease) = self.begin_write().await?;
+        ensure!(
+            Self::read_binding(&mut tx).await?.is_none(),
+            crate::decisions::OwnerConsentError::Required
+        );
         let existing: Option<(String, bool)> = sqlx::query_as(
             "SELECT source,enabled FROM policies
              WHERE wallet_scid=? AND policy_id=? AND policy_revision=?",
@@ -554,6 +558,10 @@ impl SqlitePolicyStore {
 
     pub(super) async fn remove_policy(&self, id: &str, revision: Option<&str>) -> Result<bool> {
         let (mut tx, _lease) = self.begin_write().await?;
+        ensure!(
+            Self::read_binding(&mut tx).await?.is_none(),
+            crate::decisions::OwnerConsentError::Required
+        );
         let referenced: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM
             (SELECT wallet_scid,attachments FROM grants UNION ALL SELECT wallet_scid,attachments FROM grant_revisions) g,
@@ -580,6 +588,10 @@ impl SqlitePolicyStore {
     ) -> Result<Vec<GrantSummary>> {
         ensure!(!changes.is_empty(), "empty rebind");
         let (mut tx, _lease) = self.begin_write().await?;
+        ensure!(
+            Self::read_binding(&mut tx).await?.is_none(),
+            crate::decisions::OwnerConsentError::Required
+        );
         let pins = changes
             .iter()
             .flat_map(|change| &change.attachments)

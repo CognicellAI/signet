@@ -11,7 +11,12 @@ pub(crate) fn secret() -> String {
 }
 
 impl SqlitePolicyStore {
-    pub(crate) async fn issue_bridge(&self, label: &str) -> Result<Value> {
+    pub(crate) async fn issue_bridge(
+        &self,
+        label: &str,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+        _consent: &crate::decisions::OwnerConsent,
+    ) -> Result<Value> {
         ensure!(
             (1..=100).contains(&label.trim().len()) && !label.contains(char::is_control),
             "invalid label"
@@ -20,6 +25,10 @@ impl SqlitePolicyStore {
         let token = format!("{id}.{}", secret());
         let now = identity::now();
         let (mut tx, _lease) = self.begin_write().await?;
+        let out = json!({"token_id":id,"token":format!("brg_{token}"),"created_at":now});
+        if let Some(pending) = pending {
+            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
+        }
         sqlx::query("INSERT INTO bridge_tokens(token_id,label,digest,created_at) VALUES(?,?,?,?)")
             .bind(&id)
             .bind(label)
@@ -28,7 +37,7 @@ impl SqlitePolicyStore {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(json!({"token_id":id,"token":format!("brg_{token}"),"created_at":now}))
+        Ok(out)
     }
 
     pub(crate) async fn bridge_tokens(&self) -> Result<Vec<Value>> {
@@ -150,9 +159,17 @@ impl SqlitePolicyStore {
 
 use crate::decisions::Approver;
 impl SqlitePolicyStore {
-    pub(crate) async fn enroll_approver(&self, key: &Approver) -> Result<()> {
+    pub(crate) async fn enroll_approver(
+        &self,
+        key: &Approver,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+        _consent: &crate::decisions::OwnerConsent,
+    ) -> Result<()> {
         key.validate()?;
         let (mut tx, _lease) = self.begin_write().await?;
+        if let Some(pending) = pending {
+            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
+        }
         sqlx::query("INSERT INTO approvers(approver_id,profile_json,created_at) VALUES(?,?,?)")
             .bind(&key.approver_id)
             .bind(serde_json::to_string(key)?)
@@ -175,8 +192,16 @@ impl SqlitePolicyStore {
             })
             .collect()
     }
-    pub(crate) async fn remove_approver(&self, id: &str) -> Result<bool> {
+    pub(crate) async fn remove_approver(
+        &self,
+        id: &str,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+        _consent: &crate::decisions::OwnerConsent,
+    ) -> Result<bool> {
         let (mut tx, _lease) = self.begin_write().await?;
+        if let Some(pending) = pending {
+            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
+        }
         let updated = sqlx::query(
             "UPDATE approvers SET revoked_at=? WHERE approver_id=? AND revoked_at IS NULL",
         )
@@ -280,14 +305,34 @@ impl Command {
             (SELECT MAX(artifact_expires_at) FROM tasks WHERE grant_id=g.id AND artifact_expires_at>?) AS exposure
             FROM grants g WHERE id=?").bind(now).bind(grant).fetch_optional(&mut *tx).await?;
         let version = grant_row.as_ref().map(|r| r.get::<i64, _>("version"));
-        if let Some(id) = &self.bridge {
+        if self.bridge.is_some() || self.actor != "local" {
             self.fresh(now)?;
             // Enrollment IDs are immutable. Revocation and consumption serialize
             // here, after any waits for the policy veto or SQLite writer.
-            let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM bridge_tokens b, approvers a
-                WHERE b.token_id=? AND b.revoked_at IS NULL AND a.approver_id=? AND a.revoked_at IS NULL)")
-                .bind(id).bind(&self.actor).fetch_one(&mut *tx).await?;
-            ensure!(active, "revoked authority");
+            if let Some(id) = &self.bridge {
+                let active: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM bridge_tokens WHERE token_id=? AND revoked_at IS NULL)",
+                )
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+                ensure!(active, "revoked authority");
+            }
+            let actor_active: bool = if self.actor == crate::decisions::OWNER_ID {
+                sqlx::query_scalar::<_, String>("SELECT value FROM ownership WHERE key='protected'")
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .as_deref()
+                    == Some("1")
+            } else {
+                sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM approvers WHERE approver_id=? AND revoked_at IS NULL)",
+                )
+                .bind(&self.actor)
+                .fetch_one(&mut *tx)
+                .await?
+            };
+            ensure!(actor_active, "revoked authority");
             if let Some(task) = task {
                 let pending = task.decision.as_ref().context("no pending consent")?;
                 ensure!(
@@ -349,7 +394,7 @@ pub(crate) async fn forget_installation(db: &mut SqliteConnection) -> Result<()>
     sqlx::query("DELETE FROM approval_reviews")
         .execute(&mut *db)
         .await?;
-    sqlx::query("DELETE FROM settings WHERE key IN ('wallet_epoch','bridge_history')")
+    sqlx::query("DELETE FROM settings WHERE key IN ('wallet_epoch','bridge_history') OR key GLOB 'owner_challenge:*' OR key GLOB 'authorization_challenge:*'")
         .execute(&mut *db)
         .await?;
     sqlx::query("DELETE FROM decision_receipts WHERE expires_at<=?")

@@ -499,15 +499,20 @@ pub async fn run(
             }
         },
         Command::Accounts { action } => match action {
-            AccountAction::Oauth { file } => print_json(
-                &owner
-                    .send_json(
-                        reqwest::Method::POST,
-                        "/oauth/start",
-                        &read_document(&file)?,
-                    )
-                    .await?,
-            ),
+            AccountAction::Oauth { file } => {
+                let doc = read_document(&file)?;
+                print_json(
+                    &owner
+                        .send_admin_action(
+                            "oauth.start",
+                            reqwest::Method::POST,
+                            "/oauth/start",
+                            &doc,
+                            &doc,
+                        )
+                        .await?,
+                );
+            }
             AccountAction::Describe { handle } => select(
                 &owner.get_json("/accounts").await?,
                 "accounts",
@@ -526,19 +531,23 @@ pub async fn run(
             ),
             AccountAction::TrustNetwork { handle, review_id } => print_json(
                 &owner
-                    .send_json(
+                    .send_admin_action(
+                        "account.network",
                         reqwest::Method::POST,
                         &format!("/accounts/{handle}/network"),
-                        &json!({"review_id":review_id}),
+                        &json!({"review_id": review_id}),
+                        &json!({"handle": handle, "review_id": review_id}),
                     )
                     .await?,
             ),
             AccountAction::RevokeNetwork { handle } => print_json(
                 &owner
-                    .send_json(
+                    .send_admin_action(
+                        "account.network",
                         reqwest::Method::DELETE,
                         &format!("/accounts/{handle}/network"),
                         &json!({}),
+                        &json!({"handle": handle, "review_id": null}),
                     )
                     .await?,
             ),
@@ -613,12 +622,15 @@ pub async fn run(
                         "auth": {"scheme": "bearer", "token": secret}
                     })
                 };
+                let req_body = json!({"handle": handle, "credential": credential});
                 print_json(
                     &owner
-                        .send_json(
+                        .send_admin_action(
+                            "account.connect",
                             reqwest::Method::POST,
                             "/accounts",
-                            &json!({"handle": handle, "credential": credential}),
+                            &req_body,
+                            &req_body,
                         )
                         .await?,
                 );
@@ -626,10 +638,12 @@ pub async fn run(
             AccountAction::Rm { handle } => {
                 print_json(
                     &owner
-                        .send_json(
+                        .send_admin_action(
+                            "account.disconnect",
                             reqwest::Method::DELETE,
                             &format!("/accounts/{handle}"),
                             &json!({}),
+                            &json!({"handle": handle}),
                         )
                         .await?,
                 );
@@ -670,7 +684,13 @@ pub async fn run(
                 confirm("Pair this caller")?;
             }
             let confirmation = owner
-                .send_json(reqwest::Method::POST, "/connect/confirm", &request)
+                .send_admin_action(
+                    "connect.confirm",
+                    reqwest::Method::POST,
+                    "/connect/confirm",
+                    &request,
+                    &request,
+                )
                 .await?;
             match out {
                 Some(path) => std::fs::write(path, serde_json::to_vec_pretty(&confirmation)?)?,
@@ -699,10 +719,12 @@ pub async fn run(
                 }
                 print_json(
                     &owner
-                        .send_json(
+                        .send_admin_action(
+                            "agent.listings",
                             reqwest::Method::PUT,
                             &format!("/agents/{did}/operation-listings"),
                             &json!({"operations": operations}),
+                            &json!({"did": did, "operations": operations}),
                         )
                         .await?,
                 );
@@ -858,11 +880,28 @@ pub async fn run(
                     return Ok(());
                 }
                 if let Some(digest) = review_digest {
+                    let signed_proof = match proof.as_deref() {
+                        Some(path) => Some(read_document(path)?),
+                        None if opts().owner_sign_key.is_some() => {
+                            let prep = owner
+                                .send_json(reqwest::Method::POST, "/authorization/prepare", &change)
+                                .await?;
+                            if let Some(challenge) = prep.get("authorization_challenge") {
+                                Some(sign_challenge_with_key(
+                                    opts().owner_sign_key.as_deref().unwrap(),
+                                    challenge,
+                                )?)
+                            } else {
+                                None
+                            }
+                        }
+                        None => None,
+                    };
                     let response = owner
                         .send_json(
                             reqwest::Method::POST,
                             "/authorization/confirm",
-                            &json!({"change":change,"review_digest":digest,"proof":proof.as_deref().map(read_document).transpose()?,"acknowledgements":if acknowledge.is_empty(){json!({})}else{json!({"0":acknowledge})}}),
+                            &json!({"change":change,"review_digest":digest,"proof":signed_proof,"acknowledgements":if acknowledge.is_empty(){json!({})}else{json!({"0":acknowledge})}}),
                         )
                         .await?;
                     if response["recovered"] == true || response.get("receipt").is_some() {
@@ -931,13 +970,10 @@ pub async fn run(
                     Some(path) => crate::policy::read_owner_document(&std::fs::read(path)?)?,
                     None => json!({}),
                 };
+                let task = owner.get_json(&format!("/tasks/{task_id}")).await?;
                 print_json(
                     &owner
-                        .send_json(
-                            reqwest::Method::POST,
-                            &format!("/tasks/{task_id}/approve"),
-                            &approval,
-                        )
+                        .approve_task_with_consent(&task_id, &task, &approval)
                         .await?,
                 );
             }
@@ -1140,7 +1176,14 @@ impl OwnerClient {
         if self.base.is_empty() {
             return tokio::time::timeout(
                 Duration::from_secs(30),
-                crate::local_owner::send(&self.dir, &self.token, reqwest::Method::GET, path, None),
+                crate::local_owner::send(
+                    &self.dir,
+                    &self.token,
+                    reqwest::Method::GET,
+                    path,
+                    None,
+                    None,
+                ),
             )
             .await?;
         }
@@ -1154,20 +1197,36 @@ impl OwnerClient {
     }
 
     async fn send_json(&self, method: reqwest::Method, path: &str, body: &Value) -> Result<Value> {
+        self.send_json_with_proof(method, path, body, None).await
+    }
+
+    async fn send_json_with_proof(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &Value,
+        owner_proof: Option<&str>,
+    ) -> Result<Value> {
         #[cfg(unix)]
         if self.base.is_empty() {
             return tokio::time::timeout(
                 Duration::from_secs(30),
-                crate::local_owner::send(&self.dir, &self.token, method, path, Some(body)),
+                crate::local_owner::send(
+                    &self.dir,
+                    &self.token,
+                    method,
+                    path,
+                    Some(body),
+                    owner_proof,
+                ),
             )
             .await?;
         }
-        let response = self
-            .request(method, path)
-            .json(body)
-            .send()
-            .await?
-            .error_for_status()?;
+        let mut req = self.request(method, path).json(body);
+        if let Some(proof) = owner_proof {
+            req = req.header("x-signet-owner-proof", proof);
+        }
+        let response = req.send().await?.error_for_status()?;
         if response.content_length() == Some(0) {
             return Ok(json!({"ok": true}));
         }
@@ -1176,6 +1235,89 @@ impl OwnerClient {
             return Ok(json!({"ok": true}));
         }
         Ok(serde_json::from_str(&text)?)
+    }
+
+    async fn send_admin_action(
+        &self,
+        action: &str,
+        method: reqwest::Method,
+        path: &str,
+        body: &Value,
+        challenge_input: &Value,
+    ) -> Result<Value> {
+        let proof_header = if let Some(key_path) = opts().owner_sign_key.as_deref() {
+            let status = self.get_json("/owner").await?;
+            if status["protected"] == true {
+                let issued = self
+                    .send_json(
+                        reqwest::Method::POST,
+                        "/owner/challenge",
+                        &json!({"action": action, "input": challenge_input}),
+                    )
+                    .await?;
+                let proof = sign_challenge_with_key(key_path, &issued["challenge"])?;
+                Some(serde_json::to_string(&proof)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.send_json_with_proof(method, path, body, proof_header.as_deref())
+            .await
+    }
+
+    async fn approve_task_with_consent(
+        &self,
+        task_id: &str,
+        task: &Value,
+        approval: &Value,
+    ) -> Result<Value> {
+        let proof_header = if let Some(key_path) = opts().owner_sign_key.as_deref() {
+            let status = self.get_json("/owner").await?;
+            if status["protected"] == true {
+                if task["grant_id"].is_null() {
+                    let issued = self
+                        .send_json(
+                            reqwest::Method::POST,
+                            "/owner/challenge",
+                            &json!({"action": "task.approve_jit", "input": {"task_id": task_id, "approval": approval}}),
+                        )
+                        .await?;
+                    Some(serde_json::to_string(&sign_challenge_with_key(
+                        key_path,
+                        &issued["challenge"],
+                    )?)?)
+                } else if let Some(review_jws) = task["approval_request_jws"].as_str() {
+                    Some(serde_json::to_string(&sign_task_decision_with_key(
+                        key_path, review_jws,
+                    )?)?)
+                } else {
+                    let issued = self
+                        .send_json(
+                            reqwest::Method::POST,
+                            "/owner/challenge",
+                            &json!({"action": "task.approve_step_up", "input": {"task_id": task_id, "approval": approval}}),
+                        )
+                        .await?;
+                    Some(serde_json::to_string(&sign_challenge_with_key(
+                        key_path,
+                        &issued["challenge"],
+                    )?)?)
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.send_json_with_proof(
+            reqwest::Method::POST,
+            &format!("/tasks/{task_id}/approve"),
+            approval,
+            proof_header.as_deref(),
+        )
+        .await
     }
 
     async fn packs_add(
@@ -1196,9 +1338,167 @@ impl OwnerClient {
         } else {
             crate::packs::strict_json(&std::fs::read(source)?)?
         };
-        self.send_json(reqwest::Method::POST, "/packs", &bundle)
-            .await
+        self.send_admin_action(
+            "pack.install",
+            reqwest::Method::POST,
+            "/packs",
+            &bundle,
+            &bundle,
+        )
+        .await
     }
+}
+
+/// Use the same signed install decision when the owner opens a stopped wallet.
+pub async fn install_offline_pack(
+    service: std::sync::Arc<crate::runtime::WalletService>,
+    pack: crate::packs::VerifiedPack,
+) -> Result<Value> {
+    let key = opts()
+        .owner_sign_key
+        .as_deref()
+        .context("protected pack installation requires --owner-sign-key")?;
+    let input = json!({"pack_id": pack.receipt.pack_id, "version":pack.receipt.version, "pack_sha256":pack.receipt.pack_sha256});
+    eprintln!("Installing reviewed pack {input}");
+    let digest = crate::identity::sha256_hex(&crate::identity::canonical_json_bytes(&input)?);
+    let challenge = service
+        .pack_store
+        .allocate_owner_challenge("pack.install", &digest)
+        .await?;
+    let proof = serde_json::from_value(sign_challenge_with_key(key, &challenge)?)?;
+    service
+        .install_pack_consented(
+            pack,
+            None,
+            Some(proof),
+            crate::telemetry::TraceContext::from_traceparent(None),
+        )
+        .await
+}
+
+pub fn generate_owner_key(private_out: &Path, public_out: &Path) -> Result<()> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    use ed25519_dalek::SigningKey;
+    use rand::{RngCore, rngs::OsRng};
+
+    let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(&mut *secret);
+    let signing = SigningKey::from_bytes(&secret);
+    let x = B64.encode(signing.verifying_key().as_bytes());
+    let d = zeroize::Zeroizing::new(B64.encode(secret.as_slice()));
+    let private_jwk = json!({
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": x,
+        "d": *d,
+    });
+    let mut public_doc = json!({
+        "profile": "ed25519",
+        "public_key_jwk": {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": x,
+        }
+    });
+    let purpose = "signet.owner.enroll.v1";
+    public_doc["proof"] =
+        sign_ed25519_jws(&signing, purpose, &json!({"type":purpose,"key":public_doc}))?;
+    crate::transfer::private_write(
+        private_out,
+        &serde_json::to_vec_pretty(&private_jwk)?,
+        false,
+    )?;
+    crate::transfer::private_write(public_out, &serde_json::to_vec_pretty(&public_doc)?, false)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "profile": "ed25519",
+            "private_key": private_out,
+            "public_key": public_out,
+        }))?
+    );
+    Ok(())
+}
+
+fn load_ed25519_signing_key(key_path: &Path) -> Result<ed25519_dalek::SigningKey> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    let doc: Value = serde_json::from_slice(&std::fs::read(key_path)?)?;
+    anyhow::ensure!(
+        doc["kty"] == "OKP" && doc["crv"] == "Ed25519",
+        "expected an OKP Ed25519 private JWK"
+    );
+    let d_str = doc["d"].as_str().context("missing private key `d`")?;
+    let bytes = zeroize::Zeroizing::new(B64.decode(d_str)?);
+    let raw: [u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid Ed25519 private key length"))?;
+    Ok(ed25519_dalek::SigningKey::from_bytes(&raw))
+}
+
+fn sign_ed25519_jws(key: &ed25519_dalek::SigningKey, typ: &str, payload: &Value) -> Result<Value> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    use ed25519_dalek::Signer;
+    let header = B64.encode(json!({"alg": "EdDSA", "typ": typ, "kid": "owner"}).to_string());
+    let body = B64.encode(serde_json::to_vec(payload)?);
+    let sig = key.sign(format!("{header}.{body}").as_bytes());
+    Ok(json!({"jws": format!("{header}.{body}.{}", B64.encode(sig.to_bytes()))}))
+}
+
+pub(crate) fn sign_challenge_with_key(key_path: &Path, challenge: &Value) -> Result<Value> {
+    let key = load_ed25519_signing_key(key_path)?;
+    let mut envelope = challenge.clone();
+    let typ = envelope["type"]
+        .as_str()
+        .context("challenge missing type")?
+        .to_owned();
+    envelope["approver_id"] = json!("owner");
+    envelope["jti"] = json!(identity::nonce());
+    sign_ed25519_jws(&key, &typ, &envelope)
+}
+
+pub(crate) fn sign_task_decision_with_key(
+    key_path: &Path,
+    approval_request_jws: &str,
+) -> Result<Value> {
+    let key = load_ed25519_signing_key(key_path)?;
+    let (_hdr, claims) = identity::inspect::<Value>(approval_request_jws)?;
+    let now = identity::now();
+    let exp = claims["exp"].as_i64().unwrap_or(now + 120).min(now + 300);
+    let envelope = json!({
+        "type": "signet.task.decision.v1",
+        "wallet_scid": claims["wallet_scid"],
+        "wallet_did": claims["wallet_did"],
+        "task_id": claims["task_id"],
+        "grant_id": claims["grant_id"],
+        "review_id": claims["review_id"],
+        "challenge": claims["challenge"],
+        "request_digest": claims["request_digest"],
+        "summary_sha256": claims["summary_sha256"],
+        "decision": "approve",
+        "approver_id": "owner",
+        "jti": identity::nonce(),
+        "iat": now,
+        "exp": exp,
+    });
+    sign_ed25519_jws(&key, "signet.task.decision.v1", &envelope)
+}
+
+pub fn sign_consent_cli(key_path: &Path, challenge_path: &Path) -> Result<()> {
+    let input = read_document(challenge_path)?;
+    let out = if let Some(review_jws) = input.as_str() {
+        sign_task_decision_with_key(key_path, review_jws)?
+    } else if let Some(review_jws) = input["approval_request_jws"].as_str() {
+        sign_task_decision_with_key(key_path, review_jws)?
+    } else {
+        let challenge = input
+            .get("challenge")
+            .filter(|v| v.is_object())
+            .unwrap_or(&input);
+        sign_challenge_with_key(key_path, challenge)?
+    };
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(())
 }
 
 /// Caller side of pairing: sign a connect request with the identity in

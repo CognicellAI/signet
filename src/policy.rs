@@ -765,6 +765,7 @@ pub fn format_utc(ts: i64) -> String {
 }
 
 pub struct SqlitePolicyStore {
+    pub(crate) sealed_owner: std::sync::OnceLock<Option<crate::vault::OwnershipBinding>>,
     pub(crate) instance_lock: std::sync::Mutex<Option<std::sync::Arc<std::fs::File>>>,
     pub(crate) manifest_dir: std::path::PathBuf,
     pub pool: SqlitePool,
@@ -791,13 +792,19 @@ impl SqlitePolicyStore {
     }
 
     // Check custody after waiting for SQLite, and retain it until commit.
-    async fn begin_write(
+    pub(crate) async fn begin_write(
         &self,
     ) -> Result<(
         sqlx::Transaction<'static, sqlx::Sqlite>,
         std::sync::Arc<std::fs::File>,
     )> {
-        let tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some(expected) = self.sealed_owner.get() {
+            ensure!(
+                &Self::read_binding(&mut tx).await? == expected,
+                "ownership state mismatch"
+            );
+        }
         Ok((tx, self.writer_lease()?))
     }
 
@@ -913,6 +920,7 @@ impl SqlitePolicyStore {
         .await?;
 
         Ok(Self {
+            sealed_owner: Default::default(),
             instance_lock: Default::default(),
             manifest_dir: path
                 .parent()
@@ -1171,45 +1179,16 @@ impl PolicyStore for SqlitePolicyStore {
         visibility: Option<CardVisibility>,
         authorization: Option<(&PolicySettings, &PolicySettings)>,
     ) -> Result<WalletSettings> {
-        let (mut tx, _lease) = self.begin_write().await?;
-        if let Some(url_str) = public_base_url {
-            let parsed = url::Url::parse(url_str)?;
-            ensure!(
-                matches!(parsed.scheme(), "https" | "http"),
-                "invalid public_base_url scheme"
-            );
-            sqlx::query(
-                "INSERT OR REPLACE INTO settings (key,value) VALUES ('public_base_url',?1)",
-            )
-            .bind(url_str.trim_end_matches('/'))
-            .execute(&mut *tx)
-            .await?;
-        }
-        if let Some(vis) = visibility {
-            sqlx::query(
-                "INSERT OR REPLACE INTO settings (key,value) VALUES ('agent_card_visibility',?1)",
-            )
-            .bind(vis.as_str())
-            .execute(&mut *tx)
-            .await?;
-        }
-        if let Some((previous, next)) = authorization {
-            pdp_store::validate_settings(next)?;
-            let state = policy_state(&mut tx, &self.wallet_scid, None).await?;
-            ensure!(
-                &state.settings == previous,
-                "policy settings changed before commit"
-            );
-            sqlx::query(
-                "INSERT OR REPLACE INTO settings(key,value) VALUES('authorization_settings',?1)",
-            )
-            .bind(serde_json::to_string(next)?)
-            .execute(&mut *tx)
-            .await?;
-            pdp_store::bump_policy_revision(&mut tx).await?;
-        }
-        tx.commit().await?;
-        self.settings().await
+        // Direct trait calls without OwnerConsent are permitted only on unprotected wallets.
+        ensure!(
+            !self
+                .protected()
+                .await
+                .map_err(|_| anyhow!(crate::decisions::OwnerConsentError::Unavailable))?,
+            crate::decisions::OwnerConsentError::Required
+        );
+        self.update_settings_inner(public_base_url, visibility, authorization, None)
+            .await
     }
 
     async fn list_policies(&self) -> Result<Vec<StoredPolicy>> {
@@ -1270,117 +1249,17 @@ impl PolicyStore for SqlitePolicyStore {
         raw_history: &str,
         connection: Option<AgentConnection>,
     ) -> Result<AgentSummary> {
-        let hist = identity::validate_history(did, raw_history)?;
-        let now = identity::now();
-        let proj = hist.projection(now)?;
-        let proj_json = serde_json::to_string(&proj)?;
-        let domain = identity::domain_of_did(did);
-
-        let (mut tx, _lease) = self.begin_write().await?;
-        if let Some(c) = &connection {
+        if connection.is_some() {
             ensure!(
-                c.proof_expires_at > identity::now() - 30,
-                "expired connect proof"
+                !self
+                    .protected()
+                    .await
+                    .map_err(|_| anyhow!(crate::decisions::OwnerConsentError::Unavailable))?,
+                crate::decisions::OwnerConsentError::Required
             );
-            for (key, expiry) in [
-                (&c.proof_jti, c.proof_expires_at + 30),
-                (&format!("connect:{}", c.challenge), i64::MAX),
-            ] {
-                let inserted =
-                    sqlx::query("INSERT OR IGNORE INTO nonces (iss,jti,expires_at) VALUES (?,?,?)")
-                        .bind(did)
-                        .bind(key)
-                        .bind(expiry)
-                        .execute(&mut *tx)
-                        .await?;
-                ensure!(
-                    inserted.rows_affected() == 1,
-                    "connect proof or challenge already used"
-                );
-            }
         }
-        let existing = sqlx::query(
-            "SELECT history, connected, app_origin, account_label FROM agents WHERE did=?1",
-        )
-        .bind(did)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-        if let Some(row) = existing {
-            let old_history: String = row.try_get("history")?;
-            let prev_lines: Vec<&str> = old_history
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .collect();
-            let new_lines: Vec<&str> = raw_history
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .collect();
-            ensure!(
-                new_lines.len() >= prev_lines.len()
-                    && new_lines[..prev_lines.len()] == prev_lines[..],
-                "agent DID history rollback or fork rejected"
-            );
-            let prev_connected: i64 = row.try_get("connected")?;
-            let (connected, app_origin, account_label) = match connection {
-                Some(c) => (1i64, Some(c.app_origin), Some(c.account_label)),
-                None => (
-                    prev_connected,
-                    row.try_get("app_origin")?,
-                    row.try_get("account_label")?,
-                ),
-            };
-            sqlx::query(
-                "UPDATE agents SET scid=?1, domain=?2, history=?3, projection_json=?4, pre_rotation=?5,
-                 portable=?6, deactivated=?7, refreshed=?8, connected=?9, app_origin=?10, account_label=?11,
-                 updated_at=?8 WHERE did=?12",
-            )
-            .bind(&hist.scid)
-            .bind(&domain)
-            .bind(raw_history)
-            .bind(&proj_json)
-            .bind(i64::from(hist.pre_rotation))
-            .bind(i64::from(hist.portable))
-            .bind(i64::from(hist.deactivated))
-            .bind(now)
-            .bind(connected)
-            .bind(&app_origin)
-            .bind(&account_label)
-            .bind(did)
-            .execute(&mut *tx)
-            .await?;
-        } else {
-            let (connected, app_origin, account_label) = match connection {
-                Some(c) => (1i64, Some(c.app_origin), Some(c.account_label)),
-                None => (0i64, None, None),
-            };
-            sqlx::query(
-                "INSERT INTO agents (did, scid, domain, history, projection_json, pre_rotation, portable,
-                 deactivated, refreshed, connected, app_origin, account_label, created_at, updated_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?9,?9)",
-            )
-            .bind(did)
-            .bind(&hist.scid)
-            .bind(&domain)
-            .bind(raw_history)
-            .bind(&proj_json)
-            .bind(i64::from(hist.pre_rotation))
-            .bind(i64::from(hist.portable))
-            .bind(i64::from(hist.deactivated))
-            .bind(now)
-            .bind(connected)
-            .bind(&app_origin)
-            .bind(&account_label)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        let row = sqlx::query("SELECT * FROM agents WHERE did=?1")
-            .bind(did)
-            .fetch_one(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(Self::row_to_agent(&row)?.summary)
+        self.upsert_agent_inner(did, raw_history, connection, None)
+            .await
     }
 
     async fn get_agent(&self, did: &str) -> Result<Option<AgentRecord>> {
@@ -1441,34 +1320,14 @@ impl PolicyStore for SqlitePolicyStore {
         registry: &CapabilityRegistry,
     ) -> Result<()> {
         ensure!(
-            operations.len() <= crate::discovery::MAX_OPERATIONS,
-            "too many listings"
+            !self
+                .protected()
+                .await
+                .map_err(|_| anyhow!(crate::decisions::OwnerConsentError::Unavailable))?,
+            crate::decisions::OwnerConsentError::Required
         );
-        let (mut tx, _lease) = self.begin_write().await?;
-        require_connected(&mut tx, did).await?;
-        sqlx::query("DELETE FROM operation_listings WHERE agent_did=?")
-            .bind(did)
-            .execute(&mut *tx)
-            .await?;
-        for op in operations {
-            let adapter = registry.get(op)?;
-            ensure!(
-                crate::discovery::disclosable(adapter.as_ref()),
-                "operation lacks a discovery-safe schema"
-            );
-            let pin = adapter.manifest_digest();
-            self.verify_pin(&mut tx, op, pin, pin).await?;
-            sqlx::query(
-                "INSERT INTO operation_listings(agent_did,op,manifest_sha256) VALUES(?,?,?)",
-            )
-            .bind(did)
-            .bind(op)
-            .bind(pin)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        self.set_operation_listings_inner(did, operations, registry, None)
+            .await
     }
 
     async fn list_operation_listings(&self, did: &str) -> Result<Vec<String>> {
@@ -1544,6 +1403,10 @@ impl PolicyStore for SqlitePolicyStore {
             registry.get(&grant.op)?.as_ref(),
         )?;
         let (mut tx, _lease) = self.begin_write().await?;
+        ensure!(
+            Self::read_binding(&mut tx).await?.is_none(),
+            crate::decisions::OwnerConsentError::Required
+        );
         let pin = registry.get(&grant.op)?.manifest_digest();
         self.verify_pin(&mut tx, &grant.op, pin, pin).await?;
         let agent_ok: Option<i64> =
@@ -1890,6 +1753,182 @@ impl PolicyStore for SqlitePolicyStore {
         registry: &CapabilityRegistry,
         evaluator: &PolicyEvaluation<'_>,
     ) -> Result<TaskRecord> {
+        self.approve_task_tx(command, approval, registry, evaluator, None)
+            .await
+    }
+
+    async fn transition_task(
+        &self,
+        transition: TaskTransition,
+        _registry: &CapabilityRegistry,
+    ) -> Result<TaskRecord> {
+        let now = identity::now();
+        let (mut tx, _lease) = self.begin_write().await?;
+
+        match transition {
+            TaskTransition::Deny { command } => {
+                let task_id = &command.target;
+                let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
+                    .bind(task_id)
+                    .bind(&self.wallet_scid)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or_else(|| anyhow!("unknown task"))?;
+                let task = Self::row_to_task(&row)?;
+                ensure!(task.state == STATE_AUTH_REQUIRED, "task is not pending");
+                command
+                    .reserve(&mut tx, Some(&task), task.grant_id.as_deref(), false)
+                    .await?;
+                sqlx::query(
+                    "UPDATE tasks SET state=?1, error='owner_denied', updated_at=?2 WHERE id=?3",
+                )
+                .bind(STATE_REJECTED)
+                .bind(now)
+                .bind(task_id)
+                .execute(&mut *tx)
+                .await?;
+                if task.grant_id.is_none() {
+                    sqlx::query(
+                        "UPDATE agents SET denial_count = denial_count + 1, cooldown_until = ?1, updated_at = ?2 WHERE did = ?3",
+                    )
+                    .bind(now + DEFAULT_DENIAL_COOLDOWN_SECS)
+                    .bind(now)
+                    .bind(&task.iss)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                let updated = sqlx::query("SELECT * FROM tasks WHERE id=?1")
+                    .bind(task_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Self::row_to_task(&updated)
+            }
+            TaskTransition::Cancel { task_id, iss } => {
+                let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
+                    .bind(&task_id)
+                    .bind(&self.wallet_scid)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or_else(|| anyhow!("unknown task"))?;
+                let task = Self::row_to_task(&row)?;
+                ensure!(task.iss == iss, "caller does not own task");
+                ensure!(
+                    task.state == STATE_AUTH_REQUIRED,
+                    "only pending AUTH_REQUIRED tasks can be canceled"
+                );
+                sqlx::query(
+                    "UPDATE tasks SET state=?1, error='caller_canceled', updated_at=?2 WHERE id=?3",
+                )
+                .bind(STATE_CANCELED)
+                .bind(now)
+                .bind(&task_id)
+                .execute(&mut *tx)
+                .await?;
+                let updated = sqlx::query("SELECT * FROM tasks WHERE id=?1")
+                    .bind(&task_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Self::row_to_task(&updated)
+            }
+            TaskTransition::Complete {
+                task_id,
+                artifact,
+                artifact_expires_at,
+            } => {
+                let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
+                    .bind(&task_id)
+                    .bind(&self.wallet_scid)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or_else(|| anyhow!("unknown task"))?;
+                let task = Self::row_to_task(&row)?;
+                ensure!(task.state == STATE_WORKING, "task is not working");
+                sqlx::query(
+                    "UPDATE tasks SET state=?1, artifact_json=?2, artifact_expires_at=?3, updated_at=?4 WHERE id=?5",
+                )
+                .bind(STATE_COMPLETED)
+                .bind(serde_json::to_string(&artifact)?)
+                .bind(artifact_expires_at)
+                .bind(now)
+                .bind(&task_id)
+                .execute(&mut *tx)
+                .await?;
+                let updated = sqlx::query("SELECT * FROM tasks WHERE id=?1")
+                    .bind(&task_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Self::row_to_task(&updated)
+            }
+            TaskTransition::Fail {
+                task_id,
+                error,
+                release_quota,
+            } => {
+                let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
+                    .bind(&task_id)
+                    .bind(&self.wallet_scid)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or_else(|| anyhow!("unknown task"))?;
+                let task = Self::row_to_task(&row)?;
+                ensure!(task.state == STATE_WORKING, "task is not working");
+                if release_quota && let Some(gid) = &task.grant_id {
+                    let released = sqlx::query(
+                        "UPDATE grants
+                         SET used_calls = used_calls - 1,
+                             budget_spent = budget_spent - ?1,
+                             usage_version = usage_version + 1,
+                             updated_at = ?2
+                         WHERE id = ?3 AND used_calls>0 AND ?1>=0 AND budget_spent>=?1
+                             AND typeof(usage_version+1)='integer'",
+                    )
+                    .bind(task.budget_reserved)
+                    .bind(now)
+                    .bind(gid)
+                    .execute(&mut *tx)
+                    .await?;
+                    ensure!(released.rows_affected() == 1, "invalid reservation release");
+                }
+                sqlx::query("UPDATE tasks SET state=?1, error=?2, updated_at=?3 WHERE id=?4")
+                    .bind(STATE_FAILED)
+                    .bind(&error)
+                    .bind(now)
+                    .bind(&task_id)
+                    .execute(&mut *tx)
+                    .await?;
+                let updated = sqlx::query("SELECT * FROM tasks WHERE id=?1")
+                    .bind(&task_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                let mut failed = Self::row_to_task(&updated)?;
+                failed.decided_grant = Self::decision_snapshot(&mut tx, &failed).await?;
+                tx.commit().await?;
+                Ok(failed)
+            }
+        }
+    }
+
+    async fn sweep_expired(&self, now: i64) -> Result<u64> {
+        let (expired, nonces) = self.sweep_expired_decisions(now).await?;
+        Ok(expired.len() as u64 + nonces)
+    }
+    async fn sweep_expired_tasks(&self, now: i64) -> Result<Vec<TaskRecord>> {
+        Ok(self.sweep_expired_decisions(now).await?.0)
+    }
+}
+
+impl SqlitePolicyStore {
+    pub(crate) async fn approve_task_tx(
+        &self,
+        command: &Command,
+        approval: &TaskApproval,
+        registry: &CapabilityRegistry,
+        evaluator: &PolicyEvaluation<'_>,
+        jit_admin: Option<&crate::decisions::PendingAdminConsent>,
+    ) -> Result<TaskRecord> {
         let task_id = command.target.as_str();
         let now = identity::now();
         let mut read = self.pool.begin().await?;
@@ -2062,13 +2101,42 @@ impl PolicyStore for SqlitePolicyStore {
                 && now < task.expires_at,
             AuthorizationChanged
         );
+        // Fail closed inside the authoritative transaction on protected wallets:
+        // JIT/request_grant creation requires OwnerConsent (never delegated
+        // approvers or bearer-only); standing-grant step-up requires a signed
+        // decision (Owner Key or enrolled Task Approver).
+        let is_protected =
+            sqlx::query_scalar::<_, String>("SELECT value FROM ownership WHERE key='protected'")
+                .fetch_optional(&mut *tx)
+                .await?
+                .as_deref()
+                == Some("1");
+        if is_protected {
+            if creating {
+                ensure!(
+                    jit_admin.is_some()
+                        && command.actor == crate::decisions::OWNER_ID
+                        && command.bridge.is_none(),
+                    crate::decisions::OwnerConsentError::Required
+                );
+            } else {
+                ensure!(
+                    command.actor != "local",
+                    crate::decisions::OwnerConsentError::Required
+                );
+            }
+        }
+        if let Some(pending) = jit_admin {
+            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
+        } else {
+            command
+                .reserve(&mut tx, Some(&task), Some(&grant.id), false)
+                .await?;
+        }
         if creating {
             Self::approval_grant(&task, approval, registry, adapter.as_ref(), now)?;
             grant.insert(&mut tx, now).await?;
         }
-        command
-            .reserve(&mut tx, Some(&task), Some(&grant.id), false)
-            .await?;
         let issuing = task.action == "request_grant";
         let artifact = if issuing {
             let effective = EffectiveGrant {
@@ -2107,166 +2175,261 @@ impl PolicyStore for SqlitePolicyStore {
         Ok(task)
     }
 
-    async fn transition_task(
-        &self,
-        transition: TaskTransition,
-        _registry: &CapabilityRegistry,
-    ) -> Result<TaskRecord> {
-        let now = identity::now();
-        let (mut tx, _lease) = self.begin_write().await?;
+    pub(crate) async fn update_startup_visibility(&self, visibility: CardVisibility) -> Result<()> {
+        self.update_settings_inner(None, Some(visibility), None, None)
+            .await
+            .map(|_| ())
+    }
 
-        match transition {
-            TaskTransition::Deny { command } => {
-                let task_id = &command.target;
-                let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
-                    .bind(task_id)
-                    .bind(&self.wallet_scid)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .ok_or_else(|| anyhow!("unknown task"))?;
-                let task = Self::row_to_task(&row)?;
-                ensure!(task.state == STATE_AUTH_REQUIRED, "task is not pending");
-                command
-                    .reserve(&mut tx, Some(&task), task.grant_id.as_deref(), false)
-                    .await?;
-                sqlx::query(
-                    "UPDATE tasks SET state=?1, error='owner_denied', updated_at=?2 WHERE id=?3",
-                )
-                .bind(STATE_REJECTED)
-                .bind(now)
-                .bind(task_id)
-                .execute(&mut *tx)
-                .await?;
-                if task.grant_id.is_none() {
-                    sqlx::query(
-                        "UPDATE agents SET denial_count = denial_count + 1, cooldown_until = ?1, updated_at = ?2 WHERE did = ?3",
-                    )
-                    .bind(now + DEFAULT_DENIAL_COOLDOWN_SECS)
-                    .bind(now)
-                    .bind(&task.iss)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                let updated = sqlx::query("SELECT * FROM tasks WHERE id=?1")
-                    .bind(task_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                tx.commit().await?;
-                Self::row_to_task(&updated)
-            }
-            TaskTransition::Cancel { task_id, iss } => {
-                let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
-                    .bind(&task_id)
-                    .bind(&self.wallet_scid)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .ok_or_else(|| anyhow!("unknown task"))?;
-                let task = Self::row_to_task(&row)?;
-                ensure!(task.iss == iss, "caller does not own task");
+    pub(crate) async fn update_settings_consented(
+        &self,
+        public_base_url: Option<&str>,
+        visibility: Option<CardVisibility>,
+        authorization: Option<(&PolicySettings, &PolicySettings)>,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+        _consent: &crate::decisions::OwnerConsent,
+    ) -> Result<WalletSettings> {
+        self.update_settings_inner(public_base_url, visibility, authorization, pending)
+            .await
+    }
+
+    async fn update_settings_inner(
+        &self,
+        public_base_url: Option<&str>,
+        visibility: Option<CardVisibility>,
+        authorization: Option<(&PolicySettings, &PolicySettings)>,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+    ) -> Result<WalletSettings> {
+        let (mut tx, _lease) = self.begin_write().await?;
+        if let Some(pending) = pending {
+            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
+        }
+        if let Some(url_str) = public_base_url {
+            let parsed = url::Url::parse(url_str)?;
+            ensure!(
+                matches!(parsed.scheme(), "https" | "http"),
+                "invalid public_base_url scheme"
+            );
+            sqlx::query(
+                "INSERT OR REPLACE INTO settings (key,value) VALUES ('public_base_url',?1)",
+            )
+            .bind(url_str.trim_end_matches('/'))
+            .execute(&mut *tx)
+            .await?;
+        }
+        if let Some(vis) = visibility {
+            sqlx::query(
+                "INSERT OR REPLACE INTO settings (key,value) VALUES ('agent_card_visibility',?1)",
+            )
+            .bind(vis.as_str())
+            .execute(&mut *tx)
+            .await?;
+        }
+        if let Some((previous, next)) = authorization {
+            pdp_store::validate_settings(next)?;
+            let state = policy_state(&mut tx, &self.wallet_scid, None).await?;
+            ensure!(
+                &state.settings == previous,
+                "policy settings changed before commit"
+            );
+            sqlx::query(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES('authorization_settings',?1)",
+            )
+            .bind(serde_json::to_string(next)?)
+            .execute(&mut *tx)
+            .await?;
+            pdp_store::bump_policy_revision(&mut tx).await?;
+        }
+        tx.commit().await?;
+        self.settings().await
+    }
+
+    pub(crate) async fn upsert_agent_consented(
+        &self,
+        did: &str,
+        raw_history: &str,
+        connection: AgentConnection,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+        _consent: &crate::decisions::OwnerConsent,
+    ) -> Result<AgentSummary> {
+        self.upsert_agent_inner(did, raw_history, Some(connection), pending)
+            .await
+    }
+
+    async fn upsert_agent_inner(
+        &self,
+        did: &str,
+        raw_history: &str,
+        connection: Option<AgentConnection>,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+    ) -> Result<AgentSummary> {
+        let hist = identity::validate_history(did, raw_history)?;
+        let now = identity::now();
+        let proj = hist.projection(now)?;
+        let proj_json = serde_json::to_string(&proj)?;
+        let domain = identity::domain_of_did(did);
+
+        let (mut tx, _lease) = self.begin_write().await?;
+        if let Some(pending) = pending {
+            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
+        }
+        if let Some(c) = &connection {
+            ensure!(
+                c.proof_expires_at > identity::now() - 30,
+                "expired connect proof"
+            );
+            for (key, expiry) in [
+                (&c.proof_jti, c.proof_expires_at + 30),
+                (&format!("connect:{}", c.challenge), i64::MAX),
+            ] {
+                let inserted =
+                    sqlx::query("INSERT OR IGNORE INTO nonces (iss,jti,expires_at) VALUES (?,?,?)")
+                        .bind(did)
+                        .bind(key)
+                        .bind(expiry)
+                        .execute(&mut *tx)
+                        .await?;
                 ensure!(
-                    task.state == STATE_AUTH_REQUIRED,
-                    "only pending AUTH_REQUIRED tasks can be canceled"
+                    inserted.rows_affected() == 1,
+                    "connect proof or challenge already used"
                 );
-                sqlx::query(
-                    "UPDATE tasks SET state=?1, error='caller_canceled', updated_at=?2 WHERE id=?3",
-                )
-                .bind(STATE_CANCELED)
-                .bind(now)
-                .bind(&task_id)
-                .execute(&mut *tx)
-                .await?;
-                let updated = sqlx::query("SELECT * FROM tasks WHERE id=?1")
-                    .bind(&task_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                tx.commit().await?;
-                Self::row_to_task(&updated)
-            }
-            TaskTransition::Complete {
-                task_id,
-                artifact,
-                artifact_expires_at,
-            } => {
-                let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
-                    .bind(&task_id)
-                    .bind(&self.wallet_scid)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .ok_or_else(|| anyhow!("unknown task"))?;
-                let task = Self::row_to_task(&row)?;
-                ensure!(task.state == STATE_WORKING, "task is not working");
-                sqlx::query(
-                    "UPDATE tasks SET state=?1, artifact_json=?2, artifact_expires_at=?3, updated_at=?4 WHERE id=?5",
-                )
-                .bind(STATE_COMPLETED)
-                .bind(serde_json::to_string(&artifact)?)
-                .bind(artifact_expires_at)
-                .bind(now)
-                .bind(&task_id)
-                .execute(&mut *tx)
-                .await?;
-                let updated = sqlx::query("SELECT * FROM tasks WHERE id=?1")
-                    .bind(&task_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                tx.commit().await?;
-                Self::row_to_task(&updated)
-            }
-            TaskTransition::Fail {
-                task_id,
-                error,
-                release_quota,
-            } => {
-                let row = sqlx::query("SELECT * FROM tasks WHERE id=?1 AND wallet_scid=?2")
-                    .bind(&task_id)
-                    .bind(&self.wallet_scid)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .ok_or_else(|| anyhow!("unknown task"))?;
-                let task = Self::row_to_task(&row)?;
-                ensure!(task.state == STATE_WORKING, "task is not working");
-                if release_quota && let Some(gid) = &task.grant_id {
-                    let released = sqlx::query(
-                        "UPDATE grants
-                         SET used_calls = used_calls - 1,
-                             budget_spent = budget_spent - ?1,
-                             usage_version = usage_version + 1,
-                             updated_at = ?2
-                         WHERE id = ?3 AND used_calls>0 AND ?1>=0 AND budget_spent>=?1
-                             AND typeof(usage_version+1)='integer'",
-                    )
-                    .bind(task.budget_reserved)
-                    .bind(now)
-                    .bind(gid)
-                    .execute(&mut *tx)
-                    .await?;
-                    ensure!(released.rows_affected() == 1, "invalid reservation release");
-                }
-                sqlx::query("UPDATE tasks SET state=?1, error=?2, updated_at=?3 WHERE id=?4")
-                    .bind(STATE_FAILED)
-                    .bind(&error)
-                    .bind(now)
-                    .bind(&task_id)
-                    .execute(&mut *tx)
-                    .await?;
-                let updated = sqlx::query("SELECT * FROM tasks WHERE id=?1")
-                    .bind(&task_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                let mut failed = Self::row_to_task(&updated)?;
-                failed.decided_grant = Self::decision_snapshot(&mut tx, &failed).await?;
-                tx.commit().await?;
-                Ok(failed)
             }
         }
+        let existing = sqlx::query(
+            "SELECT history, connected, app_origin, account_label FROM agents WHERE did=?1",
+        )
+        .bind(did)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(row) = existing {
+            let old_history: String = row.try_get("history")?;
+            let prev_lines: Vec<&str> = old_history
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            let new_lines: Vec<&str> = raw_history
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            ensure!(
+                new_lines.len() >= prev_lines.len()
+                    && new_lines[..prev_lines.len()] == prev_lines[..],
+                "agent DID history rollback or fork rejected"
+            );
+            let prev_connected: i64 = row.try_get("connected")?;
+            let (connected, app_origin, account_label) = match connection {
+                Some(c) => (1i64, Some(c.app_origin), Some(c.account_label)),
+                None => (
+                    prev_connected,
+                    row.try_get("app_origin")?,
+                    row.try_get("account_label")?,
+                ),
+            };
+            sqlx::query(
+                "UPDATE agents SET scid=?1, domain=?2, history=?3, projection_json=?4, pre_rotation=?5,
+                 portable=?6, deactivated=?7, refreshed=?8, connected=?9, app_origin=?10, account_label=?11,
+                 updated_at=?8 WHERE did=?12",
+            )
+            .bind(&hist.scid)
+            .bind(&domain)
+            .bind(raw_history)
+            .bind(&proj_json)
+            .bind(i64::from(hist.pre_rotation))
+            .bind(i64::from(hist.portable))
+            .bind(i64::from(hist.deactivated))
+            .bind(now)
+            .bind(connected)
+            .bind(&app_origin)
+            .bind(&account_label)
+            .bind(did)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            let (connected, app_origin, account_label) = match connection {
+                Some(c) => (1i64, Some(c.app_origin), Some(c.account_label)),
+                None => (0i64, None, None),
+            };
+            sqlx::query(
+                "INSERT INTO agents (did, scid, domain, history, projection_json, pre_rotation, portable,
+                 deactivated, refreshed, connected, app_origin, account_label, created_at, updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?9,?9)",
+            )
+            .bind(did)
+            .bind(&hist.scid)
+            .bind(&domain)
+            .bind(raw_history)
+            .bind(&proj_json)
+            .bind(i64::from(hist.pre_rotation))
+            .bind(i64::from(hist.portable))
+            .bind(i64::from(hist.deactivated))
+            .bind(now)
+            .bind(connected)
+            .bind(&app_origin)
+            .bind(&account_label)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        let row = sqlx::query("SELECT * FROM agents WHERE did=?1")
+            .bind(did)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Self::row_to_agent(&row)?.summary)
     }
 
-    async fn sweep_expired(&self, now: i64) -> Result<u64> {
-        let (expired, nonces) = self.sweep_expired_decisions(now).await?;
-        Ok(expired.len() as u64 + nonces)
+    pub(crate) async fn set_operation_listings_consented(
+        &self,
+        did: &str,
+        operations: &[String],
+        registry: &CapabilityRegistry,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+        _consent: &crate::decisions::OwnerConsent,
+    ) -> Result<()> {
+        self.set_operation_listings_inner(did, operations, registry, pending)
+            .await
     }
-    async fn sweep_expired_tasks(&self, now: i64) -> Result<Vec<TaskRecord>> {
-        Ok(self.sweep_expired_decisions(now).await?.0)
+
+    async fn set_operation_listings_inner(
+        &self,
+        did: &str,
+        operations: &[String],
+        registry: &CapabilityRegistry,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+    ) -> Result<()> {
+        ensure!(
+            operations.len() <= crate::discovery::MAX_OPERATIONS,
+            "too many listings"
+        );
+        let (mut tx, _lease) = self.begin_write().await?;
+        if let Some(pending) = pending {
+            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
+        }
+        require_connected(&mut tx, did).await?;
+        sqlx::query("DELETE FROM operation_listings WHERE agent_did=?")
+            .bind(did)
+            .execute(&mut *tx)
+            .await?;
+        for op in operations {
+            let adapter = registry.get(op)?;
+            ensure!(
+                crate::discovery::disclosable(adapter.as_ref()),
+                "operation lacks a discovery-safe schema"
+            );
+            let pin = adapter.manifest_digest();
+            self.verify_pin(&mut tx, op, pin, pin).await?;
+            sqlx::query(
+                "INSERT INTO operation_listings(agent_did,op,manifest_sha256) VALUES(?,?,?)",
+            )
+            .bind(did)
+            .bind(op)
+            .bind(pin)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 }
 

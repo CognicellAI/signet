@@ -10,6 +10,7 @@ pub(super) struct Options {
     pub quiet: bool,
     pub expected: Option<String>,
     profile: Option<String>,
+    pub owner_sign_key: Option<PathBuf>,
 }
 static OPTIONS: OnceLock<Options> = OnceLock::new();
 pub fn options(
@@ -17,12 +18,14 @@ pub fn options(
     quiet: bool,
     expected: Option<String>,
     profile: Option<String>,
+    owner_sign_key: Option<PathBuf>,
 ) {
     let _ = OPTIONS.set(Options {
         table: format.map_or(std::io::stdout().is_terminal(), |v| v == "table"),
         quiet,
         expected,
         profile,
+        owner_sign_key,
     });
 }
 pub(super) fn opts() -> &'static Options {
@@ -287,10 +290,14 @@ impl OwnerClient {
             );
         }
         confirm("Apply exactly this change")?;
-        let proof = if review.get("authorization_challenge").is_some() {
-            Some(read_document(Path::new(&ask(
-                "Path to signed authorization proof",
-            )?))?)
+        let proof = if let Some(challenge) = review.get("authorization_challenge") {
+            if let Some(key_path) = opts().owner_sign_key.as_deref() {
+                Some(super::sign_challenge_with_key(key_path, challenge)?)
+            } else {
+                Some(read_document(Path::new(&ask(
+                    "Path to signed authorization proof",
+                )?))?)
+            }
         } else {
             None
         };
@@ -391,7 +398,7 @@ impl OwnerClient {
                 } else {
                     ensure!(action == "a", "standing approval cannot be modified");
                 }
-                let result = self.post(&format!("/tasks/{id}/approve"), &choices).await?;
+                let result = self.approve_task_with_consent(id, row, &choices).await?;
                 print_json(&result);
                 eprintln!("Approved");
             }

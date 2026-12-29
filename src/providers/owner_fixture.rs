@@ -323,6 +323,7 @@ async fn exercise(mock: Arc<Mock>) -> Result<()> {
     .await?;
     transfer::private_write(&dir.join("did.jsonl"), identity.history.as_bytes(), false)?;
     Vault {
+        unprotected: true,
         identity: Some(identity),
         ..Default::default()
     }

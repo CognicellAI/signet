@@ -25,6 +25,7 @@ class WalletSettings(TypedDict):
 
 
 class Wallet(WalletSettings):
+    protected: bool
     operations: list[Operation]
 
 

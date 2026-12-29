@@ -9,10 +9,16 @@ By default, `signet` stores your wallet in `~/.signet/wallet` (override with `--
 
 ## 1. Create and start your wallet
 
-Initialize your portable `did:webvh` wallet once. You’ll be prompted for a passphrase (15+ characters) that seals `wallet.age`:
+Generate a separate Owner Key on a trusted signing device. Store the private file outside the wallet directory, with access limited to the owner. Transfer only the signed public document to the wallet host. Compare its fingerprint and the wallet DID during setup. Your wallet passphrase (at least 15 characters) encrypts `wallet.age`.
 
 ```sh
-signet wallet create --address https://wallet.example.org --service-url http://127.0.0.1:8090/a2a
+signet wallet generate-owner-key --private-out owner-private.jwk --public-out owner-public.json
+```
+
+Create the wallet on its host.
+
+```sh
+signet wallet create --owner-key owner-public.json --address https://wallet.example.org --service-url http://127.0.0.1:8090/a2a
 ```
 
 Start the wallet in its own terminal (keep it running):
@@ -25,10 +31,14 @@ This starts the **Owner Control API** on `~/.signet/wallet/owner.sock` (with a f
 
 ## 2. Install a pack and inspect its authority
 
+The remaining CLI examples assume a trusted local operator with the private file available. Keep the file out of agent workspaces. When using a separate signer, use the [Owner Companion](owner-companion.md) and the [protected wallet signing flow](../../contracts/signed-decisions.md#protected-wallets).
+
+For an existing wallet without an ownership decision, stop and back up the wallet. Read the recovery instructions before running `wallet reset-owner`. Recovery revokes outstanding delegations. Use `--unprotected` only when creating a disposable wallet.
+
 Install a reviewed manifest pack (for example, the live-verified Slack pack from a Signet checkout) and read its plain-English authority summary:
 
 ```sh
-signet pack install packs/slack --allow-unsigned
+signet --owner-sign-key owner-private.jwk pack install packs/slack --allow-unsigned
 signet pack describe slack.chat.post.v1 --plain
 ```
 
@@ -39,7 +49,7 @@ Installing a pack creates **zero grants**. `inspect --plain` renders the exact c
 Seal your provider credential into wallet custody (for example, a Slack bot token):
 
 ```sh
-signet account connect slack --provider slack --origin https://slack.com
+signet --owner-sign-key owner-private.jwk account connect slack --provider slack --origin https://slack.com
 ```
 
 Signet prompts privately for the token (or pass `--token-file <path>`) and encrypts it inside `wallet.age`. Agents never see the credential. For OAuth 2.1 providers such as Linear, see [Accounts and access](accounts-and-access.md).
@@ -60,8 +70,8 @@ Once your wallet is running, these are the commands you’ll reach for daily:
 | Goal | Command |
 |---|---|
 | See pending approval requests | `signet approval list --state TASK_STATE_AUTH_REQUIRED` |
-| Approve or deny a paused task | `signet approval approve <TASK_ID>` · `signet approval deny <TASK_ID>` |
-| Create a bounded standing grant | `signet grant create --agent <DID> --account slack --op slack.chat.post.v1 --target '{"channel":"C0..."}' --calls 5 --ttl 1h` |
+| Approve or deny a paused task | `signet --owner-sign-key owner-private.jwk approval approve <TASK_ID>` · `signet approval deny <TASK_ID>` |
+| Create a bounded standing grant | `signet --owner-sign-key owner-private.jwk grant create --agent <DID> --account slack --op slack.chat.post.v1 --target '{"channel":"C0..."}' --calls 5 --ttl 1h` |
 | Revoke a grant immediately | `signet grant revoke <GRANT_ID>` |
 | Add contextual guardrails (office hours, kill switch) | See [Wallet policies](policies.md) |
 | Back up or move your wallet to a new host | `signet export ./backup.signet` · see [Run a wallet](run-a-wallet.md) |

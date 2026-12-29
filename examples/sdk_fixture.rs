@@ -71,6 +71,7 @@ async fn main() -> Result<()> {
         .await?;
     store.pool.close().await;
     Vault {
+        unprotected: true,
         identity: Some(identity),
         ..Default::default()
     }

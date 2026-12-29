@@ -41,6 +41,7 @@ fn init_creates_private_wallet_and_missing_parents() -> Result<()> {
         .args([
             "wallet",
             "create",
+            "--unprotected",
             "--address",
             "https://wallet.example.org",
         ]);
@@ -71,6 +72,7 @@ async fn init_wallet(dir: &Path, address: &str) -> Result<LocalIdentity> {
         LocalIdentity::create_with_service(address, false, Some("http://127.0.0.1:8090/a2a"), None)
             .await?;
     Vault {
+        unprotected: true,
         identity: Some(id.clone()),
         ..Default::default()
     }
@@ -585,5 +587,72 @@ fn shell_completion_and_unavailable_wallet_are_offline() -> Result<()> {
     assert!(missing.stdout.is_empty());
     assert!(String::from_utf8(missing.stderr)?.starts_with("wallet_unavailable:"));
     assert!(dir.path().read_dir()?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn owner_enrollment_requires_explicit_mode_and_key_control() -> Result<()> {
+    let home = tempdir()?;
+    let dir = home.path().join("wallet");
+    let public = home.path().join("public.json");
+    let private = home.path().join("private.json");
+    let passfile = home.path().join("pass");
+    transfer::private_write(&passfile, pass().as_bytes(), true)?;
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_signet"));
+        cmd.arg("--dir")
+            .arg(&dir)
+            .arg("--passphrase-file")
+            .arg(&passfile);
+        cmd
+    };
+    let generated = cli()
+        .args(["wallet", "generate-owner-key", "--private-out"])
+        .arg(private)
+        .arg("--public-out")
+        .arg(&public)
+        .output()?;
+    anyhow::ensure!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    let mut create = cli();
+    create.args([
+        "wallet",
+        "create",
+        "--development",
+        "--address",
+        "https://owner.example.org",
+    ]);
+    assert!(!create.output()?.status.success());
+    let raw = std::fs::read(&public)?;
+    let mut doc: Value = serde_json::from_slice(&raw)?;
+    doc["proof"] = json!({"jws":"invalid"});
+    std::fs::write(&public, serde_json::to_vec(&doc)?)?;
+    create.arg("--owner-key").arg(&public);
+    assert!(!create.output()?.status.success());
+    assert!(!dir.join("wallet.age").exists());
+    std::fs::write(&public, raw)?;
+    let result = create.output()?;
+    anyhow::ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let wallet = Vault::open(
+        &dir.join("wallet.age"),
+        &age::secrecy::SecretString::from(pass()),
+    )?;
+    assert!(wallet.development && !wallet.unprotected);
+    assert_eq!(wallet.ownership.unwrap().generation, 1);
+    assert!(
+        !cli()
+            .args(["wallet", "reset-owner", "--owner-key"])
+            .arg(public)
+            .output()?
+            .status
+            .success()
+    );
     Ok(())
 }

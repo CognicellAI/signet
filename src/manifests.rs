@@ -80,6 +80,10 @@ impl SqlitePolicyStore {
         let adapter = DeclarativeAdapter::parse(raw)?;
         let digest = adapter.manifest_digest().unwrap().to_string();
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        ensure!(
+            Self::read_binding(&mut tx).await?.is_none(),
+            "protected wallets require signed pack installation"
+        );
         if self.check_install(&mut tx, &adapter).await? {
             self.check_capacity(&mut tx, 1).await?;
             self.insert_manifest(&mut tx, &adapter, raw).await?;
@@ -173,6 +177,25 @@ impl SqlitePolicyStore {
         pack: crate::packs::VerifiedPack,
         live: Option<CapabilityRegistry>,
     ) -> Result<(crate::packs::Receipt, CapabilityRegistry)> {
+        self.install_pack_tx(pack, live, None).await
+    }
+
+    pub(crate) async fn install_pack_consented(
+        &self,
+        pack: crate::packs::VerifiedPack,
+        live: Option<CapabilityRegistry>,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+        _consent: &crate::decisions::OwnerConsent,
+    ) -> Result<(crate::packs::Receipt, CapabilityRegistry)> {
+        self.install_pack_tx(pack, live, pending).await
+    }
+
+    async fn install_pack_tx(
+        &self,
+        pack: crate::packs::VerifiedPack,
+        live: Option<CapabilityRegistry>,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+    ) -> Result<(crate::packs::Receipt, CapabilityRegistry)> {
         let live_install = live.is_some();
         let mut registry = match live {
             Some(r) => r,
@@ -180,6 +203,17 @@ impl SqlitePolicyStore {
         };
         let r = pack.receipt;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let binding = Self::read_binding(&mut tx).await?;
+        if let Some(expected) = self.sealed_owner.get() {
+            ensure!(expected == &binding, "ownership state mismatch");
+        }
+        ensure!(
+            binding.is_some() == pending.is_some(),
+            "owner consent required"
+        );
+        if let Some(pending) = pending {
+            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
+        }
         if let Some(old) = sqlx::query(
             "SELECT version,publisher_did,pack_sha256 FROM manifest_packs WHERE pack_id=?",
         )
@@ -245,6 +279,10 @@ impl SqlitePolicyStore {
             ON CONFLICT(pack_id) DO UPDATE SET version=excluded.version,pack_sha256=excluded.pack_sha256,operations=excluded.operations")
             .bind(&r.pack_id).bind(r.version).bind(&r.publisher_did).bind(&r.pack_sha256)
             .bind(serde_json::to_string(&operations)?).execute(&mut *tx).await?;
+        sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES('owner_change_sequence',?)")
+            .bind(crate::identity::nonce())
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok((r, registry))
     }

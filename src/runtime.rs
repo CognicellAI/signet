@@ -108,6 +108,7 @@ impl ApprovalNotifier for BroadcastWebhookNotifier {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WalletInfo {
+    pub protected: bool,
     pub wallet_did: String,
     pub wallet_scid: String,
     pub public_base_url: String,
@@ -259,6 +260,10 @@ impl WalletService {
             .ok_or_else(|| anyhow::anyhow!("operation {op} provides no inspection summary"))
     }
 
+    pub async fn is_protected(&self) -> Result<bool> {
+        self.pack_store.protected().await
+    }
+
     pub async fn list_packs(&self) -> Result<Vec<Value>> {
         let _guard = self.authoring_lock.lock().await;
         self.pack_store.list_packs().await
@@ -269,12 +274,44 @@ impl WalletService {
         pack: crate::packs::VerifiedPack,
         trace: TraceContext,
     ) -> Result<crate::packs::Receipt> {
+        let value = self.install_pack_consented(pack, None, None, trace).await?;
+        Ok(serde_json::from_value(value)?)
+    }
+
+    pub(crate) async fn install_pack_consented(
+        self: Arc<Self>,
+        pack: crate::packs::VerifiedPack,
+        input_digest: Option<String>,
+        consent: Option<crate::decisions::Proof>,
+        trace: TraceContext,
+    ) -> Result<Value> {
         // Finish the SQLite commit, snapshot publication and receipt even if the HTTP caller disconnects.
         tokio::spawn(async move {
             let _guard = self.authoring_lock.lock().await;
+            let digest = match input_digest {
+                Some(d) => d,
+                None => identity::sha256_hex(&identity::canonical_json_bytes(&json!({
+                    "pack_id": pack.receipt.pack_id,
+                    "version": pack.receipt.version,
+                    "pack_sha256": pack.receipt.pack_sha256,
+                }))?),
+            };
+            let (pending, owner_consent) = match self
+                .begin_admin_consent("pack.install", &digest, consent.as_ref())
+                .await?
+            {
+                crate::decisions::AdminConsentSession::Recovered(out) => return Ok(out),
+                crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+                crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+            };
             let (receipt, next) = self
                 .pack_store
-                .install_pack(pack, Some(self.registry()))
+                .install_pack_consented(
+                    pack,
+                    Some(self.registry()),
+                    pending.as_ref(),
+                    &owner_consent,
+                )
                 .await?;
             *self.registry.write().expect("registry lock") = next;
             self.telemetry.emit_event(
@@ -293,7 +330,11 @@ impl WalletService {
                     ..Default::default()
                 },
             );
-            Ok(receipt)
+            let value = serde_json::to_value(&receipt)?;
+            if let Some(pending) = pending {
+                return self.finalize_admin_receipt(pending, value).await;
+            }
+            Ok(value)
         })
         .await?
     }
@@ -375,6 +416,7 @@ impl WalletService {
         let registry = self.registry();
         let s = self.store.settings().await?;
         Ok(WalletInfo {
+            protected: self.is_protected().await?,
             wallet_did: s.wallet_did,
             wallet_scid: s.wallet_scid,
             public_base_url: s.public_base_url,
@@ -389,9 +431,65 @@ impl WalletService {
         public_base_url: Option<&str>,
         visibility: Option<CardVisibility>,
     ) -> Result<WalletSettings> {
-        self.store
-            .update_settings(public_base_url, visibility)
+        let _guard = self.authoring_lock.lock().await;
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(&json!({
+            "public_base_url": public_base_url,
+            "agent_card_visibility": visibility.map(|v| v.as_str()),
+        }))?);
+        let (pending, owner_consent) = match self
+            .begin_admin_consent("settings.update", &digest, None)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => {
+                return Ok(serde_json::from_value(out)?);
+            }
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
+        self.pack_store
+            .update_settings_consented(
+                public_base_url,
+                visibility,
+                None,
+                pending.as_ref(),
+                &owner_consent,
+            )
             .await
+    }
+
+    pub(crate) async fn update_settings_consented(
+        &self,
+        raw_input: &Value,
+        public_base_url: Option<&str>,
+        visibility: Option<CardVisibility>,
+        authorization: Option<(&crate::pdp::PolicySettings, &crate::pdp::PolicySettings)>,
+        consent: Option<&crate::decisions::Proof>,
+    ) -> Result<Value> {
+        let _guard = self.authoring_lock.lock().await;
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(raw_input)?);
+        let (pending, owner_consent) = match self
+            .begin_admin_consent("settings.update", &digest, consent)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => return Ok(out),
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
+        let updated = self
+            .pack_store
+            .update_settings_consented(
+                public_base_url,
+                visibility,
+                authorization,
+                pending.as_ref(),
+                &owner_consent,
+            )
+            .await?;
+        let value = serde_json::to_value(updated)?;
+        if let Some(pending) = pending {
+            return self.finalize_admin_receipt(pending, value).await;
+        }
+        Ok(value)
     }
 
     pub async fn list_accounts(&self) -> Vec<AccountSummary> {
@@ -430,7 +528,32 @@ impl WalletService {
         review_id: Option<&str>,
         trace: &TraceContext,
     ) -> Result<()> {
+        self.change_network_trust_consented(handle, review_id, None, trace)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn change_network_trust_consented(
+        &self,
+        handle: &str,
+        review_id: Option<&str>,
+        consent: Option<&crate::decisions::Proof>,
+        trace: &TraceContext,
+    ) -> Result<Value> {
         let _lease = self.pack_store.writer_lease()?;
+        let _guard = self.authoring_lock.lock().await;
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(&json!({
+            "handle": handle,
+            "review_id": review_id,
+        }))?);
+        let (pending, _owner_consent) = match self
+            .begin_admin_consent("account.network", &digest, consent)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => return Ok(out),
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
         if let Some(id) = review_id {
             let connection = self
                 .custody
@@ -443,9 +566,16 @@ impl WalletService {
             );
             connection.probe().await?;
         }
-        let _guard = self.authoring_lock.lock().await;
-        self.pack_store.invalidate_reviews().await?;
+        let (mut tx, _write_lease) = self.pack_store.begin_write().await?;
+        if let Some(pending) = &pending {
+            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
+        }
+        sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES('owner_change_sequence',?)")
+            .bind(identity::nonce())
+            .execute(&mut *tx)
+            .await?;
         self.custody.set_network_trust(handle, review_id).await?;
+        tx.commit().await?;
         self.telemetry.emit_event(
             trace,
             ConnectionEventDraft {
@@ -464,7 +594,11 @@ impl WalletService {
                 ..Default::default()
             },
         );
-        Ok(())
+        let value = json!({"network_approved": review_id.is_some()});
+        if let Some(pending) = pending {
+            return self.finalize_admin_receipt(pending, value).await;
+        }
+        Ok(value)
     }
 
     pub async fn connect_account(
@@ -482,7 +616,22 @@ impl WalletService {
         credential: Credential,
         trace: &TraceContext,
     ) -> Result<AccountSummary> {
-        let result = self.connect_account_inner(handle, credential, trace).await;
+        let value = self
+            .connect_account_consented(handle, credential, None, trace)
+            .await?;
+        Ok(serde_json::from_value(value)?)
+    }
+
+    pub(crate) async fn connect_account_consented(
+        &self,
+        handle: String,
+        credential: Credential,
+        consent: Option<&crate::decisions::Proof>,
+        trace: &TraceContext,
+    ) -> Result<Value> {
+        let result = self
+            .connect_account_inner(handle, credential, consent, trace)
+            .await;
         if result.is_err() {
             self.owner_failure(
                 trace,
@@ -499,8 +648,9 @@ impl WalletService {
         &self,
         handle: String,
         credential: Credential,
+        consent: Option<&crate::decisions::Proof>,
         trace: &TraceContext,
-    ) -> Result<AccountSummary> {
+    ) -> Result<Value> {
         let registry = self.registry();
         let provider = credential.provider_kind().to_owned();
         let operations = registry.operations_for_provider(&provider);
@@ -513,8 +663,28 @@ impl WalletService {
         let network_approved = credential.connection().map(|_| false);
         let _lease = self.pack_store.writer_lease()?;
         let _guard = self.authoring_lock.lock().await;
-        self.pack_store.invalidate_reviews().await?;
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(&json!({
+            "handle": handle,
+            "credential": credential,
+        }))?);
+        let (pending, _owner_consent) = match self
+            .begin_admin_consent("account.connect", &digest, consent)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => return Ok(out),
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
+        let (mut tx, _write_lease) = self.pack_store.begin_write().await?;
+        if let Some(pending) = &pending {
+            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
+        }
+        sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES('owner_change_sequence',?)")
+            .bind(identity::nonce())
+            .execute(&mut *tx)
+            .await?;
         self.custody.connect(handle.clone(), credential).await?;
+        tx.commit().await?;
         self.telemetry.emit_event(
             trace,
             ConnectionEventDraft {
@@ -531,12 +701,17 @@ impl WalletService {
                 ..Default::default()
             },
         );
-        Ok(AccountSummary {
+        let summary = AccountSummary {
             network_approved,
             handle,
             provider,
             operations,
-        })
+        };
+        let value = serde_json::to_value(summary)?;
+        if let Some(pending) = pending {
+            return self.finalize_admin_receipt(pending, value).await;
+        }
+        Ok(value)
     }
 
     pub async fn disconnect_account(&self, handle: &str) -> Result<()> {
@@ -548,14 +723,43 @@ impl WalletService {
         handle: &str,
         trace: &TraceContext,
     ) -> Result<()> {
+        self.disconnect_account_consented(handle, None, trace)
+            .await
+            .map(|_| ())
+    }
+    pub(crate) async fn disconnect_account_consented(
+        &self,
+        handle: &str,
+        consent: Option<&crate::decisions::Proof>,
+        trace: &TraceContext,
+    ) -> Result<Value> {
         let _lease = self.pack_store.writer_lease()?;
         let _guard = self.authoring_lock.lock().await;
-        self.pack_store.invalidate_reviews().await?;
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(&json!({
+            "handle": handle,
+        }))?);
+        let (pending, _owner_consent) = match self
+            .begin_admin_consent("account.disconnect", &digest, consent)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => return Ok(out),
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
         // Unissued proposals have no handle yet. Invalidate reviews that
         // could have selected this account before its handle can be reused.
         let accounts = self.custody.accounts().await;
         let provider = accounts.get(handle).context("unknown credential handle")?;
         let operations = self.registry().operations_for_provider(provider);
+        let (mut tx, _write_lease) = self.pack_store.begin_write().await?;
+        if let Some(pending) = &pending {
+            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
+        }
+        sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES('owner_change_sequence',?)")
+            .bind(identity::nonce())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         let revoked = self
             .store
             .revoke_grants_for_credential(handle, &operations)
@@ -576,7 +780,173 @@ impl WalletService {
                 ..Default::default()
             },
         );
-        Ok(())
+        let value = json!({"deleted": handle});
+        if let Some(pending) = pending {
+            return self.finalize_admin_receipt(pending, value).await;
+        }
+        Ok(value)
+    }
+
+    pub(crate) async fn start_oauth_consented(
+        &self,
+        oauth: &crate::oauth::Flow,
+        setup: crate::oauth::Connect,
+        input_value: &Value,
+        consent: Option<&crate::decisions::Proof>,
+    ) -> Result<Value> {
+        let _guard = self.authoring_lock.lock().await;
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(input_value)?);
+        let (pending, _owner_consent) = match self
+            .begin_admin_consent("oauth.start", &digest, consent)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => return Ok(out),
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
+        let url = oauth.start(&self.egress, setup).await?;
+        if let Some(pending) = pending {
+            let (mut tx, _write_lease) = self.pack_store.begin_write().await?;
+            crate::decisions::consume_admin_tx(&mut tx, &pending).await?;
+            tx.commit().await?;
+            return self
+                .finalize_admin_receipt(pending, json!({"authorization_url": url}))
+                .await;
+        }
+        Ok(json!({"authorization_url": url}))
+    }
+
+    pub(crate) async fn set_operation_listings_consented(
+        &self,
+        did: &str,
+        operations: &[String],
+        consent: Option<&crate::decisions::Proof>,
+        trace: &TraceContext,
+    ) -> Result<Value> {
+        let _guard = self.authoring_lock.lock().await;
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(&json!({
+            "did": did,
+            "operations": operations,
+        }))?);
+        let (pending, owner_consent) = match self
+            .begin_admin_consent("agent.listings", &digest, consent)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => return Ok(out),
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
+        self.pack_store
+            .set_operation_listings_consented(
+                did,
+                operations,
+                &self.registry(),
+                pending.as_ref(),
+                &owner_consent,
+            )
+            .await?;
+        self.telemetry.emit_event(
+            trace,
+            ConnectionEventDraft {
+                category: "agent",
+                event_type: "agent.operation_listings_updated",
+                surface: Some("owner"),
+                outcome: "ok",
+                agent_did: Some(did.to_owned()),
+                decision: Some("updated".into()),
+                ..Default::default()
+            },
+        );
+        let value = json!({"operations": operations});
+        if let Some(pending) = pending {
+            return self.finalize_admin_receipt(pending, value).await;
+        }
+        Ok(value)
+    }
+
+    pub(crate) async fn enroll_approver_consented(
+        &self,
+        key: &crate::decisions::Approver,
+        consent: Option<&crate::decisions::Proof>,
+    ) -> Result<Value> {
+        key.validate()?;
+        let _guard = self.authoring_lock.lock().await;
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(&serde_json::to_value(
+            key,
+        )?)?);
+        let (pending, owner_consent) = match self
+            .begin_admin_consent("approver.enroll", &digest, consent)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => return Ok(out),
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
+        self.pack_store
+            .enroll_approver(key, pending.as_ref(), &owner_consent)
+            .await?;
+        let value = json!({"approver_id": key.approver_id});
+        if let Some(pending) = pending {
+            return self.finalize_admin_receipt(pending, value).await;
+        }
+        Ok(value)
+    }
+
+    pub(crate) async fn remove_approver_consented(
+        &self,
+        id: &str,
+        consent: Option<&crate::decisions::Proof>,
+    ) -> Result<Option<Value>> {
+        let _guard = self.authoring_lock.lock().await;
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(
+            &json!({"approver_id": id}),
+        )?);
+        let (pending, owner_consent) = match self
+            .begin_admin_consent("approver.remove", &digest, consent)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => return Ok(Some(out)),
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
+        let removed = self
+            .pack_store
+            .remove_approver(id, pending.as_ref(), &owner_consent)
+            .await?;
+        if !removed {
+            return Ok(None);
+        }
+        let value = json!({"removed": id});
+        if let Some(pending) = pending {
+            return Ok(Some(self.finalize_admin_receipt(pending, value).await?));
+        }
+        Ok(Some(value))
+    }
+
+    pub(crate) async fn issue_bridge_consented(
+        &self,
+        label: &str,
+        consent: Option<&crate::decisions::Proof>,
+    ) -> Result<Value> {
+        let _guard = self.authoring_lock.lock().await;
+        let digest =
+            identity::sha256_hex(&identity::canonical_json_bytes(&json!({"label": label}))?);
+        let (pending, owner_consent) = match self
+            .begin_admin_consent("bridge_token.issue", &digest, consent)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => return Ok(out),
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
+        let value = self
+            .pack_store
+            .issue_bridge(label, pending.as_ref(), &owner_consent)
+            .await?;
+        if let Some(pending) = pending {
+            return self.finalize_admin_receipt(pending, value).await;
+        }
+        Ok(value)
     }
 
     pub async fn history(&self, did: &str) -> Result<String> {
@@ -1067,6 +1437,59 @@ impl WalletService {
         req: &SignedConnectRequest,
         trace: &TraceContext,
     ) -> Result<ConfirmedConnect> {
+        let _guard = self.authoring_lock.lock().await;
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(&serde_json::to_value(
+            req,
+        )?)?);
+        let (pending, owner_consent) = match self
+            .begin_admin_consent("connect.confirm", &digest, None)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(_) => {
+                anyhow::bail!(crate::decisions::OwnerConsentError::Invalid);
+            }
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
+        self.confirm_connect_inner(req, pending.as_ref(), &owner_consent, trace)
+            .await
+    }
+
+    pub(crate) async fn confirm_connect_consented(
+        &self,
+        req: &SignedConnectRequest,
+        consent: Option<&crate::decisions::Proof>,
+        trace: &TraceContext,
+    ) -> Result<Value> {
+        let _guard = self.authoring_lock.lock().await;
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(&serde_json::to_value(
+            req,
+        )?)?);
+        let (pending, owner_consent) = match self
+            .begin_admin_consent("connect.confirm", &digest, consent)
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => return Ok(out),
+            crate::decisions::AdminConsentSession::Unprotected(c) => (None, c),
+            crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
+        };
+        let confirmed = self
+            .confirm_connect_inner(req, pending.as_ref(), &owner_consent, trace)
+            .await?;
+        let value = serde_json::to_value(confirmed)?;
+        if let Some(pending) = pending {
+            return self.finalize_admin_receipt(pending, value).await;
+        }
+        Ok(value)
+    }
+
+    async fn confirm_connect_inner(
+        &self,
+        req: &SignedConnectRequest,
+        pending: Option<&crate::decisions::PendingAdminConsent>,
+        owner_consent: &crate::decisions::OwnerConsent,
+        trace: &TraceContext,
+    ) -> Result<ConfirmedConnect> {
         let child = trace.child();
         let start_ns = now_unix_ns();
         let (hdr, proof, claims, raw_history, _) = match self.verify_connect(req).await {
@@ -1123,17 +1546,19 @@ impl WalletService {
             .await?;
 
         let agent = self
-            .store
-            .upsert_agent(
+            .pack_store
+            .upsert_agent_consented(
                 &proof.iss,
                 &raw_history,
-                Some(AgentConnection {
+                AgentConnection {
                     app_origin: claims.app_origin.clone(),
                     account_label: claims.account_label.clone(),
                     proof_jti: proof.jti.clone(),
                     challenge: claims.challenge,
                     proof_expires_at: proof.exp,
-                }),
+                },
+                pending,
+                owner_consent,
             )
             .await?;
         let end_ns = now_unix_ns();
@@ -2336,15 +2761,157 @@ impl WalletService {
             .await
             .map(|v| v.0)
     }
+
+    /// Authoritative entry point for local task approval on both protected and
+    /// unprotected wallets:
+    /// - Unprotected wallet: delegates to `local_task` (bearer session).
+    /// - Protected wallet, `grant_id.is_none()` (JIT / `request_grant`): requires
+    ///   an Owner Key `signet.owner.admin.v1` signature (`task.approve_jit`).
+    /// - Protected wallet, `grant_id.is_some()` (standing-grant step-up): requires
+    ///   `approval == default` and a signed `signet.task.decision.v1` proof from
+    ///   either the Owner Key or an enrolled Task Approver (`approve`).
+    pub(crate) async fn approve_task_consented(
+        &self,
+        task_id: &str,
+        approval: TaskApproval,
+        raw_approval: &Value,
+        proof: Option<crate::decisions::Proof>,
+        trace: &TraceContext,
+    ) -> Result<(TaskRecord, Value)> {
+        let protected = self
+            .pack_store
+            .protected()
+            .await
+            .map_err(|_| anyhow!(crate::decisions::OwnerConsentError::Unavailable))?;
+        if !protected {
+            ensure!(
+                proof.is_none(),
+                crate::decisions::OwnerConsentError::Invalid
+            );
+            return self
+                .local_task(Action::Approve, task_id, approval, trace)
+                .await;
+        }
+        let task = self
+            .store
+            .get_task(task_id)
+            .await?
+            .ok_or_else(|| anyhow!("unknown task"))?;
+        ensure!(
+            task.state == STATE_AUTH_REQUIRED,
+            "task is not awaiting approval"
+        );
+        if task.grant_id.is_none() {
+            let digest = identity::sha256_hex(&identity::canonical_json_bytes(&json!({
+                "task_id": task_id,
+                "approval": raw_approval,
+            }))?);
+            let pending = match self
+                .begin_admin_consent("task.approve_jit", &digest, proof.as_ref())
+                .await?
+            {
+                crate::decisions::AdminConsentSession::Recovered(out) => {
+                    let updated = self
+                        .store
+                        .get_task(task_id)
+                        .await?
+                        .context("missing task")?;
+                    return Ok((updated, out["receipt"].clone()));
+                }
+                crate::decisions::AdminConsentSession::Unprotected(_) => {
+                    anyhow::bail!(crate::decisions::OwnerConsentError::Unavailable);
+                }
+                crate::decisions::AdminConsentSession::Verified(p, _c) => p,
+            };
+            let cmd = Command {
+                action: Action::Approve,
+                target: task_id.to_owned(),
+                actor: crate::decisions::OWNER_ID.to_owned(),
+                jti: pending.jti.clone(),
+                hash: pending.envelope_sha256.clone(),
+                bridge: None,
+                envelope: Value::Null,
+            };
+            let updated = self
+                .approve_with_admin(&cmd, approval, Some(&pending), trace)
+                .await?;
+            let out = self
+                .finalize_admin_receipt(pending, json!({"task_id": updated.id}))
+                .await?;
+            return Ok((updated, out["receipt"].clone()));
+        }
+        if approval != TaskApproval::default() {
+            return Err(crate::policy::StandingGrantOverrides.into());
+        }
+        let Some(proof) = proof else {
+            anyhow::bail!(crate::decisions::OwnerConsentError::Required);
+        };
+        if self.approval_review(&task).await?.is_some() {
+            return self
+                .local_signed_decision(Action::Approve, task_id, proof, trace)
+                .await;
+        }
+        // Fallback when an operation provides no remote review projection:
+        // allow Owner Key `signet.owner.admin.v1` (`task.approve_step_up`),
+        // never delegated Task Approvers or unsigned sessions.
+        let digest = identity::sha256_hex(&identity::canonical_json_bytes(&json!({
+            "task_id": task_id,
+            "approval": raw_approval,
+        }))?);
+        let pending = match self
+            .begin_admin_consent("task.approve_step_up", &digest, Some(&proof))
+            .await?
+        {
+            crate::decisions::AdminConsentSession::Recovered(out) => {
+                let updated = self
+                    .store
+                    .get_task(task_id)
+                    .await?
+                    .context("missing task")?;
+                return Ok((updated, out["receipt"].clone()));
+            }
+            crate::decisions::AdminConsentSession::Unprotected(_) => {
+                anyhow::bail!(crate::decisions::OwnerConsentError::Unavailable);
+            }
+            crate::decisions::AdminConsentSession::Verified(p, _c) => p,
+        };
+        let cmd = Command {
+            action: Action::Approve,
+            target: task_id.to_owned(),
+            actor: crate::decisions::OWNER_ID.to_owned(),
+            jti: pending.jti.clone(),
+            hash: pending.envelope_sha256.clone(),
+            bridge: None,
+            envelope: Value::Null,
+        };
+        let updated = self
+            .approve_with_admin(&cmd, approval, Some(&pending), trace)
+            .await?;
+        let out = self
+            .finalize_admin_receipt(pending, json!({"task_id": updated.id}))
+            .await?;
+        Ok((updated, out["receipt"].clone()))
+    }
+
     pub(crate) async fn approve_with(
         &self,
         cmd: &Command,
         approval: TaskApproval,
         trace: &TraceContext,
     ) -> Result<TaskRecord> {
+        self.approve_with_admin(cmd, approval, None, trace).await
+    }
+
+    async fn approve_with_admin(
+        &self,
+        cmd: &Command,
+        approval: TaskApproval,
+        jit_admin: Option<&crate::decisions::PendingAdminConsent>,
+        trace: &TraceContext,
+    ) -> Result<TaskRecord> {
         let task_id = cmd.target.as_str();
         // Leave stack space for Cedar during concurrent confirmations.
-        let result = Box::pin(self.approve_task_inner(cmd, approval, trace)).await;
+        let result = Box::pin(self.approve_task_inner(cmd, approval, jit_admin, trace)).await;
         if let Err(err) = &result {
             let reason = if let Some(denial) = err.downcast_ref::<crate::policy::PolicyDenied>() {
                 denial.0.as_str()
@@ -2368,6 +2935,7 @@ impl WalletService {
         &self,
         cmd: &Command,
         approval: TaskApproval,
+        jit_admin: Option<&crate::decisions::PendingAdminConsent>,
         trace: &TraceContext,
     ) -> Result<TaskRecord> {
         let task_id = cmd.target.as_str();
@@ -2406,8 +2974,8 @@ impl WalletService {
         let check_started = now_unix_ns();
         let evaluator = self.policy_evaluation(&policy_trace);
         let approved = retry_authorization(|| {
-            self.store
-                .approve_task(cmd, &approval, &registry, &evaluator)
+            self.pack_store
+                .approve_task_tx(cmd, &approval, &registry, &evaluator, jit_admin)
         })
         .await;
         self.telemetry.record_span(SpanRecord {
@@ -2664,10 +3232,14 @@ pub async fn open_with_config(
         .instance_lock
         .lock()
         .map_err(|_| anyhow!("writer lock unavailable"))? = Some(Arc::new(instance_lock));
+    verify_ownership_binding(dir, &sqlite, &vault).await?;
+    sqlite
+        .sealed_owner
+        .set(vault.ownership.clone())
+        .map_err(|_| anyhow!("owner already initialized"))?;
     sqlite.activate_bridge(&public_history).await?;
-    verify_ownership_binding(&sqlite, &vault).await?;
     if let Some(vis) = config.visibility {
-        sqlite.update_settings(None, Some(vis)).await?;
+        sqlite.update_startup_visibility(vis).await?;
     }
 
     let now = identity::now();
@@ -2728,21 +3300,29 @@ pub async fn open(
 
 /// Fail closed when the unencrypted ownership rows and the sealed vault
 /// binding disagree (single-file tampering, flag stripping, or an interrupted
-/// owner replacement). Whole-snapshot directory rollback where both files agree
-/// is disclosed as outside this MVP boundary.
-async fn verify_ownership_binding(
+/// owner replacement / staged vault write). Whole-snapshot directory rollback
+/// where both files agree is disclosed as outside this MVP boundary.
+pub(crate) async fn verify_ownership_binding(
+    dir: &Path,
     sqlite: &SqlitePolicyStore,
     vault: &Vault,
 ) -> Result<()> {
+    ensure!(
+        !Vault::staged_path(&dir.join("wallet.age")).try_exists()?,
+        "incomplete ownership update detected (wallet.age.staged); run offline recovery (`signet wallet reset-owner --owner-key ...`)"
+    );
     let sealed = sqlite.ownership_binding().await?;
     match (&sealed, &vault.ownership) {
-        (None, None) => Ok(()),
-        (Some(record), Some(binding)) => {
-            ensure!(record == binding, "ownership state mismatch; run offline recovery (signet wallet protect --owner-key ...)");
+        (None, None) if vault.unprotected => Ok(()),
+        (Some(record), Some(binding)) if !vault.unprotected => {
+            ensure!(
+                record == binding,
+                "ownership state mismatch; run offline recovery (`signet wallet reset-owner --owner-key ...`)"
+            );
             Ok(())
         }
         _ => anyhow::bail!(
-            "ownership state mismatch; run offline recovery (signet wallet protect --owner-key ...)"
+            "ownership state mismatch; run offline recovery (`signet wallet reset-owner --owner-key ...`)"
         ),
     }
 }
@@ -2750,24 +3330,23 @@ async fn verify_ownership_binding(
 /// Parse and validate an Owner Key description file (Proposal 34). Accepted
 /// shapes: `{"profile":"ed25519","public_key_jwk":{...}}` and
 /// `{"profile":"webauthn","public_key_cose":"...","rp_id":"...","origins":[...],"require_uv":true}`.
-/// Returns the canonical, validated owner-key JSON for `protect_owner`.
+/// Both profiles require a possession proof over the public document.
 pub fn parse_owner_key(raw: &str) -> Result<String> {
-    let key = crate::decisions::parse_owner_key(raw)?;
-    Ok(serde_json::to_string(&key)?)
+    crate::decisions::parse_owner_key(raw)?;
+    Ok(raw.to_owned())
 }
 
-/// Enroll or recover the Owner Key on a stopped wallet (Proposal 34). Requires
-/// the vault passphrase; invalidates all derived operational authority and
-/// seals the new binding inside `wallet.age`.
-pub async fn protect_owner(
+async fn run_offline_ownership(
     dir: &Path,
     pass: SecretString,
     owner_key_json: &str,
+    mode: crate::policy::owner::RecoveryMode,
 ) -> Result<serde_json::Value> {
     let key = crate::decisions::parse_owner_key(owner_key_json)?;
     let instance_lock = transfer::lock(dir)?;
     transfer::active(dir)?;
-    let vault = Vault::open(&dir.join("wallet.age"), &pass)?;
+    let vault_path = dir.join("wallet.age");
+    let vault = Vault::open(&vault_path, &pass)?;
     let identity = vault
         .identity
         .as_ref()
@@ -2783,27 +3362,64 @@ pub async fn protect_owner(
         .instance_lock
         .lock()
         .map_err(|_| anyhow!("writer lock unavailable"))? = Some(Arc::new(instance_lock));
-    let generation = store.protect_owner(&key).await?;
-    let binding = store
-        .ownership_binding()
+    let sealed_generation = vault.ownership.as_ref().map_or(0, |owner| owner.generation);
+    ensure!(
+        mode != crate::policy::owner::RecoveryMode::Initial || vault.ownership.is_none(),
+        "existing wallets require offline recovery"
+    );
+    let next_gen = store
+        .generation()
         .await?
-        .ok_or_else(|| anyhow!("missing ownership binding"))?;
-    // Rewrite the encrypted vault with the sealed binding. The store already
-    // committed, so an interrupted write fails closed at the next unlock and
-    // the owner simply reruns this command.
-    let mut vault = vault;
-    vault.ownership = Some(binding);
-    vault.save(&dir.join("wallet.age"), &pass, false)?;
-    let profile = serde_json::from_str::<serde_json::Value>(owner_key_json)?
-        .get("profile")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_owned();
-    Ok(serde_json::json!({
-        "protected": true,
-        "generation": generation,
-        "profile": profile,
-    }))
+        .max(sealed_generation)
+        .checked_add(1)
+        .context("ownership generation exhausted")?;
+    let expected_binding =
+        crate::policy::SqlitePolicyStore::binding(&serde_json::to_string(&key)?, next_gen);
+    vault.stage_ownership(&vault_path, &pass, expected_binding)?;
+    let (_gen, binding, mut report) = match store.apply_owner_offline(&key, mode, next_gen).await {
+        Ok(res) => res,
+        Err(err) => {
+            Vault::abort_staged_ownership(&vault_path);
+            return Err(err);
+        }
+    };
+    Vault::commit_staged_ownership(&vault_path)?;
+    report["owner_key_sha256"] = serde_json::json!(binding.owner_key_sha256);
+    report["wallet_did"] = serde_json::json!(identity.did);
+    Ok(report)
+}
+
+/// Enroll the initial Owner Key on a freshly created wallet (Proposal 34).
+pub async fn enroll_initial_owner(
+    dir: &Path,
+    pass: SecretString,
+    owner_key_json: &str,
+) -> Result<serde_json::Value> {
+    run_offline_ownership(
+        dir,
+        pass,
+        owner_key_json,
+        crate::policy::owner::RecoveryMode::Initial,
+    )
+    .await
+}
+
+/// Break-glass offline recovery (`signet wallet reset-owner`) via the vault
+/// passphrase: increments generation, invalidates all derived authority
+/// (grants, approvers, bridge tokens, pending tasks, listings, reviews) and
+/// returns a structured recovery report including residual exposure.
+pub async fn reset_owner(
+    dir: &Path,
+    pass: SecretString,
+    owner_key_json: &str,
+) -> Result<serde_json::Value> {
+    run_offline_ownership(
+        dir,
+        pass,
+        owner_key_json,
+        crate::policy::owner::RecoveryMode::ResetOwner,
+    )
+    .await
 }
 
 /// Helper for computing the canonical `Boundary` display metadata for a spec.

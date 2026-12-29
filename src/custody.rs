@@ -50,11 +50,6 @@ pub trait CustodyBackend: Send + Sync {
     /// Remove a stored credential handle.
     async fn disconnect(&self, handle: &str) -> Result<()>;
 
-    /// Persist the sealed owner-authority binding inside the encrypted vault
-    /// (Proposal 34). Called after the policy-database commit; a failure leaves
-    /// a detectable mismatch that fails closed at the next unlock.
-    async fn persist_ownership(&self, binding: crate::vault::OwnershipBinding) -> Result<()>;
-
     /// Sign a compact JWS using the wallet's active DID authentication key.
     async fn sign_jws(&self, typ: &str, payload: &Value) -> Result<String>;
 
@@ -205,12 +200,6 @@ impl CustodyBackend for LocalCustody {
             connection.network.invalidate();
         }
         Ok(())
-    }
-
-    async fn persist_ownership(&self, binding: crate::vault::OwnershipBinding) -> Result<()> {
-        let mut vault = self.vault.lock().await;
-        vault.ownership = Some(binding);
-        self.persist_locked(&vault).await
     }
 
     async fn sign_jws(&self, typ: &str, payload: &Value) -> Result<String> {

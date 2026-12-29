@@ -53,6 +53,7 @@ async fn init_wallet(dir: &Path, address: &str) -> Result<LocalIdentity> {
         LocalIdentity::create_with_service(address, false, Some("http://127.0.0.1:8090/a2a"), None)
             .await?;
     Vault {
+        unprotected: true,
         identity: Some(id.clone()),
         ..Default::default()
     }

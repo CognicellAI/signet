@@ -28,11 +28,12 @@ async fn development_import_is_pinned_isolated_and_grants_nothing() {
     let init = [
         "wallet",
         "create",
+        "--unprotected",
         "--address",
         "https://wallet.example.org",
         "--development",
     ];
-    run("normal", &init[..4], "");
+    run("normal", &init[..5], "");
     run("dev", &init, "");
     let add = |wallet: &str, name: &str, version: &str, digest: &str, error: &str| {
         run(
@@ -52,6 +53,53 @@ async fn development_import_is_pinned_isolated_and_grants_nothing() {
         )
     };
     let name = "example/stripe";
+    let public = tmp.path().join("owner.json");
+    let private = tmp.path().join("private.jwk");
+    run(
+        "protected",
+        &[
+            "wallet",
+            "generate-owner-key",
+            "--private-out",
+            private.to_str().unwrap(),
+            "--public-out",
+            public.to_str().unwrap(),
+        ],
+        "",
+    );
+    run(
+        "protected",
+        &[
+            "wallet",
+            "create",
+            "--owner-key",
+            public.to_str().unwrap(),
+            "--address",
+            "https://owner.example.org",
+            "--development",
+        ],
+        "",
+    );
+    add("protected", name, "3", &pin, "--owner-sign-key");
+    let installed: serde_json::Value = serde_json::from_slice(&run(
+        "protected",
+        &[
+            "--owner-sign-key",
+            private.to_str().unwrap(),
+            "pack",
+            "add-development",
+            name,
+            "--version",
+            "3",
+            "--bundle",
+            file.to_str().unwrap(),
+            "--confirm-sha256",
+            &pin,
+        ],
+        "",
+    ))
+    .unwrap();
+    assert!(installed["receipt"]["receipt"].is_string());
     add("normal", name, "3", &pin, "requires a development wallet");
     assert!(!tmp.path().join("normal/policy.sqlite").exists());
     add("dev", "other/stripe", "3", &pin, "name or version mismatch");

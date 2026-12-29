@@ -83,6 +83,7 @@ async fn init_empty_wallet_dir(dir: &Path, address: &str, p256: bool) -> Result<
         LocalIdentity::create_with_service(address, p256, Some("http://127.0.0.1:8090/a2a"), None)
             .await?;
     Vault {
+        unprotected: true,
         identity: Some(id.clone()),
         ..Default::default()
     }
@@ -3338,8 +3339,11 @@ mod owner_protection {
 
     fn owner_key_input(key: &SigningKey) -> String {
         let x = B64.encode(key.verifying_key().as_bytes());
-        json!({"profile":"ed25519","public_key_jwk":{"kty":"OKP","crv":"Ed25519","x":x}})
-            .to_string()
+        let mut doc =
+            json!({"profile":"ed25519","public_key_jwk":{"kty":"OKP","crv":"Ed25519","x":x}});
+        let typ = "signet.owner.enroll.v1";
+        doc["proof"] = json!({"jws": owner_sign(key,typ,&json!({"type":typ,"key":doc}))});
+        doc.to_string()
     }
 
     fn owner_sign(key: &SigningKey, typ: &str, payload: &Value) -> String {
@@ -3349,17 +3353,26 @@ mod owner_protection {
         format!("{header}.{body}.{}", B64.encode(sig.to_bytes()))
     }
 
-    fn admin_envelope(
-        scid: &str,
-        generation: i64,
-        method: &str,
-        path: &str,
-        body_sha: &str,
-    ) -> Value {
-        let t = identity::now();
-        json!({"type":OWNER_ADMIN,"wallet_scid":scid,"approver_id":"owner",
-               "generation":generation,"method":method,"path":path,"body_sha256":body_sha,
-               "jti":identity::nonce(),"iat":t,"exp":t+120})
+    async fn admin_envelope(
+        client: &reqwest::Client,
+        base: &str,
+        bearer: &str,
+        action: &str,
+        input: &Value,
+    ) -> Result<Value> {
+        let response: Value = client
+            .post(format!("{base}/owner/challenge"))
+            .header("Authorization", bearer)
+            .json(&json!({"action":action,"input":input}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let mut e = response["challenge"].clone();
+        e["jti"] = json!(identity::nonce());
+        e["approver_id"] = json!("owner");
+        Ok(e)
     }
 
     fn consent_header(key: &SigningKey, envelope: &Value) -> String {
@@ -3369,7 +3382,6 @@ mod owner_protection {
     struct Protected {
         dir: tempfile::TempDir,
         service: Arc<WalletService>,
-        scid: String,
         generation: i64,
     }
 
@@ -3382,14 +3394,13 @@ mod owner_protection {
         let id = init_empty_wallet_dir(dir.path(), "https://wallet.example", false).await?;
         install_examples(dir.path(), &id, &["s3"]).await?;
         let enrolled =
-            signet_core::runtime::protect_owner(dir.path(), pass(), &owner_key_input(key)).await?;
+            signet_core::runtime::enroll_initial_owner(dir.path(), pass(), &owner_key_input(key))
+                .await?;
         let service = runtime::open(dir.path(), pass(), None).await?;
-        let scid = service.store.wallet_scid().to_owned();
         let generation = enrolled["generation"].as_i64().context("generation")?;
         Ok(Protected {
             dir,
             service,
-            scid,
             generation,
         })
     }
@@ -3432,7 +3443,6 @@ mod owner_protection {
     async fn class_c_mutations_require_owner_signature() -> Result<()> {
         let key = owner_key();
         let p = protected_wallet(&key).await?;
-        let scid = p.scid.clone();
         let generation = p.generation;
         let bearer = format!("Bearer {}", p.service.owner_token);
         let (base, client, _, _shutdown, _server) = spawn_closable(p.service.clone()).await?;
@@ -3456,14 +3466,8 @@ mod owner_protection {
             .await?;
         assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
 
-        // Signed consent binds method, path and exact body bytes.
-        let envelope = admin_envelope(
-            &scid,
-            generation,
-            "POST",
-            "/bridge-tokens",
-            &identity::sha256_hex(body.to_string().as_bytes()),
-        );
+        // Consent binds the semantic action and canonical input.
+        let envelope = admin_envelope(&client, &base, &bearer, "bridge_token.issue", &body).await?;
         let consent = consent_header(&key, &envelope);
         let issued: Value = client
             .post(format!("{base}/bridge-tokens"))
@@ -3486,7 +3490,7 @@ mod owner_protection {
             .await?;
         assert_eq!(other.status(), StatusCode::UNAUTHORIZED);
 
-        // Exact replay of a consumed proof is rejected.
+        // Identical retry recovers the original receipt.
         let replay = client
             .post(format!("{base}/bridge-tokens"))
             .header("Authorization", &bearer)
@@ -3494,7 +3498,19 @@ mod owner_protection {
             .json(&body)
             .send()
             .await?;
-        assert_eq!(replay.status(), StatusCode::CONFLICT);
+        let recovered: Value = replay.json().await?;
+        assert_eq!(recovered["receipt"], issued["receipt"]);
+        assert!(recovered.get("token").is_none());
+        let claims = B64.decode(
+            issued["receipt"]
+                .as_str()
+                .unwrap()
+                .split('.')
+                .nth(1)
+                .unwrap(),
+        )?;
+        assert!(!String::from_utf8(claims)?.contains(issued["token"].as_str().unwrap()));
+        assert!(issued["receipt"].is_string());
 
         // Pack installation (Class C) is blocked without consent.
         let pack = client
@@ -3535,7 +3551,10 @@ mod owner_protection {
             .json()
             .await?;
         let review_digest = prepared["review_digest"].as_str().unwrap().to_owned();
-        let challenge = prepared["authorization_challenge"].as_object().unwrap().clone();
+        let challenge = prepared["authorization_challenge"]
+            .as_object()
+            .unwrap()
+            .clone();
 
         // Confirmation without independent consent fails closed.
         let rejected = client
@@ -3574,7 +3593,6 @@ mod owner_protection {
     async fn offline_recovery_invalidates_derived_authority() -> Result<()> {
         let first = owner_key();
         let p = protected_wallet(&first).await?;
-        let scid = p.scid.clone();
         let generation = p.generation;
         let bearer = format!("Bearer {}", p.service.owner_token);
         let (base, client, _, shutdown, server) = spawn_closable(p.service.clone()).await?;
@@ -3587,17 +3605,15 @@ mod owner_protection {
                 "x":B64.encode(approver.verifying_key().as_bytes())},
             "allowed_actions":["approve","deny","revoke"]
         });
-        let approver_envelope = admin_envelope(
-            &scid,
-            generation,
-            "POST",
-            "/approvers",
-            &identity::sha256_hex(approver_body.to_string().as_bytes()),
-        );
+        let approver_envelope =
+            admin_envelope(&client, &base, &bearer, "approver.enroll", &approver_body).await?;
         let status = client
             .post(format!("{base}/approvers"))
             .header("Authorization", &bearer)
-            .header("x-signet-owner-proof", consent_header(&first, &approver_envelope))
+            .header(
+                "x-signet-owner-proof",
+                consent_header(&first, &approver_envelope),
+            )
             .json(&approver_body)
             .send()
             .await?;
@@ -3605,17 +3621,15 @@ mod owner_protection {
 
         // Issue a bridge token with owner consent.
         let token_body = json!({"label":"ops"});
-        let token_envelope = admin_envelope(
-            &scid,
-            generation,
-            "POST",
-            "/bridge-tokens",
-            &identity::sha256_hex(token_body.to_string().as_bytes()),
-        );
+        let token_envelope =
+            admin_envelope(&client, &base, &bearer, "bridge_token.issue", &token_body).await?;
         let status = client
             .post(format!("{base}/bridge-tokens"))
             .header("Authorization", &bearer)
-            .header("x-signet-owner-proof", consent_header(&first, &token_envelope))
+            .header(
+                "x-signet-owner-proof",
+                consent_header(&first, &token_envelope),
+            )
             .json(&token_body)
             .send()
             .await?;
@@ -3630,8 +3644,9 @@ mod owner_protection {
 
         // Offline recovery with a replacement key.
         let second = owner_key();
-        let status = signet_core::runtime::protect_owner(dir.path(), pass(), &owner_key_input(&second))
-            .await?;
+        let status =
+            signet_core::runtime::reset_owner(dir.path(), pass(), &owner_key_input(&second))
+                .await?;
         assert_eq!(status["generation"], json!(generation + 1));
 
         let service = runtime::open(dir.path(), pass(), None).await?;
@@ -3646,11 +3661,13 @@ mod owner_protection {
             .await?
             .json()
             .await?;
-        assert!(approvers["approvers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|a| a["revoked_at"].is_i64()));
+        assert!(
+            approvers["approvers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|a| a["revoked_at"].is_i64())
+        );
         let tokens: Value = client
             .get(format!("{base}/bridge-tokens"))
             .header("Authorization", &bearer)
@@ -3658,36 +3675,37 @@ mod owner_protection {
             .await?
             .json()
             .await?;
-        assert!(tokens["bridge_tokens"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|t| t["revoked_at"].is_i64()));
-
-        // The previous generation's owner key is stale even with a fresh id.
-        let stale = admin_envelope(&scid, generation, "POST", "/bridge-tokens", "deadbeef");
-        let rejected = client
-            .post(format!("{base}/bridge-tokens"))
-            .header("Authorization", &bearer)
-            .header("x-signet-owner-proof", consent_header(&first, &stale))
-            .json(&json!({"label":"after-recovery"}))
-            .send()
-            .await?;
-        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
-
-        // The replacement key signs successfully at the new generation.
-        let new_body = json!({"label":"after-recovery"});
-        let new_envelope = admin_envelope(
-            &scid,
-            generation + 1,
-            "POST",
-            "/bridge-tokens",
-            &identity::sha256_hex(new_body.to_string().as_bytes()),
+        assert!(
+            tokens["bridge_tokens"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["revoked_at"].is_i64())
         );
+
+        let new_body = json!({"label":"new"});
+        let new_envelope =
+            admin_envelope(&client, &base, &bearer, "bridge_token.issue", &new_body).await?;
+        for (key, env, body) in [
+            (&first, &token_envelope, &token_body),
+            (&first, &new_envelope, &new_body),
+        ] {
+            let rejected = client
+                .post(format!("{base}/bridge-tokens"))
+                .header("Authorization", &bearer)
+                .header("x-signet-owner-proof", consent_header(key, env))
+                .json(body)
+                .send()
+                .await?;
+            assert!(rejected.status().is_client_error());
+        }
         let issued = client
             .post(format!("{base}/bridge-tokens"))
             .header("Authorization", &bearer)
-            .header("x-signet-owner-proof", consent_header(&second, &new_envelope))
+            .header(
+                "x-signet-owner-proof",
+                consent_header(&second, &new_envelope),
+            )
             .json(&new_body)
             .send()
             .await?;
@@ -3710,8 +3728,133 @@ mod owner_protection {
             .execute(&pool)
             .await?;
         pool.close().await;
+        assert!(p.service.is_protected().await.is_err());
+        drop(p.service);
         let result = runtime::open(p.dir.path(), pass(), None).await;
         assert!(result.is_err(), "tampered ownership must fail closed");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn passkey_owner_checks_origin_and_user_verification() -> Result<()> {
+        use p256::ecdsa::{Signature, SigningKey as P256};
+        let signing = P256::from_slice(&[4; 32])?;
+        let point = signing.verifying_key().to_sec1_point(false);
+        let public = point.as_bytes();
+        let cose = format!(
+            "a5010203262001215820{}225820{}",
+            hex::encode(&public[1..33]),
+            hex::encode(&public[33..])
+        );
+        let origin = "http://localhost:8092";
+        let mut doc = json!({"profile":"webauthn","public_key_cose":B64.encode(hex::decode(cose)?),
+            "rp_id":"localhost","origins":[origin],"require_uv":true});
+        let assertion = |env: &Value, origin: &str, flags: u8| -> Result<Value> {
+            let client = json!({"challenge":B64.encode(identity::sha256_bytes(&identity::canonical_json_bytes(env)?)),
+                "type":"webauthn.get","origin":origin,"crossOrigin":false}).to_string();
+            let mut bytes = identity::sha256_bytes(b"localhost").to_vec();
+            bytes.extend([flags, 0, 0, 0, 0]);
+            let auth = B64.encode(&bytes);
+            bytes.extend(identity::sha256_bytes(client.as_bytes()));
+            let sig: Signature = signing.sign(&bytes);
+            Ok(
+                json!({"envelope":env,"client_data_json":B64.encode(client),"authenticator_data":auth,
+                "signature":B64.encode(sig.to_der().as_bytes())}),
+            )
+        };
+        doc["proof"] = assertion(
+            &json!({"type":"signet.owner.enroll.v1","key":doc}),
+            origin,
+            5,
+        )?;
+        let home = tempdir()?;
+        let dir = home.path().join("wallet");
+        init_empty_wallet_dir(&dir, "https://wallet.example", false).await?;
+        runtime::enroll_initial_owner(&dir, pass(), &doc.to_string()).await?;
+        let service = runtime::open(&dir, pass(), None).await?;
+        let bearer = format!("Bearer {}", service.owner_token);
+        let (base, client, _, _shutdown, _server) = spawn_closable(service).await?;
+        let body = json!({"label":"passkey"});
+        let env = admin_envelope(&client, &base, &bearer, "bridge_token.issue", &body).await?;
+        for (host, flags, expected) in [
+            ("http://127.0.0.1:8092", 5, false),
+            ("http://localhost:8093", 5, false),
+            (origin, 1, false),
+            (origin, 4, false),
+            (origin, 5, true),
+        ] {
+            let result = client
+                .post(format!("{base}/bridge-tokens"))
+                .header("Authorization", &bearer)
+                .header(
+                    "x-signet-owner-proof",
+                    assertion(&env, host, flags)?.to_string(),
+                )
+                .json(&body)
+                .send()
+                .await?;
+            assert_eq!(result.status().is_success(), expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn protected_transfer_preserves_owner_and_forgets_pending_consent() -> Result<()> {
+        let signer = owner_key();
+        let p = protected_wallet(&signer).await?;
+        let bearer = format!("Bearer {}", p.service.owner_token);
+        let (base, client, _, shutdown, server) = spawn_closable(p.service.clone()).await?;
+        let body = json!({"label":"source"});
+        let old = admin_envelope(&client, &base, &bearer, "bridge_token.issue", &body).await?;
+        drop(client);
+        let _ = shutdown.send(());
+        server.await?;
+        drop(p.service);
+        let home = tempdir()?;
+        for handoff in [false, true] {
+            let archive = home.path().join(format!("{handoff}.signet"));
+            let target = home.path().join(format!("restored-{handoff}"));
+            transfer::export(p.dir.path(), &archive, &pass(), handoff).await?;
+            transfer::restore(&target, &archive, &pass(), handoff).await?;
+            let mut vault = Vault::open(&target.join("wallet.age"), &pass())?;
+            let key = vault.identity.as_mut().unwrap();
+            let scid = key.scid()?;
+            if handoff {
+                key.update_endpoint_or_domain(
+                    None,
+                    Some("https://new-box.example/a2a"),
+                    true,
+                    None,
+                )
+                .await?;
+                key.update_endpoint_or_domain(
+                    Some("https://new-home.example"),
+                    Some("https://new-home.example/a2a"),
+                    true,
+                    None,
+                )
+                .await?;
+                assert_eq!(key.scid()?, scid);
+                transfer::private_write(&target.join("did.jsonl"), key.history.as_bytes(), true)?;
+                vault.save(&target.join("wallet.age"), &pass(), false)?;
+            }
+            let service = runtime::open(&target, pass(), None).await?;
+            assert!(service.is_protected().await?);
+            let token = format!("Bearer {}", service.owner_token);
+            let (base, client, _, _shutdown, _server) = spawn_closable(service).await?;
+            let fresh = admin_envelope(&client, &base, &token, "bridge_token.issue", &body).await?;
+            for (envelope, ok) in [(&old, false), (&fresh, true)] {
+                let res = client
+                    .post(format!("{base}/bridge-tokens"))
+                    .header("Authorization", &token)
+                    .header("x-signet-owner-proof", consent_header(&signer, envelope))
+                    .json(&body)
+                    .send()
+                    .await?;
+                assert_eq!(res.status().is_success(), ok);
+            }
+        }
+        assert!(runtime::open(p.dir.path(), pass(), None).await.is_err());
         Ok(())
     }
 }

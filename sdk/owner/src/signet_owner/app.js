@@ -101,3 +101,26 @@ if (packFile && bundle) {
         packFile.reportValidity();
     });
 }
+
+// Leave credentials in the original form. Only a challenge goes to the signer.
+document.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-prepare-owner]");
+    if (!button) return;
+    const form = button.form;
+    const output = form.querySelector("[data-owner-challenge]");
+    if (!form.reportValidity()) return;
+    button.disabled = true;
+    form.elements.owner_proof.value = "";
+    output.textContent = "Preparing…";
+    try {
+        const body = new URLSearchParams(new FormData(form));
+        body.set("prepare_owner", "1");
+        const response = await fetch(form.action, {method: "POST", body, redirect: "error"});
+        if (!response.ok) throw new Error();
+        output.textContent = JSON.stringify(await response.json());
+    } catch {
+        output.textContent = "Could not prepare this change. Check wallet protection and refresh the review.";
+    } finally {
+        button.disabled = false;
+    }
+});

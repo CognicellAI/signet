@@ -51,6 +51,10 @@ struct Cli {
     /// Explicit loopback TCP base including /api/v1. Defaults to owner.sock.
     #[arg(long, global = true, default_value = "")]
     owner_url: String,
+    /// Optional path to an Ed25519 private JWK used by the CLI to sign
+    /// owner-protected mutations and approvals (never stored in the wallet).
+    #[arg(long, global = true)]
+    owner_sign_key: Option<PathBuf>,
     /// Public A2A endpoint for caller invocation
     #[arg(long, global = true, default_value = "http://127.0.0.1:8090/a2a")]
     a2a_url: String,
@@ -337,19 +341,44 @@ enum Wallet {
         #[arg(long, conflicts_with_all = ["p256", "service_url"])]
         agent_jwk_stdin: bool,
         /// Enroll an Owner Key at creation (Proposal 34). JSON file with an
-        /// ed25519 JWK or WebAuthn COSE public key; authority-creating Owner
-        /// API mutations then require its signature.
-        #[arg(long)]
+        /// ed25519 JWK or WebAuthn COSE public key; required unless
+        /// `--unprotected` (or `--agent-jwk-stdin`) is passed.
+        #[arg(long, conflicts_with = "unprotected")]
         owner_key: Option<PathBuf>,
+        /// Explicitly create an unprotected disposable wallet without an Owner
+        /// Key (not recommended for real credentials).
+        #[arg(long, conflicts_with = "owner_key")]
+        unprotected: bool,
     },
-    /// Enroll or recover the Owner Key on a stopped wallet (Proposal 34).
-    /// Requires the vault passphrase. Invalidates active grants, delegated
-    /// approvers, bridge tokens and pending reviews, and increments the
-    /// ownership generation.
-    Protect {
-        /// JSON file describing the Owner Key (ed25519 JWK or WebAuthn COSE).
+    /// Break-glass offline Owner Key recovery on a stopped wallet (Proposal 34).
+    /// Requires the vault passphrase. Increments generation and invalidates all
+    /// active grants, delegated approvers, bridge tokens, listings and pending tasks.
+    ResetOwner {
+        /// Confirm invalidation of all derived authority.
+        #[arg(long)]
+        yes: bool,
+        /// JSON file describing the replacement Owner Key.
         #[arg(long)]
         owner_key: PathBuf,
+    },
+    /// Generate an external Ed25519 Owner Key pair for headless/CLI signing.
+    GenerateOwnerKey {
+        /// Path for the private Ed25519 JWK (store outside the wallet dir).
+        #[arg(long)]
+        private_out: PathBuf,
+        /// Path for the public `--owner-key` JSON file.
+        #[arg(long)]
+        public_out: PathBuf,
+    },
+    /// Sign a wallet challenge JSON (from `/owner/challenge`, `authorization_challenge`,
+    /// or `approval_request_jws`) with an external Ed25519 private JWK.
+    SignConsent {
+        /// Path to the private Ed25519 JWK.
+        #[arg(long)]
+        key: PathBuf,
+        /// Path to the challenge JSON (or `-` for stdin).
+        #[arg(long)]
+        challenge: PathBuf,
     },
     /// Run the headless wallet (local Owner Control API + public A2A 1.0 Agent Surface).
     Start {
@@ -552,12 +581,34 @@ async fn execute(mut c: Cli) -> Result<()> {
             return Ok(());
         }
     }
+    let owner_sign_key = c.owner_sign_key.clone().or_else(|| {
+        std::env::var_os("SIGNET_OWNER_SIGN_KEY")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    });
     owner_cli::options(
         c.output_format.as_deref(),
         c.no_cli_auto_prompt,
         expected.clone(),
         profile.clone(),
+        owner_sign_key,
     );
+    if let Command::Wallet {
+        action:
+            Wallet::GenerateOwnerKey {
+                private_out,
+                public_out,
+            },
+    } = &c.cmd
+    {
+        return signet_core::owner_cli::generate_owner_key(private_out, public_out);
+    }
+    if let Command::Wallet {
+        action: Wallet::SignConsent { key, challenge },
+    } = &c.cmd
+    {
+        return signet_core::owner_cli::sign_consent_cli(key, challenge);
+    }
     if let Command::Manifest {
         command: ManifestCommand::Inspect { input, plain },
     } = &c.cmd
@@ -743,7 +794,7 @@ async fn execute(mut c: Cli) -> Result<()> {
         Command::Completion { .. }
         | Command::Live(_)
         | Command::Wallet {
-            action: Wallet::Status,
+            action: Wallet::Status | Wallet::GenerateOwnerKey { .. } | Wallet::SignConsent { .. },
         }
         | Command::Account {
             command: AccountCommand::Live(_),
@@ -760,8 +811,22 @@ async fn execute(mut c: Cli) -> Result<()> {
                     p256,
                     agent_jwk_stdin,
                     owner_key,
+                    unprotected,
                 },
         } => {
+            if !agent_jwk_stdin {
+                ensure!(
+                    owner_key.is_some() || unprotected,
+                    "protected wallet required by default: supply --owner-key <FILE> or explicitly opt into --unprotected"
+                );
+            }
+            // Validate the Owner Key before creating any wallet files on disk.
+            let parsed_owner = match &owner_key {
+                Some(path) => Some(signet_core::runtime::parse_owner_key(
+                    &std::fs::read_to_string(path)?,
+                )?),
+                None => None,
+            };
             let address = match address {
                 Some(v) => v,
                 None => {
@@ -788,10 +853,10 @@ async fn execute(mut c: Cli) -> Result<()> {
                 builder.recursive(true).create(&dir)?;
             }
             ensure_owner_only_dir(&dir)?;
-            if development {
+            if development || parsed_owner.is_some() {
                 ensure!(
                     fs::read_dir(&dir)?.next().is_none(),
-                    "development requires an empty wallet directory"
+                    "protected or development setup requires an empty wallet directory"
                 );
             }
             let key = if agent_jwk_stdin {
@@ -812,20 +877,29 @@ async fn execute(mut c: Cli) -> Result<()> {
             let did = key.did.clone();
             let history = key.history.clone();
             Vault {
+                unprotected,
                 development,
                 identity: Some(key),
                 ..Default::default()
             }
             .save(&dir.join("wallet.age"), &pass, true)?;
             private_write(&dir.join("did.jsonl"), history.as_bytes(), false)?;
-            if let Some(owner_key) = &owner_key {
-                let raw = signet_core::runtime::parse_owner_key(&std::fs::read_to_string(
-                    owner_key,
-                )?)?;
-                let status = signet_core::runtime::protect_owner(&dir, pass.clone(), &raw).await?;
-                println!(
-                    "{}",
-                    serde_json::json!({"owner_protection": "enabled", "generation": status["generation"]})
+            if let Some(raw) = &parsed_owner {
+                match signet_core::runtime::enroll_initial_owner(&dir, pass.clone(), raw).await {
+                    Ok(report) => eprintln!(
+                        "Wallet {} owner fingerprint {}",
+                        did, report["owner_key_sha256"]
+                    ),
+                    Err(err) => {
+                        let _ = fs::remove_file(dir.join("wallet.age"));
+                        let _ = fs::remove_file(dir.join("did.jsonl"));
+                        let _ = fs::remove_file(dir.join("policy.sqlite"));
+                        return Err(err);
+                    }
+                }
+            } else if !agent_jwk_stdin {
+                eprintln!(
+                    "WARNING: wallet created without owner protection (--unprotected); local session token can create or widen authority."
                 );
             }
             if let Some(name) = &profile {
@@ -843,11 +917,15 @@ async fn execute(mut c: Cli) -> Result<()> {
             println!("{did}");
         }
         Command::Wallet {
-            action: Wallet::Protect { owner_key },
+            action: Wallet::ResetOwner { owner_key, yes },
         } => {
+            eprintln!(
+                "Reset invalidates sessions, grants, approvers, listings, bridge tokens and pending tasks. Issued artifacts may remain usable until expiry."
+            );
+            ensure!(yes, "review the consequences and repeat with --yes");
             let raw = signet_core::runtime::parse_owner_key(&fs::read_to_string(&owner_key)?)?;
-            let status = signet_core::runtime::protect_owner(&dir, pass, &raw).await?;
-            println!("{}", serde_json::to_string_pretty(&status)?);
+            let report = signet_core::runtime::reset_owner(&dir, pass, &raw).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Wallet {
             action:
@@ -901,6 +979,11 @@ async fn execute(mut c: Cli) -> Result<()> {
                 .await
                 .with_context(|| format!("binding public interface {listen} (already in use?)"))?;
             let w = runtime::open_with_config(&dir, pass, cfg).await?;
+            if !w.is_protected().await? {
+                eprintln!(
+                    "WARNING: wallet is unprotected; local session token can create or widen authority. Run `signet wallet reset-owner --owner-key <FILE>` to enable owner protection."
+                );
+            }
             if let Some(pin) = &expected {
                 ensure!(
                     *pin == w.store.wallet_did(),
@@ -1085,15 +1168,22 @@ async fn execute(mut c: Cli) -> Result<()> {
                 development.is_none() || vault.development,
                 "requires a development wallet created with wallet create --development"
             );
-            let id = vault.identity.context("missing wallet identity")?;
-            let store = SqlitePolicyStore::open(
-                &dir.join("policy.sqlite"),
-                id.did.clone(),
-                id.scid()?,
-                None,
-            )
-            .await?;
-            let receipt = store.install_pack(pack, None).await?.0;
+            let receipt = if vault.ownership.is_some() {
+                drop(_lock);
+                let service = signet_core::runtime::open(&dir, pass, None).await?;
+                owner_cli::install_offline_pack(service, pack).await?
+            } else {
+                ensure!(vault.unprotected, "missing ownership decision");
+                let id = vault.identity.context("missing wallet identity")?;
+                let store = SqlitePolicyStore::open(
+                    &dir.join("policy.sqlite"),
+                    id.did.clone(),
+                    id.scid()?,
+                    None,
+                )
+                .await?;
+                serde_json::to_value(store.install_pack(pack, None).await?.0)?
+            };
             if let Some((name, digest)) = development {
                 println!(
                     "{}",
@@ -1115,6 +1205,7 @@ async fn execute(mut c: Cli) -> Result<()> {
             let _lock = transfer::lock(&dir)?;
             transfer::active(&dir)?;
             let vault = Vault::open(&dir.join("wallet.age"), &pass)?;
+            ensure!(vault.unprotected, "use a signed pack on a protected wallet");
             let key = vault.identity.context("missing wallet identity")?;
             let store = SqlitePolicyStore::open(
                 &dir.join("policy.sqlite"),

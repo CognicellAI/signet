@@ -9,10 +9,23 @@ pub(super) struct Issue {
     label: String,
 }
 
-pub(super) async fn issue(State(st): State<OwnerState>, Json(input): Json<Issue>) -> Response {
-    match st.service.pack_store.issue_bridge(&input.label).await {
+pub(super) async fn issue(
+    State(st): State<OwnerState>,
+    headers: HeaderMap,
+    Json(ReviewedJson(input)): Json<ReviewedJson<Issue>>,
+) -> Response {
+    let consent = match super::extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    match st
+        .service
+        .issue_bridge_consented(&input.label, consent.as_ref())
+        .await
+    {
         Ok(value) => (StatusCode::CREATED, Json(value)).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "cannot issue token"),
+        Err(err) => super::consent_error(&err)
+            .unwrap_or_else(|| api_error(StatusCode::BAD_REQUEST, "cannot issue token")),
     }
 }
 
@@ -196,15 +209,21 @@ pub(super) async fn dispatch(
 
 pub(super) async fn enroll(
     State(st): State<OwnerState>,
+    headers: HeaderMap,
     Json(ReviewedJson(key)): Json<ReviewedJson<crate::decisions::Approver>>,
 ) -> Response {
-    match st.service.pack_store.enroll_approver(&key).await {
-        Ok(()) => (
-            StatusCode::CREATED,
-            Json(json!({"approver_id":key.approver_id})),
-        )
-            .into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid or duplicate approver"),
+    let consent = match super::extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    match st
+        .service
+        .enroll_approver_consented(&key, consent.as_ref())
+        .await
+    {
+        Ok(value) => (StatusCode::CREATED, Json(value)).into_response(),
+        Err(err) => super::consent_error(&err)
+            .unwrap_or_else(|| api_error(StatusCode::BAD_REQUEST, "invalid or duplicate approver")),
     }
 }
 pub(super) async fn approvers(State(st): State<OwnerState>) -> Response {
@@ -215,11 +234,20 @@ pub(super) async fn approvers(State(st): State<OwnerState>) -> Response {
 }
 pub(super) async fn remove_approver(
     State(st): State<OwnerState>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    match st.service.pack_store.remove_approver(&id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => api_error(StatusCode::NOT_FOUND, "unknown approver"),
-        Err(_) => unavailable(),
+    let consent = match super::extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    match st
+        .service
+        .remove_approver_consented(&id, consent.as_ref())
+        .await
+    {
+        Ok(Some(_)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "unknown approver"),
+        Err(err) => super::consent_error(&err).unwrap_or_else(unavailable),
     }
 }

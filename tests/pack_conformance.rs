@@ -122,6 +122,7 @@ async fn owner_api_serves_inspection_for_installed_operations() -> Result<()> {
         )
         .await?;
         Vault {
+            unprotected: true,
             identity: Some(id.clone()),
             ..Default::default()
         }
