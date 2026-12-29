@@ -137,6 +137,8 @@ impl Approver {
                 && self.allowed_actions.iter().all(|a| matches!(
                     a.as_str(),
                     "approve" | "deny" | "revoke" | "authorization.confirm"
+                        | "owner.admin"
+                        | "owner.replace"
                 )),
             "invalid authority"
         );
@@ -160,8 +162,11 @@ impl Approver {
                 for origin in &self.origins {
                     let url = url::Url::parse(origin)?;
                     let host = url.domain().context("missing RP host")?;
+                    // Browsers permit WebAuthn on http://localhost only; a fixed
+                    // local companion port is the supported protected-wallet case.
+                    let local = url.scheme() == "http" && host.eq_ignore_ascii_case("localhost");
                     ensure!(
-                        url.scheme() == "https"
+                        (url.scheme() == "https" || local)
                             && url.origin().ascii_serialization() == *origin
                             && !rp.is_empty()
                             && (host == rp || host.ends_with(&format!(".{rp}"))),
@@ -185,6 +190,40 @@ use crate::telemetry::TraceContext;
 const DECISION: &str = "signet.task.decision.v1";
 const REVOKE: &str = "signet.grant.revoke.v1";
 pub(crate) const RECEIPT: &str = "signet.decision.receipt.v1";
+pub(crate) const OWNER_ADMIN: &str = "signet.owner.admin.v1";
+pub(crate) const OWNER_REPLACE: &str = "signet.owner.replace.v1";
+pub(crate) const OWNER_ID: &str = "owner";
+
+/// Parse and validate an Owner Key description. The reserved `owner` identity
+/// carries exactly the three owner-class actions; delegated task approvers are
+/// enrolled separately.
+pub(crate) fn parse_owner_key(raw: &str) -> Result<Approver> {
+    let mut value: Value =
+        serde_json::from_str(raw).map_err(|_| anyhow::anyhow!("invalid owner key document"))?;
+    let map = value
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("invalid owner key document"))?;
+    map.insert("approver_id".to_owned(), json!(OWNER_ID));
+    map.insert(
+        "allowed_actions".to_owned(),
+        json!(["authorization.confirm", "owner.admin", "owner.replace"]),
+    );
+    let key: Approver = serde_json::from_value(value)
+        .map_err(|_| anyhow::anyhow!("invalid owner key document"))?;
+    key.validate()?;
+    Ok(key)
+}
+
+/// Freshness window shared by every signed decision envelope.
+pub(crate) fn fresh_envelope(e: &Value, now: i64) -> Result<()> {
+    let iat = e["iat"].as_i64().context("missing iat")?;
+    let exp = e["exp"].as_i64().context("missing exp")?;
+    ensure!(
+        iat <= now + 30 && exp > now && exp > iat && exp.checked_sub(iat).is_some_and(|v| v <= 300),
+        "expired decision"
+    );
+    Ok(())
+}
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -333,16 +372,7 @@ impl Command {
         }
     }
     pub(crate) fn fresh(&self, now: i64) -> Result<()> {
-        let iat = self.envelope["iat"].as_i64().context("missing iat")?;
-        let exp = self.envelope["exp"].as_i64().context("missing exp")?;
-        ensure!(
-            iat <= now + 30
-                && exp > now
-                && exp > iat
-                && exp.checked_sub(iat).is_some_and(|v| v <= 300),
-            "expired decision"
-        );
-        Ok(())
+        fresh_envelope(&self.envelope, now)
     }
 }
 
@@ -583,5 +613,140 @@ impl WalletService {
         self.recover_receipt(&c)
             .await?
             .context("missing revocation receipt")
+    }
+
+    /// Verify a fresh Owner Key signature over an administrative Class C
+    /// mutation. The closed envelope binds the wallet, ownership generation,
+    /// exact method, path and request body, and a single-use id. A replayed id
+    /// is always rejected: administrative mutations are not retry-safe.
+    pub(crate) async fn verify_owner_consent(
+        &self,
+        proof: &Proof,
+        purpose: &str,
+        method: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Result<()> {
+        const FIELDS: &[&str] = &[
+            "type",
+            "wallet_scid",
+            "approver_id",
+            "generation",
+            "method",
+            "path",
+            "body_sha256",
+            "jti",
+            "iat",
+            "exp",
+        ];
+        let e = proof.envelope()?;
+        let actor = e["approver_id"].as_str().context("missing approver")?;
+        let jti = e["jti"].as_str().context("missing decision id")?;
+        ensure!(
+            actor == OWNER_ID && identity::valid_request_id(jti),
+            "invalid owner proof"
+        );
+        ensure!(e["type"] == purpose, "wrong owner proof purpose");
+        ensure!(
+            e["wallet_scid"] == self.store.wallet_scid(),
+            "wrong wallet"
+        );
+        let object = e.as_object().context("missing envelope")?;
+        ensure!(
+            object.len() == FIELDS.len() && FIELDS.iter().all(|f| object.contains_key(*f)),
+            "invalid owner envelope fields"
+        );
+        ensure!(
+            e["method"] == method
+                && e["path"] == path
+                && e["body_sha256"] == identity::sha256_hex(body),
+            "owner proof does not bind this request"
+        );
+        ensure!(
+            e["generation"].as_i64() == Some(self.pack_store.generation().await?),
+            "stale ownership generation"
+        );
+        let key = self
+            .pack_store
+            .owner_key()
+            .await?
+            .context("wallet is not protected")?;
+        key.verify(proof, purpose, "owner.admin")?;
+        fresh_envelope(&e, identity::now())?;
+        // Single-use: a reused id is rejected regardless of content so a
+        // captured proof can never be replayed against another mutation.
+        ensure!(
+            self.pack_store
+                .consume_owner_nonce(
+                    jti,
+                    &digest(&e)?,
+                    e["exp"].as_i64().unwrap_or_default()
+                )
+                .await?,
+            "owner proof replayed"
+        );
+        Ok(())
+    }
+
+    /// Replace the Owner Key online. The current Owner Key signs the new key's
+    /// digest; the replacement bumps the ownership generation so every earlier
+    /// session, review and envelope fails closed.
+    pub(crate) async fn owner_rekey(&self, proof: &Proof, new_key: &Approver) -> Result<i64> {
+        const FIELDS: &[&str] = &[
+            "type",
+            "wallet_scid",
+            "approver_id",
+            "generation",
+            "new_key_sha256",
+            "jti",
+            "iat",
+            "exp",
+        ];
+        new_key.validate()?;
+        ensure!(
+            new_key.approver_id == OWNER_ID,
+            "owner key must use the reserved owner identity"
+        );
+        let new_json = serde_json::to_string(new_key)?;
+        let e = proof.envelope()?;
+        let jti = e["jti"].as_str().context("missing decision id")?;
+        let current = self
+            .pack_store
+            .owner_key()
+            .await?
+            .context("wallet is not protected")?;
+        let object = e.as_object().context("missing envelope")?;
+        ensure!(
+            object.len() == FIELDS.len() && FIELDS.iter().all(|f| object.contains_key(*f)),
+            "invalid replacement envelope fields"
+        );
+        ensure!(
+            e["type"] == OWNER_REPLACE
+                && e["wallet_scid"] == self.store.wallet_scid()
+                && e["approver_id"] == OWNER_ID
+                && e["generation"].as_i64() == Some(self.pack_store.generation().await?)
+                && e["new_key_sha256"] == identity::sha256_hex(new_json.as_bytes()),
+            "wrong replacement envelope"
+        );
+        current.verify(proof, OWNER_REPLACE, "owner.admin")?;
+        fresh_envelope(&e, identity::now())?;
+        ensure!(
+            self.pack_store
+                .consume_owner_nonce(
+                    jti,
+                    &digest(&e)?,
+                    e["exp"].as_i64().unwrap_or_default()
+                )
+                .await?,
+            "owner proof replayed"
+        );
+        let generation = self.pack_store.protect_owner(new_key).await?;
+        let binding = self
+            .pack_store
+            .ownership_binding()
+            .await?
+            .context("missing ownership binding")?;
+        self.custody.persist_ownership(binding).await?;
+        Ok(generation)
     }
 }

@@ -207,6 +207,20 @@ pub struct Vault {
     pub development: bool,
     pub identity: Option<crate::identity::LocalIdentity>,
     pub credentials: BTreeMap<String, Credential>,
+    /// Sealed owner-authority binding (Proposal 34). Cross-checked against the
+    /// policy database at every unlock so stripping or rolling back the
+    /// unencrypted ownership rows fails closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ownership: Option<OwnershipBinding>,
+}
+
+/// Tamper-evident summary of the wallet's owner-authority state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnershipBinding {
+    pub protected: bool,
+    pub owner_key_sha256: String,
+    pub generation: i64,
 }
 
 impl Vault {

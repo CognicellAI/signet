@@ -18,6 +18,7 @@ use crate::{
     telemetry::{AuditFields, ConnectionEventDraft, RecentEventsFilter, TraceContext, now_unix_ns},
     vault::Credential,
 };
+use axum::handler::Handler;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -124,6 +125,76 @@ fn bearer_error(headers: &HeaderMap, expected: &str) -> Option<&'static str> {
 
 fn api_error(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
+}
+
+const CONSENT_HEADER: &str = "x-signet-owner-proof";
+const MAX_CONSENT_BODY: usize = 8 * 1024 * 1024;
+
+/// Proposal 34: on a protected wallet, every Class C mutation (authority
+/// creation, expansion, redirection or transfer) requires a fresh Owner Key
+/// signature binding the exact method, path and request body. The check lives
+/// in this one place; the route table is the conformance checklist.
+async fn consent_guard(
+    State(st): State<OwnerState>,
+    req: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    if !matches!(st.service.pack_store.protected().await, Ok(true)) {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, MAX_CONSENT_BODY).await {
+        Ok(bytes) => bytes,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "unreadable request body"),
+    };
+    let proof_bytes = bytes.clone();
+    let rejection = || {
+        st.service
+            .telemetry
+            .metrics
+            .record_auth_failure("owner", "owner_consent_rejected");
+        api_error(
+            StatusCode::UNAUTHORIZED,
+            "owner consent signature required for this change",
+        )
+    };
+    let Some(raw) = parts
+        .headers
+        .get(CONSENT_HEADER)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return rejection();
+    };
+    let Ok(proof) = serde_json::from_str::<crate::decisions::Proof>(raw) else {
+        return rejection();
+    };
+    let method = parts.method.as_str().to_owned();
+    let path = parts.uri.path().to_owned();
+    let service = st.service.clone();
+    let result = tokio::spawn(async move {
+        service
+            .verify_owner_consent(
+                &proof,
+                crate::decisions::OWNER_ADMIN,
+                &method,
+                &path,
+                &proof_bytes,
+            )
+            .await
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) if err.to_string().contains("replayed") => {
+            return api_error(StatusCode::CONFLICT, "owner consent proof replayed")
+        }
+        _ => return rejection(),
+    }
+    next.run(Request::from_parts(
+        parts,
+        axum::body::Body::from(bytes),
+    ))
+    .await
 }
 
 async fn guard(
@@ -933,12 +1004,116 @@ fn owner_decision_response(task: TaskRecord, receipt: Value) -> Response {
     Json(response).into_response()
 }
 
+async fn owner_status(State(st): State<OwnerState>) -> Response {
+    let protected = matches!(st.service.pack_store.protected().await, Ok(true));
+    let payload = if protected {
+        let generation = st.service.pack_store.generation().await.unwrap_or(0);
+        let key = st.service.pack_store.owner_key().await.ok().flatten();
+        json!({"protected": true, "generation": generation, "wallet_scid": st.service.store.wallet_scid(), "owner_key": key})
+    } else {
+        json!({"protected": false, "wallet_scid": st.service.store.wallet_scid()})
+    };
+    Json(payload).into_response()
+}
+
+async fn owner_replace(
+    State(st): State<OwnerState>,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+    Json(ReviewedJson(req)): Json<ReviewedJson<OwnerReplacement>>,
+) -> Response {
+    let _ = trace;
+    let Ok(new_key) = crate::decisions::parse_owner_key(&req.new_key) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid replacement owner key");
+    };
+    match st.service.owner_rekey(&req.proof, &new_key).await {
+        Ok(generation) => Json(json!({"generation": generation})).into_response(),
+        Err(err) if err.to_string().contains("replayed") => {
+            api_error(StatusCode::CONFLICT, "owner consent proof replayed")
+        }
+        Err(_) => api_error(StatusCode::UNAUTHORIZED, "owner replacement rejected"),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerReplacement {
+    proof: crate::decisions::Proof,
+    new_key: String,
+}
+
 async fn approve_task(
     State(st): State<OwnerState>,
     axum::Extension(trace): axum::Extension<TraceContext>,
     Path(id): Path<String>,
-    Json(ReviewedJson(approval)): Json<ReviewedJson<TaskApproval>>,
+    req: Request<axum::body::Body>,
 ) -> Response {
+    // JIT decisions mint authority that did not exist before, so on a
+    // protected wallet only the Owner Key may confirm them. Standing-grant
+    // step-ups exercise pre-existing conditional authority and keep the
+    // delegated approver path.
+    let consent_raw: Option<String> = req
+        .headers()
+        .get(CONSENT_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    let body = match axum::body::to_bytes(req.into_body(), 256 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "unreadable approval"),
+    };
+    let proof_body = body.clone();
+    if matches!(st.service.pack_store.protected().await, Ok(true)) {
+        let is_jit = st
+            .service
+            .store
+            .get_task(&id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|task| task.grant_id.is_none());
+        if is_jit {
+            let rejection = || {
+                api_error(
+                    StatusCode::UNAUTHORIZED,
+                    "owner consent signature required for new authority",
+                )
+            };
+            let Some(raw) = consent_raw else {
+                return rejection();
+            };
+            let Ok(proof) = serde_json::from_str::<crate::decisions::Proof>(&raw) else {
+                return rejection();
+            };
+            let path = format!("/tasks/{id}/approve");
+            let service = st.service.clone();
+            let result = tokio::spawn(async move {
+                service
+                    .verify_owner_consent(
+                        &proof,
+                        crate::decisions::OWNER_ADMIN,
+                        "POST",
+                        &path,
+                        &proof_body,
+                    )
+                    .await
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) if err.to_string().contains("replayed") => {
+                    return api_error(StatusCode::CONFLICT, "owner consent proof replayed")
+                }
+                _ => return rejection(),
+            }
+        }
+    }
+    let approval = match serde_json::from_slice::<
+        crate::providers::declarative::document::Document<false>,
+    >(&body)
+    .and_then(|document| serde_json::from_value::<TaskApproval>(document.0))
+    {
+        Ok(approval) => approval,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid approval"),
+    };
     match st
         .service
         .local_task(Action::Approve, &id, approval, &trace)
@@ -1033,20 +1208,34 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         service,
         allowed_hosts: Arc::new(allowed_loopback_hosts(bound_addr)),
     };
+    // Class C consent layer (Proposal 34). A no-op on unprotected wallets.
+    let consent = middleware::from_fn_with_state(state.clone(), consent_guard);
     let api: Router<OwnerState> = Router::new()
         .route("/wallet", get(get_wallet))
-        .route("/approvers", get(bridge::approvers).post(bridge::enroll))
-        .route("/approvers/{id}", delete(bridge::remove_approver))
-        .route("/bridge-tokens", get(bridge::list).post(bridge::issue))
+        .route("/owner", get(owner_status))
+        .route("/owner/replace", post(owner_replace))
+        .route(
+            "/approvers",
+            get(bridge::approvers).merge(post(bridge::enroll).layer(consent.clone())),
+        )
+        .route(
+            "/approvers/{id}",
+            delete(bridge::remove_approver).layer(consent.clone()),
+        )
+        .route(
+            "/bridge-tokens",
+            get(bridge::list).merge(post(bridge::issue).layer(consent.clone())),
+        )
         .route("/bridge-tokens/{id}", delete(bridge::revoke))
         .route("/tasks/{id}", get(bridge::owner_task))
         .route(
             "/packs",
-            get(list_packs)
-                .post(install_pack)
-                .layer(DefaultBodyLimit::max(crate::packs::MAX_BUNDLE_BYTES)),
+            get(list_packs).merge(
+                post(install_pack.layer(DefaultBodyLimit::max(crate::packs::MAX_BUNDLE_BYTES)))
+                    .layer(consent.clone()),
+            ),
         )
-        .route("/settings", put(put_settings))
+        .route("/settings", put(put_settings.layer(consent.clone())))
         .route("/authorization/draft", post(draft))
         .route("/authorization/describe", get(describe))
         .route("/authorization/validate", post(validate))
@@ -1058,18 +1247,26 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
             "/policies/simulate",
             post(simulate_policy).layer(DefaultBodyLimit::max(MAX_SIMULATION_BODY_BYTES)),
         )
-        .route("/oauth/start", post(start_oauth))
-        .route("/accounts", get(list_accounts).post(connect_account))
-        .route("/accounts/{handle}", delete(delete_account))
+        .route("/oauth/start", post(start_oauth.layer(consent.clone())))
+        .route(
+            "/accounts",
+            get(list_accounts).merge(post(connect_account.layer(consent.clone()))),
+        )
+        .route(
+            "/accounts/{handle}",
+            delete(delete_account.layer(consent.clone())),
+        )
         .route("/accounts/{handle}/network/preview", post(preview_network))
         .route(
             "/accounts/{handle}/network",
-            post(trust_network).delete(revoke_network),
+            post(trust_network)
+                .delete(revoke_network)
+                .layer(consent.clone()),
         )
         .route("/agents", get(list_agents))
         .route(
             "/agents/{did}/operation-listings",
-            get(list_operation_listings).put(set_listings),
+            get(list_operation_listings).put(set_listings.layer(consent.clone())),
         )
         .route("/agents/{did}/disconnect", post(disconnect_agent))
         .route("/connect/inspect", post(inspect_connect))

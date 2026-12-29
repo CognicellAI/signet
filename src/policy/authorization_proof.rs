@@ -12,8 +12,14 @@ fn hash(value: &Value) -> Result<String> {
     )?))
 }
 async fn required(db: &mut SqliteConnection) -> Result<bool> {
+    // A protected wallet always requires independent owner confirmation.
     // Revoking the last signer must not implicitly turn off independent consent.
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM approvers a,json_each(a.profile_json,'$.allowed_actions') x WHERE x.value='authorization.confirm')").fetch_one(db).await?)
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ownership WHERE key='protected' AND value='1')
+         OR EXISTS(SELECT 1 FROM approvers a,json_each(a.profile_json,'$.allowed_actions') x WHERE x.value='authorization.confirm')",
+    )
+    .fetch_one(db)
+    .await?)
 }
 pub(crate) async fn challenge(
     db: &mut SqliteConnection,
@@ -29,6 +35,13 @@ pub(crate) async fn challenge(
         review["review_digest"].as_str().context("digest")?
     );
     let mut template = json!({"type":PURPOSE,"wallet_scid":wallet,"prepared_digest":review["review_digest"],"prior_snapshot_digest":review["prior_snapshot_digest"],"acknowledgements":review["required_acknowledgements"],"challenge":identity::nonce(),"exp":now+300});
+    let generation: Option<String> =
+        sqlx::query_scalar("SELECT value FROM ownership WHERE key='generation'")
+            .fetch_optional(&mut *db)
+            .await?;
+    if let Some(generation) = generation {
+        template["generation"] = json!(generation.parse::<i64>().unwrap_or_default());
+    }
     sqlx::query("DELETE FROM settings WHERE key GLOB 'authorization_challenge:*' AND json_extract(value,'$.exp')<=?").bind(now).execute(&mut *db).await?;
     let stored:String=sqlx::query_scalar("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=settings.value RETURNING value")
  .bind(key).bind(template.to_string()).fetch_one(db).await?;
@@ -67,12 +80,21 @@ pub(crate) async fn verify(
             && envelope["acknowledgements"] == json!(req.acknowledgements),
         "wrong decision purpose, wallet or change"
     );
-    let key: String = sqlx::query_scalar(
-        "SELECT profile_json FROM approvers WHERE approver_id=? AND revoked_at IS NULL",
-    )
-    .bind(actor)
-    .fetch_one(&mut *db)
-    .await?;
+    let key: String = if actor == crate::decisions::OWNER_ID {
+        // The owner key lives outside delegated approver enrollment.
+        sqlx::query_scalar("SELECT value FROM ownership WHERE key='owner_key'")
+            .fetch_optional(&mut *db)
+            .await?
+            .context("wallet is not protected")?
+    } else {
+        sqlx::query_scalar(
+            "SELECT profile_json FROM approvers WHERE approver_id=? AND revoked_at IS NULL",
+        )
+        .bind(actor)
+        .fetch_optional(&mut *db)
+        .await?
+        .context("unknown approver")?
+    };
     serde_json::from_str::<Approver>(&key)?.verify(&proof, PURPOSE, ACTION)?;
     let digest = hash(&envelope)?;
     let input = hash(&json!([req.change, req.confirm_delete]))?;

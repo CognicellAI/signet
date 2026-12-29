@@ -22,6 +22,7 @@ pub mod authoring;
 mod authorization_proof;
 pub(crate) mod bridge;
 pub mod guided;
+pub(crate) mod owner;
 pub(crate) mod pdp_store;
 use crate::pdp::RequestFacts;
 pub(crate) use pdp_store::AuthorizationChanged;
@@ -862,6 +863,9 @@ impl SqlitePolicyStore {
             .execute(&mut *tx)
             .await?;
         sqlx::raw_sql(include_str!("../migrations/002_bridge.sql"))
+            .execute(&mut *tx)
+            .await?;
+        sqlx::raw_sql(include_str!("../migrations/004_owner.sql"))
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;

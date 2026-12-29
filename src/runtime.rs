@@ -2665,6 +2665,7 @@ pub async fn open_with_config(
         .lock()
         .map_err(|_| anyhow!("writer lock unavailable"))? = Some(Arc::new(instance_lock));
     sqlite.activate_bridge(&public_history).await?;
+    verify_ownership_binding(&sqlite, &vault).await?;
     if let Some(vis) = config.visibility {
         sqlite.update_settings(None, Some(vis)).await?;
     }
@@ -2723,6 +2724,86 @@ pub async fn open(
         },
     )
     .await
+}
+
+/// Fail closed when the unencrypted ownership rows and the sealed vault
+/// binding disagree (single-file tampering, flag stripping, or an interrupted
+/// owner replacement). Whole-snapshot directory rollback where both files agree
+/// is disclosed as outside this MVP boundary.
+async fn verify_ownership_binding(
+    sqlite: &SqlitePolicyStore,
+    vault: &Vault,
+) -> Result<()> {
+    let sealed = sqlite.ownership_binding().await?;
+    match (&sealed, &vault.ownership) {
+        (None, None) => Ok(()),
+        (Some(record), Some(binding)) => {
+            ensure!(record == binding, "ownership state mismatch; run offline recovery (signet wallet protect --owner-key ...)");
+            Ok(())
+        }
+        _ => anyhow::bail!(
+            "ownership state mismatch; run offline recovery (signet wallet protect --owner-key ...)"
+        ),
+    }
+}
+
+/// Parse and validate an Owner Key description file (Proposal 34). Accepted
+/// shapes: `{"profile":"ed25519","public_key_jwk":{...}}` and
+/// `{"profile":"webauthn","public_key_cose":"...","rp_id":"...","origins":[...],"require_uv":true}`.
+/// Returns the canonical, validated owner-key JSON for `protect_owner`.
+pub fn parse_owner_key(raw: &str) -> Result<String> {
+    let key = crate::decisions::parse_owner_key(raw)?;
+    Ok(serde_json::to_string(&key)?)
+}
+
+/// Enroll or recover the Owner Key on a stopped wallet (Proposal 34). Requires
+/// the vault passphrase; invalidates all derived operational authority and
+/// seals the new binding inside `wallet.age`.
+pub async fn protect_owner(
+    dir: &Path,
+    pass: SecretString,
+    owner_key_json: &str,
+) -> Result<serde_json::Value> {
+    let key = crate::decisions::parse_owner_key(owner_key_json)?;
+    let instance_lock = transfer::lock(dir)?;
+    transfer::active(dir)?;
+    let vault = Vault::open(&dir.join("wallet.age"), &pass)?;
+    let identity = vault
+        .identity
+        .as_ref()
+        .ok_or_else(|| anyhow!("wallet identity missing"))?;
+    let store = SqlitePolicyStore::open(
+        &dir.join("policy.sqlite"),
+        identity.did.clone(),
+        identity.scid()?,
+        None,
+    )
+    .await?;
+    *store
+        .instance_lock
+        .lock()
+        .map_err(|_| anyhow!("writer lock unavailable"))? = Some(Arc::new(instance_lock));
+    let generation = store.protect_owner(&key).await?;
+    let binding = store
+        .ownership_binding()
+        .await?
+        .ok_or_else(|| anyhow!("missing ownership binding"))?;
+    // Rewrite the encrypted vault with the sealed binding. The store already
+    // committed, so an interrupted write fails closed at the next unlock and
+    // the owner simply reruns this command.
+    let mut vault = vault;
+    vault.ownership = Some(binding);
+    vault.save(&dir.join("wallet.age"), &pass, false)?;
+    let profile = serde_json::from_str::<serde_json::Value>(owner_key_json)?
+        .get("profile")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    Ok(serde_json::json!({
+        "protected": true,
+        "generation": generation,
+        "profile": profile,
+    }))
 }
 
 /// Helper for computing the canonical `Boundary` display metadata for a spec.

@@ -336,6 +336,20 @@ enum Wallet {
         /// Import an agent-owned Ed25519 private JWK from stdin when initializing a standalone signer.
         #[arg(long, conflicts_with_all = ["p256", "service_url"])]
         agent_jwk_stdin: bool,
+        /// Enroll an Owner Key at creation (Proposal 34). JSON file with an
+        /// ed25519 JWK or WebAuthn COSE public key; authority-creating Owner
+        /// API mutations then require its signature.
+        #[arg(long)]
+        owner_key: Option<PathBuf>,
+    },
+    /// Enroll or recover the Owner Key on a stopped wallet (Proposal 34).
+    /// Requires the vault passphrase. Invalidates active grants, delegated
+    /// approvers, bridge tokens and pending reviews, and increments the
+    /// ownership generation.
+    Protect {
+        /// JSON file describing the Owner Key (ed25519 JWK or WebAuthn COSE).
+        #[arg(long)]
+        owner_key: PathBuf,
     },
     /// Run the headless wallet (local Owner Control API + public A2A 1.0 Agent Surface).
     Start {
@@ -745,6 +759,7 @@ async fn execute(mut c: Cli) -> Result<()> {
                     service_url,
                     p256,
                     agent_jwk_stdin,
+                    owner_key,
                 },
         } => {
             let address = match address {
@@ -803,6 +818,16 @@ async fn execute(mut c: Cli) -> Result<()> {
             }
             .save(&dir.join("wallet.age"), &pass, true)?;
             private_write(&dir.join("did.jsonl"), history.as_bytes(), false)?;
+            if let Some(owner_key) = &owner_key {
+                let raw = signet_core::runtime::parse_owner_key(&std::fs::read_to_string(
+                    owner_key,
+                )?)?;
+                let status = signet_core::runtime::protect_owner(&dir, pass.clone(), &raw).await?;
+                println!(
+                    "{}",
+                    serde_json::json!({"owner_protection": "enabled", "generation": status["generation"]})
+                );
+            }
             if let Some(name) = &profile {
                 let profile = profiles::read(name)?;
                 ensure!(profile.directory == dir, "profile changed during setup");
@@ -816,6 +841,13 @@ async fn execute(mut c: Cli) -> Result<()> {
                 )?;
             }
             println!("{did}");
+        }
+        Command::Wallet {
+            action: Wallet::Protect { owner_key },
+        } => {
+            let raw = signet_core::runtime::parse_owner_key(&fs::read_to_string(&owner_key)?)?;
+            let status = signet_core::runtime::protect_owner(&dir, pass, &raw).await?;
+            println!("{}", serde_json::to_string_pretty(&status)?);
         }
         Command::Wallet {
             action:
