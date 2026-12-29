@@ -125,6 +125,8 @@ signet grant describe GRANT_ID
 signet grant revoke GRANT_ID
 ```
 
+When `signet invoke` reports `policy_denied` (exit 5), give the request ID to the wallet owner. On the issuing wallet, run `signet activity list --request-id ID` and match the caller, operation and grant. The wallet keeps specific reasons such as `grant_revoked` and `grant_budget_exceeded` in owner activity. An empty result means no matching recent events are available. Reconcile unknown outcomes before retrying.
+
 For an independent revocation check, revoke before exhaustion and expiry, then attempt an otherwise eligible request. Check wallet and provider records. A previously issued artifact may survive revocation until its own expiry.
 
 ### Command map

@@ -38,6 +38,6 @@ Choose **Save draft for CLI** to hand off a private JSON change, or **Review cha
 - **Try a request or change pins** opens a simulation for an existing grant. Supply missing inputs.
 - **Clone permission** opens an editable draft. A clone can overlap an existing permission. Cancel the exercise after checking the warning.
 - **Review renewal** on an expired or exhausted grant starts a separate draft. Set the duration in minutes, choose **Set new expiry**, inspect the copied fields and review before confirming.
-- **Revoke grant** requires typing the ID. Check the status afterward. Revocation cannot reverse a completed write or recall a signed URL already issued.
+- **Revoke grant** requires typing the ID. Check for **Revoked** afterward. Remaining calls and budget show **Unavailable**. The usage counters preserve what was spent before revocation. Revocation cannot reverse a completed write or recall a signed URL already issued.
 
 If the wallet reports a stale review, reload the grant and repeat the simulation.

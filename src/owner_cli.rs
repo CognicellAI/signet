@@ -454,9 +454,17 @@ pub async fn run(
         Command::Apply { file } => owner.apply_plan(&file).await?,
         Command::Policies { action } => owner.policies(action).await?,
         Command::Activity { action } => {
-            let all = owner.get_json("/events/recent").await?;
+            let mut all = owner.get_json("/events/recent").await?;
             match action {
-                ActivityAction::List => print_json(&all),
+                ActivityAction::List { request_id } => {
+                    if let Some(id) = request_id {
+                        all["events"]
+                            .as_array_mut()
+                            .context("missing recent events")?
+                            .retain(|event| event["request_id"].as_str() == Some(id.as_str()));
+                    }
+                    print_json(&all);
+                }
                 ActivityAction::Describe { id } => select(&all, "events", "seq", &id)?,
             }
         }
@@ -963,7 +971,33 @@ impl std::fmt::Display for OwnerStatus {
 }
 impl std::error::Error for OwnerStatus {}
 
+#[derive(Debug)]
+enum InvocationError {
+    Denied(String),
+    Unknown(&'static str),
+}
+
+impl std::fmt::Display for InvocationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Denied(id) => write!(
+                f,
+                "policy_denied for request {id:?}. Ask the wallet owner to check the reason with signet activity list --request-id <ID>."
+            ),
+            Self::Unknown(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for InvocationError {}
+
 pub fn failure_code(error: &anyhow::Error) -> (i32, &'static str) {
+    if let Some(failure) = error.downcast_ref::<InvocationError>() {
+        return match failure {
+            InvocationError::Denied(_) => (5, "denied"),
+            InvocationError::Unknown(_) => (6, "unknown_outcome"),
+        };
+    }
     #[cfg(unix)]
     if error.is::<hyper::Error>() {
         return (6, "unknown_outcome");
@@ -1293,11 +1327,31 @@ pub mod invocation {
             .json()
             .await?;
 
-        let state = response["result"]["task"]["status"]["state"]
-            .as_str()
-            .unwrap_or("RPC_ERROR")
-            .to_owned();
-        match state.as_str() {
+        // Denial details belong to the owner. Never echo arbitrary peer messages.
+        if response["jsonrpc"] != "2.0" || response["id"] != request_id {
+            return Err(InvocationError::Unknown("Unmatched wallet response").into());
+        }
+        if let Some(error) = response.get("error") {
+            if response.get("result").is_some() {
+                return Err(InvocationError::Unknown("Ambiguous wallet response").into());
+            }
+            match (error["code"].as_i64(), error["message"].as_str()) {
+                (Some(-32001), Some("policy_denied")) => {
+                    return Err(InvocationError::Denied(request_id).into());
+                }
+                (Some(-32010), _) => bail!(
+                    "Request ID conflict. Check the original request before submitting a different action."
+                ),
+                (Some(-32602), _) => {
+                    bail!("Invalid invocation parameters. Check the operation and arguments.")
+                }
+                _ => return Err(InvocationError::Unknown("Unrecognized wallet RPC error").into()),
+            }
+        }
+        let Some(state) = response["result"]["task"]["status"]["state"].as_str() else {
+            return Err(InvocationError::Unknown("Wallet response missing task state").into());
+        };
+        match state {
             "TASK_STATE_AUTH_REQUIRED" => {
                 let task_id = response["result"]["task"]["id"]
                     .as_str()

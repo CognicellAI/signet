@@ -91,8 +91,14 @@ pub(super) fn confirm(label: &str) -> Result<()> {
 }
 #[derive(Clone, Subcommand)]
 pub enum ActivityAction {
-    List,
-    Describe { id: String },
+    List {
+        /// Show only recent events matching this exact caller request ID.
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    Describe {
+        id: String,
+    },
 }
 #[derive(Clone, Subcommand)]
 pub enum PolicyAction {
