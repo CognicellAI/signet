@@ -23,7 +23,7 @@ Use disposable wallets. For every rejected change verify the authoritative state
 | Enrollment and recovery | Invalid enrollment leaves no usable wallet. Test protected development packs, interrupted writes, mismatched stores, old signatures, pending tasks, outstanding artifacts, backup restore and both supported wallet moves. |
 | Protected operator journey | Repeat Proposal 33 through CLI and GUI. An assistant prepares the change but cannot approve it. Verify the sandbox provider independently, including automatic execution, step-up, denial, accounting and revocation before exhaustion. |
 
-The unprotected Proposal 33 run establishes a baseline only. Record protected results before closing this proposal.
+The unprotected Proposal 33 run establishes a baseline only. See the [protected acceptance record](single-owner-protection-acceptance.md) for results, reproduction steps and remaining gaps.
 
 ## One decision boundary
 

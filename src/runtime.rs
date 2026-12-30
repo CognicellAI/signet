@@ -2797,10 +2797,13 @@ impl WalletService {
             .get_task(task_id)
             .await?
             .ok_or_else(|| anyhow!("unknown task"))?;
-        ensure!(
-            task.state == STATE_AUTH_REQUIRED,
-            "task is not awaiting approval"
-        );
+        if task.state != STATE_AUTH_REQUIRED {
+            let proof = proof.context(crate::decisions::OwnerConsentError::Required)?;
+            let receipt = self
+                .recover_task_approval(task_id, &approval, raw_approval, proof)
+                .await?;
+            return Ok((task, receipt));
+        }
         if task.grant_id.is_none() {
             let digest = identity::sha256_hex(&identity::canonical_json_bytes(&json!({
                 "task_id": task_id,

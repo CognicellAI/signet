@@ -232,7 +232,7 @@ pub(crate) const OWNER_ADMIN: &str = "signet.owner.admin.v1";
 pub(crate) const OWNER_ID: &str = "owner";
 
 /// Parse and validate an Owner Key description. The reserved `owner` identity
-/// carries exactly the three owner-class actions; delegated task approvers are
+/// carries the owner-only actions; delegated task approvers are
 /// enrolled separately.
 pub(crate) fn parse_owner_key(raw: &str) -> Result<Approver> {
     let mut value: Value =
@@ -672,6 +672,47 @@ impl WalletService {
                 result?;
                 bail!("missing decision")
             }
+        }
+    }
+
+    /// Once a task leaves the approval queue, only recover the exact signed
+    /// decision. Never recompute a review or dispatch from this path. A JIT
+    /// task can now have a grant ID, so verify its original signed purpose.
+    pub(crate) async fn recover_task_approval(
+        &self,
+        id: &str,
+        approval: &TaskApproval,
+        raw: &Value,
+        proof: Proof,
+    ) -> Result<Value> {
+        let envelope = proof.envelope().map_err(|_| OwnerConsentError::Invalid)?;
+        if envelope["type"] == DECISION {
+            ensure!(
+                approval == &TaskApproval::default(),
+                crate::policy::StandingGrantOverrides
+            );
+            let cmd = self
+                .authenticate(None, Action::Approve, id, proof)
+                .await
+                .map_err(|_| OwnerConsentError::Invalid)?;
+            let stored = self
+                .recover_receipt(&cmd)
+                .await?
+                .context(OwnerConsentError::StaleState)?;
+            return Ok(stored["receipt"].clone());
+        }
+        let action = match envelope["action"].as_str() {
+            Some("task.approve_jit") => "task.approve_jit",
+            Some("task.approve_step_up") => "task.approve_step_up",
+            _ => bail!(OwnerConsentError::Invalid),
+        };
+        let input = digest(&json!({"task_id":id,"approval":raw}))?;
+        match self
+            .begin_admin_consent(action, &input, Some(&proof))
+            .await?
+        {
+            AdminConsentSession::Recovered(out) => Ok(out["receipt"].clone()),
+            _ => bail!(OwnerConsentError::StaleState),
         }
     }
 

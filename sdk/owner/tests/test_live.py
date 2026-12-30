@@ -978,9 +978,7 @@ def test_bridge_recovers_after_offline_start(wallet):
     asyncio.run(exercise())
 
 
-def test_protected_owner_journey(wallet, tmp_path):
-    from signet_owner.client import PreparedConsent
-
+def protect_wallet(wallet, tmp_path):
     wallet.stop()
     private, public = tmp_path / "signer", tmp_path / "owner.json"
     wallet.command(wallet.wallet_dir, "wallet", "generate-owner-key",
@@ -991,6 +989,13 @@ def test_protected_owner_journey(wallet, tmp_path):
     def sign(challenge):
         return json.loads(wallet.command(wallet.wallet_dir, "wallet", "sign-consent", "--key",
                                          str(private), "--challenge", "-", data=json.dumps(challenge).encode()))
+
+    return sign
+
+
+def test_protected_owner_journey(wallet, tmp_path):
+    from signet_owner.client import PreparedConsent
+    sign = protect_wallet(wallet, tmp_path)
 
     # Exercise the companion form, including CSRF and the separate signing step.
     import re
@@ -1062,3 +1067,80 @@ def test_protected_owner_journey(wallet, tmp_path):
 
 
     asyncio.run(run())
+
+
+def test_protected_browser_grant_step_up_and_revoke(wallet, tmp_path):
+    """The companion receives proofs, never the disposable external signing key."""
+    playwright = pytest.importorskip("playwright.sync_api")
+
+    async def provision():
+        async with wallet.owner() as owner:
+            await owner.add_account("fixture", CREDENTIAL)
+            await owner.connect(wallet.envelope())
+
+    asyncio.run(provision())
+    sign = protect_wallet(wallet, tmp_path)
+    port = free_port()
+    companion = subprocess.Popen([
+        sys.executable, "-m", "signet_owner.web", "--dir", str(wallet.wallet_dir),
+        "--owner-url", wallet.owner_url, "--port", str(port), "--no-open",
+    ], stdout=subprocess.PIPE, text=True)
+    try:
+        assert companion.stdout.readline().startswith("Signet Owner Companion")
+        login = companion.stdout.readline().strip()
+        wait_for(lambda: httpx.get(f"http://127.0.0.1:{port}/login", trust_env=False).is_success, companion)
+        with playwright.sync_playwright() as driver:
+            browser = driver.chromium.launch(channel="chrome")
+            page = browser.new_page()
+            page.set_default_timeout(8000)
+            page.goto(login)
+            access = page.get_by_role("link", name="Give access")
+            access.click()
+            page.locator("#operation").select_option(OPERATION)
+            page.locator("#agent").select_option(wallet.agent_did)
+            page.locator("#account").select_option("fixture")
+            for field, value in TARGET.items():
+                page.locator(f'#target [data-name="{field}"]').fill(value)
+            page.locator("#calls").fill("2")
+            page.locator("#always").check()
+            with page.expect_response("**/studio/prepare") as prepared:
+                page.locator("#prepare").click()
+            review = prepared.value.json()
+            assert not review["errors"], review["errors"]
+            proof = sign(review["authorization_challenge"])
+            page.locator("#decision-proof").fill(json.dumps(proof))
+            playwright.expect(page.locator("#commit")).to_be_enabled()
+            with page.expect_response("**/studio/confirm") as confirmed:
+                page.locator("#commit").click()
+            grant = confirmed.value.json()["issued"]
+            assert grant["target"] == TARGET and grant["limit_calls"] == 2
+            task = wallet.invoke(grant_id=grant["id"]).json()["result"]["task"]
+            assert task["status"]["state"] == "TASK_STATE_AUTH_REQUIRED"
+            page.get_by_role("link", name="Approvals").click()
+            form = page.locator('form[action="/actions/approve"]')
+            form.locator("summary").click()
+            form.get_by_role("button", name="Prepare challenge").click()
+            challenge = form.locator("[data-owner-challenge]")
+            playwright.expect(challenge).to_contain_text("approval_request_jws")
+            form.get_by_label("Signed owner proof").fill(json.dumps(sign(json.loads(challenge.inner_text()))))
+            form.get_by_role("button", name="Approve this invocation once").click()
+            playwright.expect(page.get_by_text("TASK_STATE_COMPLETED", exact=False)).to_be_visible()
+            access.click()
+            article = page.locator("#issued + article")
+            article.locator("summary").filter(has_text="Revoke grant").click()
+            article.get_by_label(f"Type {grant['id']} to confirm").fill(grant["id"])
+            article.get_by_role("button", name="Revoke grant").click()
+            playwright.expect(page.get_by_text("Revoked", exact=True)).to_be_visible()
+            browser.close()
+        result = wallet.invoke(grant_id=grant["id"]).json()
+        assert "error" in result, result
+
+        async def verify():
+            async with wallet.owner() as owner:
+                current, = await owner.grants()
+                assert current["revoked"] and current["used_calls"] == 1
+
+        asyncio.run(verify())
+    finally:
+        companion.terminate()
+        companion.wait(timeout=10)

@@ -953,7 +953,157 @@ async fn authorization_confirmation_requires_its_own_scope_and_recovers_once() -
     assert_eq!(second["recovered"], true);
     confirm["change"]["grant"]["limit_calls"] = json!(4);
     assert!(!post(&confirm).send().await?.status().is_success());
+    let grants = w.service.list_grants().await?;
+    assert_eq!(grants.len(), 1);
+    let replacement = json!({"handle":"s3","credential":{"type":"sigv4","provider":"s3","service":"s3","region":"us-east-1","endpoint":"https://s3.us-east-1.amazonaws.com","access_key":"test","secret_key":"replacement"}});
+    assert_eq!(
+        w.owner_request(Method::POST, "/accounts")
+            .json(&replacement)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    protected_step_up(
+        &w,
+        &grants[0].id,
+        bridge["token"].as_str().unwrap(),
+        &task_signer,
+    )
+    .await?;
+    protected_grant_request(&w, &signing, &task_signer).await
+}
+
+async fn protected_grant_request(
+    w: &PolicyWallet,
+    owner: &SigningKey,
+    delegate: &SigningKey,
+) -> Result<()> {
+    let result = w.proposed("protected-request", "request_grant").await?;
+    let task = &result["result"]["task"];
+    assert_eq!(task["status"]["state"], STATE_AUTH_REQUIRED, "{result}");
+    let id = task["id"].as_str().unwrap();
+    let pending = w.service.store.get_task(id).await?.unwrap();
+    let approval = TaskApproval {
+        credential_handle: Some("s3".into()),
+        limit_calls: Some(1),
+        ..Default::default()
+    }
+    .reviewed(&pending, identity::now(), vec![])?;
+    let path = format!("/tasks/{id}/approve");
+    let request = || w.owner_request(Method::POST, &path).json(&approval);
+    assert_eq!(request().send().await?.status(), StatusCode::UNAUTHORIZED);
+    let challenge: Value = w
+        .owner_request(Method::POST, "/owner/challenge")
+        .json(&json!({"action":"task.approve_jit","input":{"task_id":id,"approval":approval}}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let mut envelope = challenge["challenge"].clone();
+    envelope["jti"] = json!(identity::nonce());
+    envelope["approver_id"] = json!("finance");
+    let proof = sign(delegate, &envelope, "EdDSA").to_string();
+    assert_eq!(
+        request()
+            .header("x-signet-owner-proof", proof)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(w.service.list_grants().await?.len(), 1);
+    envelope["approver_id"] = json!("owner");
+    let proof = sign(owner, &envelope, "EdDSA").to_string();
+    let signed = || request().header("x-signet-owner-proof", &proof).send();
+    let first: Value = signed().await?.error_for_status()?.json().await?;
+    assert_eq!(first["state"], STATE_COMPLETED);
+    assert!(first["receipt"].is_string());
+    let retry: Value = signed().await?.error_for_status()?.json().await?;
+    assert_eq!(first["receipt"], retry["receipt"]);
+    let mut altered = json!(approval);
+    altered["limit_calls"] = json!(2);
+    assert_eq!(
+        w.owner_request(Method::POST, &path)
+            .header("x-signet-owner-proof", &proof)
+            .json(&altered)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(w.service.list_grants().await?.len(), 2);
+    Ok(())
+}
+
+async fn protected_step_up(
+    w: &PolicyWallet,
+    grant: &str,
+    token: &str,
+    task_signer: &SigningKey,
+) -> Result<()> {
+    // The caller can request execution, but possession of the owner session
+    // cannot satisfy a real standing-grant step-up, even with a delegate enrolled.
+    let (_, result) = w.invoke("protected-step", grant, "weekly.pdf").await?;
+    let task = &result["result"]["task"];
+    assert_eq!(task["status"]["state"], STATE_AUTH_REQUIRED, "{result}");
+    let id = task["id"].as_str().unwrap();
+    let approve = format!("/tasks/{id}/approve");
+    assert_eq!(
+        w.owner_request(Method::POST, &approve)
+            .json(&json!({}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(
+        w.service
+            .approve_task(id, Default::default())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        w.service.store.get_task(id).await?.unwrap().state,
+        STATE_AUTH_REQUIRED
+    );
+    assert_eq!(w.service.list_grants().await?[0].used_calls, 0);
+    let row = view(w, token, &format!("/tasks/{id}")).await?;
+    let review = verify(
+        w,
+        row["approval_request_jws"].as_str().unwrap(),
+        "signet.approval.request.v1",
+    )?;
+    let proof = sign(task_signer, &decision(&review, "approve"), "EdDSA").to_string();
+    let signed = |body: Value| {
+        w.owner_request(Method::POST, &approve)
+            .header("x-signet-owner-proof", &proof)
+            .json(&body)
+            .send()
+    };
+    assert_eq!(
+        signed(json!({"limit_calls":2})).await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let completed: Value = signed(json!({})).await?.error_for_status()?.json().await?;
+    assert_eq!(completed["state"], STATE_COMPLETED, "{completed}");
+    assert!(completed["receipt"].is_string());
+    let retry: Value = signed(json!({})).await?.error_for_status()?.json().await?;
+    assert_eq!(retry["receipt"], completed["receipt"]);
+    assert_eq!(
+        signed(json!({"limit_calls":2})).await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        w.owner_request(Method::POST, &approve)
+            .json(&json!({}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(w.service.list_grants().await?[0].used_calls, 1);
     Ok(())
 }
 

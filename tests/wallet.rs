@@ -3439,6 +3439,126 @@ mod owner_protection {
         ))
     }
 
+    // Seed only the state needed before authorization. No provider or signer is
+    // available to the HTTP client. Recovery must also handle persisted tasks.
+    async fn pending_authority(p: &Protected) -> Result<sqlx::SqlitePool> {
+        let db = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(p.dir.path().join("policy.sqlite")),
+        )
+        .await?;
+        sqlx::query("INSERT INTO grants(id,wallet_scid,agent_did,credential_handle,op,target_json,budget_unit,permit_source,permit_digest,created_at,updated_at)
+            VALUES('standing',?,'agent','test','op','{}','calls','','',unixepoch(),unixepoch())")
+            .bind(p.service.store.wallet_scid()).execute(&db).await?;
+        for (id, grant) in [("jit", None), ("step", Some("standing"))] {
+            sqlx::query("INSERT INTO tasks(id,context_id,iss,request_id,canonical_request_digest,wallet_scid,state,action,payload_json,grant_id,agent_version,expires_at,created_at,updated_at)
+                VALUES(?,'ctx','agent',?,'digest',?,?,'invoke','{}',?,'1',unixepoch()+3600,unixepoch(),unixepoch())")
+                .bind(id).bind(id).bind(p.service.store.wallet_scid()).bind(STATE_AUTH_REQUIRED).bind(grant).execute(&db).await?;
+        }
+        Ok(db)
+    }
+
+    #[tokio::test]
+    async fn session_cannot_expand_authority_or_approve_pending_tasks() -> Result<()> {
+        use reqwest::Method;
+        let p = protected_wallet(&owner_key()).await?;
+        let db = pending_authority(&p).await?;
+        let (base, client, _, _shutdown, _server) = spawn_closable(p.service.clone()).await?;
+        let session = &p.service.owner_token;
+        let status = || {
+            client
+                .get(format!("{base}/owner"))
+                .bearer_auth(session)
+                .send()
+        };
+        let before: Value = status().await?.error_for_status()?.json().await?;
+        assert!(before["state_digest"].is_string());
+        let unknown = client
+            .post(format!("{base}/tasks/unknown/approve"))
+            .bearer_auth(session)
+            .json(&json!({}))
+            .send()
+            .await?;
+        assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+        let delegate = owner_key();
+        for (method, path, body) in [
+            (
+                Method::POST,
+                "/approvers",
+                json!({"approver_id":"delegate","profile":"ed25519","public_key_jwk":{"kty":"OKP","crv":"Ed25519","x":B64.encode(delegate.verifying_key().as_bytes())},"allowed_actions":["approve"]}),
+            ),
+            (
+                Method::POST,
+                "/connect/confirm",
+                json!({"proof_jws":"caller","payload_json":"{}"}),
+            ),
+            (Method::PUT, "/settings", json!({"pdp_mode":"cedar"})),
+            (
+                Method::PUT,
+                "/agents/agent/operation-listings",
+                json!({"operations":[]}),
+            ),
+            (
+                Method::POST,
+                "/accounts",
+                json!({"handle":"test","credential":{"type":"sigv4","provider":"s3","service":"s3","region":"us-east-1","endpoint":"https://example.org","access_key":"test","secret_key":"dummy"}}),
+            ),
+            (
+                Method::POST,
+                "/accounts/test/network",
+                json!({"review_id":"test"}),
+            ),
+            (Method::DELETE, "/accounts/test", json!({})),
+            (Method::POST, "/tasks/jit/approve", json!({})),
+            (Method::POST, "/tasks/step/approve", json!({})),
+        ] {
+            let response = client
+                .request(method, format!("{base}{path}"))
+                .bearer_auth(session)
+                .json(&body)
+                .send()
+                .await?;
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}: {}",
+                response.text().await?
+            );
+        }
+        let after: Value = status().await?.error_for_status()?.json().await?;
+        assert_eq!(before["state_digest"], after["state_digest"]);
+        assert!(p.service.custody.accounts().await.is_empty());
+        let usage: (i64, i64) =
+            sqlx::query_as("SELECT used_calls,budget_spent FROM grants WHERE id='standing'")
+                .fetch_one(&db)
+                .await?;
+        assert_eq!(usage, (0, 0));
+        // Make the ownership store unavailable while the service is running.
+        sqlx::query("ALTER TABLE ownership RENAME TO unavailable")
+            .execute(&db)
+            .await?;
+        for (path, body) in [
+            ("/tasks/step/approve", json!({})),
+            ("/tasks/jit/approve", json!({})),
+            ("/bridge-tokens", json!({"label":"test"})),
+        ] {
+            let response = client
+                .post(format!("{base}{path}"))
+                .bearer_auth(session)
+                .json(&body)
+                .send()
+                .await?;
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        }
+        for id in ["jit", "step"] {
+            assert_eq!(
+                p.service.store.get_task(id).await?.unwrap().state,
+                STATE_AUTH_REQUIRED
+            );
+        }
+        db.close().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn class_c_mutations_require_owner_signature() -> Result<()> {
         let key = owner_key();
@@ -3563,29 +3683,76 @@ mod owner_protection {
             .json(&json!({"change":change,"review_digest":review_digest,"acknowledgements":{}}))
             .send()
             .await?;
-        assert_ne!(rejected.status(), StatusCode::OK);
-
-        // Owner signs the exact wallet-issued challenge.
+        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+        let confirm = |body: &Value| {
+            client
+                .post(format!("{base}/authorization/confirm"))
+                .header("Authorization", &bearer)
+                .json(body)
+                .send()
+        };
         let mut envelope = Value::Object(challenge.into_iter().collect());
         envelope["approver_id"] = json!("owner");
         envelope["jti"] = json!(identity::nonce());
-        let signed = owner_sign(&key, CONFIRM, &envelope);
-        let confirmed: Value = client
-            .post(format!("{base}/authorization/confirm"))
+        let mut request =
+            json!({"change":change,"review_digest":review_digest,"acknowledgements":{}});
+        // Signing with a different key or for a different audience cannot
+        // consume the real owner's challenge.
+        for (field, value) in [
+            ("wallet_scid", json!("other")),
+            ("generation", json!(p.generation + 1)),
+            ("type", json!(OWNER_ADMIN)),
+            ("acknowledgements", json!({"0":["budget_max"]})),
+            ("exp", json!(identity::now() - 1)),
+            ("challenge", json!(identity::nonce())),
+        ] {
+            let mut changed = envelope.clone();
+            changed[field] = value;
+            request["proof"] = json!({"jws":owner_sign(&key,CONFIRM,&changed)});
+            let status = confirm(&request).await?.status();
+            assert!(
+                matches!(status, StatusCode::UNAUTHORIZED | StatusCode::CONFLICT),
+                "{field}: {status}"
+            );
+        }
+        request["proof"] = json!({"jws":owner_sign(&owner_key(),CONFIRM,&envelope)});
+        assert_eq!(confirm(&request).await?.status(), StatusCode::UNAUTHORIZED);
+        request["proof"] = json!({"jws":owner_sign(&key,CONFIRM,&envelope)});
+        let confirmed: Value = confirm(&request).await?.error_for_status()?.json().await?;
+        assert!(confirmed["receipt"].is_string(), "{confirmed}");
+        let retry: Value = confirm(&request).await?.error_for_status()?.json().await?;
+        assert_eq!(retry["recovered"], true);
+        assert_eq!(retry["receipt"], confirmed["receipt"]);
+        request["change"]["policy"]["enabled"] = json!(false);
+        assert_eq!(confirm(&request).await?.status(), StatusCode::CONFLICT);
+
+        // Prepare a real deletion and supply the exact typed confirmation.
+        // Only the independent owner proof is missing.
+        let change = json!({"delete":"p34"});
+        let review: Value = client
+            .post(format!("{base}/authorization/prepare"))
             .header("Authorization", &bearer)
-            .json(&json!({"change":change,"review_digest":review_digest,"acknowledgements":{},"proof":{"jws":signed}}))
+            .json(&change)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let unsigned = json!({"change":change,"review_digest":review["review_digest"],
+                "confirm_delete":change["delete"],"acknowledgements":review["required_acknowledgements"]});
+        assert_eq!(
+            confirm(&unsigned).await?.status(),
+            StatusCode::UNAUTHORIZED,
+            "{review}"
+        );
+        let policies: Value = client
+            .get(format!("{base}/policies"))
+            .header("Authorization", &bearer)
             .send()
             .await?
             .json()
             .await?;
-        assert!(
-            confirmed.get("error").is_none(),
-            "confirmation failed: {confirmed}"
-        );
-        assert!(
-            confirmed["receipt"].is_string() || confirmed["published"].is_object(),
-            "{confirmed}"
-        );
+        assert_eq!(policies["policies"][0]["enabled"], true, "{policies}");
         Ok(())
     }
 
@@ -3635,6 +3802,13 @@ mod owner_protection {
             .await?;
         assert_eq!(status.status(), StatusCode::CREATED);
 
+        let db = pending_authority(&p).await?;
+        let expiry = identity::now() + 3600;
+        sqlx::query("INSERT INTO tasks(id,context_id,iss,request_id,canonical_request_digest,wallet_scid,state,action,payload_json,grant_id,agent_version,expires_at,created_at,updated_at,artifact_expires_at)
+            VALUES('issued','ctx','agent','issued','digest',?,?,'invoke','{}','standing','1',?,unixepoch(),unixepoch(),?)")
+            .bind(p.service.store.wallet_scid()).bind(STATE_COMPLETED).bind(expiry).bind(expiry).execute(&db).await?;
+        db.close().await;
+        let old_session = bearer;
         // Stop the API server and release the single-writer lock.
         drop(client);
         let _ = shutdown.send(());
@@ -3653,6 +3827,31 @@ mod owner_protection {
         let (base, client, _, shutdown, _server) = spawn_closable(service.clone()).await?;
         let bearer = format!("Bearer {}", service.owner_token);
 
+        assert_eq!(
+            client
+                .get(format!("{base}/wallet"))
+                .header("Authorization", old_session)
+                .send()
+                .await?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status["residual_exposure"]["artifact_exposure_until"],
+            expiry
+        );
+        assert_eq!(
+            service.store.get_task("issued").await?.unwrap().state,
+            STATE_COMPLETED
+        );
+        assert_eq!(status["invalidated"]["revoked_grants"], 1);
+        assert_eq!(status["invalidated"]["canceled_pending_tasks"], 2);
+        for id in ["jit", "step"] {
+            assert_eq!(
+                service.store.get_task(id).await?.unwrap().state,
+                STATE_CANCELED
+            );
+        }
         // Delegated authority did not survive recovery.
         let approvers: Value = client
             .get(format!("{base}/approvers"))
@@ -3661,6 +3860,7 @@ mod owner_protection {
             .await?
             .json()
             .await?;
+        assert_eq!(approvers["approvers"].as_array().unwrap().len(), 1);
         assert!(
             approvers["approvers"]
                 .as_array()
@@ -3675,6 +3875,7 @@ mod owner_protection {
             .await?
             .json()
             .await?;
+        assert_eq!(tokens["bridge_tokens"].as_array().unwrap().len(), 1);
         assert!(
             tokens["bridge_tokens"]
                 .as_array()
