@@ -795,9 +795,12 @@ async fn bridge_cli_protected_lifecycle_and_scoped_enforcement() -> Result<()> {
     assert!(!denied_out.exists());
     assert_eq!(cli_json(&["bridge", "list"])?["bridge_tokens"], json!([]));
 
-    // 3. --prepare emits human-readable input context; tampered input fails closed before signing.
+    // 3. --prepare emits human-readable input context; tampered or missing input fails closed
+    // before signing, and non-bridge actions never echo sensitive input fields.
     let challenge_path = home.path().join("challenge.json");
     let tampered_path = home.path().join("tampered-challenge.json");
+    let stripped_path = home.path().join("stripped-challenge.json");
+    let account_challenge_path = home.path().join("account-challenge.json");
     let wrong_proof_path = home.path().join("wrong-proof.json");
     let prepared = cli_json(&["bridge", "create", "--label", "cloud-offline", "--prepare"])?;
     assert_eq!(prepared["challenge"]["action"], "bridge_token.issue");
@@ -818,6 +821,54 @@ async fn bridge_cli_protected_lifecycle_and_scoped_enforcement() -> Result<()> {
         String::from_utf8_lossy(&tampered_sig.stderr).contains("input_digest"),
         "{}",
         String::from_utf8_lossy(&tampered_sig.stderr)
+    );
+    let mut stripped = prepared.clone();
+    stripped.as_object_mut().unwrap().remove("input");
+    std::fs::write(&stripped_path, serde_json::to_vec(&stripped)?)?;
+    let stripped_sig = run_raw(&[
+        "wallet",
+        "sign-consent",
+        "--key",
+        owner_priv.to_str().unwrap(),
+        "--challenge",
+        stripped_path.to_str().unwrap(),
+    ])?;
+    assert!(!stripped_sig.status.success());
+    assert!(
+        String::from_utf8_lossy(&stripped_sig.stderr).contains("human-readable input"),
+        "{}",
+        String::from_utf8_lossy(&stripped_sig.stderr)
+    );
+    let secret_marker = "sk_live_never_echo_to_stderr_999";
+    let account_input = json!({"handle": "stripe", "credential": {"token": secret_marker}});
+    let account_digest = identity::sha256_hex(&identity::canonical_json_bytes(&account_input)?);
+    std::fs::write(
+        &account_challenge_path,
+        serde_json::to_vec(&json!({
+            "challenge": {
+                "type": "signet.owner.admin.v1",
+                "action": "account.connect",
+                "input_digest": account_digest,
+                "challenge": "synthetic",
+                "iat": 1,
+                "exp": 2
+            },
+            "input": account_input
+        }))?,
+    )?;
+    let account_sig = run_raw(&[
+        "wallet",
+        "sign-consent",
+        "--key",
+        owner_priv.to_str().unwrap(),
+        "--challenge",
+        account_challenge_path.to_str().unwrap(),
+    ])?;
+    anyhow::ensure!(account_sig.status.success());
+    assert!(
+        !String::from_utf8_lossy(&account_sig.stderr).contains(secret_marker)
+            && !String::from_utf8_lossy(&account_sig.stdout).contains(secret_marker),
+        "generic signer leaked sensitive input field"
     );
 
     // 4. Wrong-key proof is rejected (exit 5 = denied) and creates no token or file.
@@ -898,7 +949,20 @@ async fn bridge_cli_protected_lifecycle_and_scoped_enforcement() -> Result<()> {
         );
     }
 
-    // Refuses to overwrite an existing --out file without issuing a duplicate bridge token.
+    // Refuses to overwrite an existing --out file or write into a missing directory without
+    // leaving an active bridge behind.
+    let missing_dir_out = home.path().join("no-such-dir").join("bridge.token");
+    let missing_dir = cli_owner(&[
+        "--owner-sign-key",
+        owner_priv.to_str().unwrap(),
+        "bridge",
+        "create",
+        "--label",
+        "cloud-missing-dir",
+        "--out",
+        missing_dir_out.to_str().unwrap(),
+    ])?;
+    assert!(!missing_dir.status.success());
     let clobber = cli_owner(&[
         "--owner-sign-key",
         owner_priv.to_str().unwrap(),
@@ -917,6 +981,53 @@ async fn bridge_cli_protected_lifecycle_and_scoped_enforcement() -> Result<()> {
             .len(),
         1
     );
+
+    // If writing the private file fails after issuance (e.g. unwritable directory), the CLI
+    // automatically revokes the orphaned bridge token so zero new active bridges remain.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro_dir = home.path().join("readonly");
+        std::fs::create_dir(&ro_dir)?;
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o500))?;
+        let ro_probe = ro_dir.join("probe");
+        let unwritable = std::fs::File::create(&ro_probe).is_err();
+        if !unwritable {
+            let _ = std::fs::remove_file(&ro_probe);
+        }
+        if unwritable {
+            let ro_out = ro_dir.join("bridge.token");
+            let ro_res = cli_owner(&[
+                "--owner-sign-key",
+                owner_priv.to_str().unwrap(),
+                "bridge",
+                "create",
+                "--label",
+                "cloud-ro-fail",
+                "--out",
+                ro_out.to_str().unwrap(),
+            ])?;
+            assert!(!ro_res.status.success());
+            assert!(!ro_out.exists());
+            let ro_stderr = String::from_utf8_lossy(&ro_res.stderr);
+            assert!(
+                ro_stderr.contains("automatically revoked bridge"),
+                "{ro_stderr}"
+            );
+            let rows = cli_json(&["bridge", "list"])?["bridge_tokens"]
+                .as_array()
+                .unwrap()
+                .clone();
+            let active_count = rows.iter().filter(|r| r["revoked_at"].is_null()).count();
+            assert_eq!(active_count, 1);
+            let orphaned = rows
+                .iter()
+                .find(|r| r["label"] == "cloud-ro-fail")
+                .context("expected revoked row for failed delivery")?;
+            assert!(orphaned["revoked_at"].as_i64().is_some());
+        }
+        let _ = std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o700));
+    }
 
     // 6. Exact replay recovery reports an explicit recovery error and creates no file.
     let recovered_file = home.path().join("recovered.token");
@@ -960,7 +1071,15 @@ async fn bridge_cli_protected_lifecycle_and_scoped_enforcement() -> Result<()> {
 
     // 8. List and describe expose metadata only and never reveal raw secrets.
     let listed = cli_json(&["bridge", "list"])?;
-    assert_eq!(listed["bridge_tokens"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        listed["bridge_tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["revoked_at"].is_null())
+            .count(),
+        2
+    );
     assert!(!listed.to_string().contains(&primary_token));
     assert!(!listed.to_string().contains(&offline_token));
     let described = cli_json(&["bridge", "describe", &primary_id])?;

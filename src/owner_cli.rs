@@ -1062,6 +1062,15 @@ pub async fn run(
                         );
                     }
                     if let Some(ref dest) = out {
+                        let parent = dest
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or(Path::new("."));
+                        anyhow::ensure!(
+                            parent.is_dir(),
+                            "output directory does not exist: {}",
+                            parent.display()
+                        );
                         anyhow::ensure!(
                             !dest.try_exists()? && !dest.is_symlink(),
                             "refusing to overwrite existing token file {}",
@@ -1109,7 +1118,38 @@ pub async fn run(
                                 .and_then(|v| v.as_str().map(str::to_owned))
                                 .context("wallet response missing bridge token")?,
                         );
-                        crate::transfer::private_write(&dest, secret.as_bytes(), false)?;
+                        if let Err(write_err) =
+                            crate::transfer::private_write(&dest, secret.as_bytes(), false)
+                        {
+                            if let Some(id) = issued["token_id"].as_str() {
+                                match owner
+                                    .send_json(
+                                        reqwest::Method::DELETE,
+                                        &format!("/bridge-tokens/{}", percent_encode(id)),
+                                        &json!({}),
+                                    )
+                                    .await
+                                {
+                                    Ok(_) => {
+                                        bail!(
+                                            "failed writing {}: {write_err}; automatically revoked bridge {id}",
+                                            dest.display()
+                                        );
+                                    }
+                                    Err(revoke_err) => {
+                                        eprintln!(
+                                            "WARNING: bridge {id} remains active because cleanup revocation failed ({revoke_err}); \
+                                             revoke it immediately with `signet bridge revoke {id}`"
+                                        );
+                                        bail!(
+                                            "failed writing {}: {write_err}; bridge {id} could not be revoked automatically",
+                                            dest.display()
+                                        );
+                                    }
+                                }
+                            }
+                            return Err(write_err);
+                        }
                         if let Some(obj) = issued.as_object_mut() {
                             obj.insert("token_file".into(), json!(dest));
                         }
@@ -1642,18 +1682,34 @@ pub fn sign_consent_cli(key_path: &Path, challenge_path: &Path) -> Result<()> {
             .filter(|v| v.is_object())
             .unwrap_or(&input);
         if let Some(expected_digest) = challenge["input_digest"].as_str() {
+            let action = challenge["action"].as_str().unwrap_or("");
             if let Some(presented) = input.get("input") {
                 let actual = identity::sha256_hex(&identity::canonical_json_bytes(presented)?);
                 anyhow::ensure!(
                     actual == expected_digest,
                     "challenge input does not match challenge.input_digest"
                 );
-                eprintln!(
-                    "Verified {} input: {}",
-                    challenge["action"].as_str().unwrap_or("owner action"),
-                    presented
-                );
+                if action == "bridge_token.issue" {
+                    let label = presented["label"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .context("bridge_token.issue challenge input missing label")?;
+                    eprintln!("Verified bridge_token.issue for label {label:?}");
+                } else {
+                    eprintln!(
+                        "Verified {} digest {expected_digest}",
+                        if action.is_empty() {
+                            "owner action"
+                        } else {
+                            action
+                        }
+                    );
+                }
             } else {
+                anyhow::ensure!(
+                    action != "bridge_token.issue",
+                    "bridge_token.issue challenge requires human-readable input (label) matching input_digest"
+                );
                 eprintln!(
                     "WARNING: challenge omits human-readable input; signing opaque digest {expected_digest}"
                 );
