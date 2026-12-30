@@ -1,11 +1,11 @@
 class Signet < Formula
   desc "Owner-controlled A2A wallet agent"
   homepage "https://github.com/CognicellAI/signet"
-  # Pinned to the branch head that introduces the launcher scripts. Repin to a
+  # Pinned to the protected wallet CLI. Repin to a
   # released tag (or the post-merge main commit) before distributing bottles.
-  url "https://codeload.github.com/CognicellAI/signet/tar.gz/56d614391559a996551e8ebb5ece00c554ca63a3"
-  version "0.2.0-56d6143"
-  sha256 "40ad22cd42873a9a77cffe0bdf33f01ec6bf38bf0b4d8cbc57a42f14ea497927"
+  url "https://codeload.github.com/CognicellAI/signet/tar.gz/5d03923ee5f55139f891f7d99e8323d1dde7ea05"
+  version "0.3.1-5d03923"
+  sha256 "f715f70219e4429e48a83edddd07ec6fb98c199c6682b8d45e3aaca6a5a04906"
   license any_of: ["MIT", "Apache-2.0"]
 
   depends_on "cmake" => :build
@@ -27,8 +27,11 @@ class Signet < Formula
   test do
     (testpath/"pass").write "temporary test only"
     chmod 0600, testpath/"pass"
+    system bin/"signet", "wallet", "generate-owner-key",
+           "--private-out", testpath/"signer.jwk", "--public-out", testpath/"owner.json"
     system bin/"signet", "--dir", testpath/"wallet", "--passphrase-file", testpath/"pass",
-           "wallet", "create", "--address", "https://wallet.example", "--service-url", "https://wallet.example/a2a"
+           "wallet", "create", "--owner-key", testpath/"owner.json",
+           "--address", "https://wallet.example", "--service-url", "https://wallet.example/a2a"
     assert_path_exists testpath/"wallet/did.jsonl"
   end
 end

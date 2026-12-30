@@ -31,7 +31,7 @@ This starts the **Owner Control API** on `~/.signet/wallet/owner.sock` (with a f
 
 ## 2. Install a pack and inspect its authority
 
-The remaining CLI examples assume a trusted local operator with the private file available. Keep the file out of agent workspaces. When using a separate signer, use the [Owner Companion](owner-companion.md) and the [protected wallet signing flow](../../contracts/signed-decisions.md#protected-wallets).
+The remaining CLI examples assume a trusted local operator with the private file available. Keep the file out of agent workspaces. When using a separate signer, use the [Owner Companion](owner-companion.md) and the [protected wallet signing flow](https://github.com/CognicellAI/signet/blob/main/docs/contracts/signed-decisions.md#protected-wallets).
 
 For an existing wallet without an ownership decision, stop and back up the wallet. Read the recovery instructions before running `wallet reset-owner`. Recovery revokes outstanding delegations. Use `--unprotected` only when creating a disposable wallet.
 

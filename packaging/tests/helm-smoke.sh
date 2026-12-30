@@ -13,7 +13,13 @@ cleanup() {
 trap cleanup EXIT
 kubectl create namespace "$ns"
 openssl rand -base64 32 > "$tmp/passphrase"
-kubectl -n "$ns" create secret generic wallet-pass --from-file=passphrase="$tmp/passphrase"
+# Generate a disposable signer outside the cluster. Export only its public enrollment.
+docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
+  signet wallet generate-owner-key --private-out /tmp/signer.jwk --public-out /tmp/owner.json >/dev/null
+  cat /tmp/owner.json
+' > "$tmp/owner.json"
+kubectl -n "$ns" create secret generic wallet-pass --from-file=passphrase="$tmp/passphrase" \
+  --from-file=owner.json="$tmp/owner.json"
 args=(--set publicHost=wallet.example.org --set passphraseSecret=wallet-pass --set-string "image=$image")
 helm lint packaging/helm/signet "${args[@]}"
 helm upgrade --install wallet packaging/helm/signet -n "$ns" "${args[@]}" --wait --timeout 5m
