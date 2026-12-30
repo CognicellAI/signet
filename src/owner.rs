@@ -156,7 +156,8 @@ pub(super) fn consent_error(err: &anyhow::Error) -> Option<Response> {
         | crate::decisions::OwnerConsentError::Invalid => StatusCode::UNAUTHORIZED,
         crate::decisions::OwnerConsentError::ReplayConflict
         | crate::decisions::OwnerConsentError::StaleState => StatusCode::CONFLICT,
-        crate::decisions::OwnerConsentError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        crate::decisions::OwnerConsentError::AccountInterrupted
+        | crate::decisions::OwnerConsentError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
     };
     Some(api_error(status, &typed.to_string()))
 }

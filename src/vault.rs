@@ -227,6 +227,28 @@ pub struct OwnershipBinding {
     pub generation: i64,
 }
 
+// Deliberately contains no account data. A marker surviving a crash requires
+// the same offline authority reset as an interrupted ownership change.
+pub(crate) const ACCOUNT_PENDING: &str = "account-change.pending";
+
+pub(crate) fn check_account_change(dir: &Path) -> Result<()> {
+    ensure!(
+        !dir.join(ACCOUNT_PENDING).try_exists()?,
+        crate::decisions::OwnerConsentError::AccountInterrupted
+    );
+    Ok(())
+}
+
+pub(crate) fn begin_account_change(dir: &Path) -> Result<()> {
+    crate::transfer::private_write(&dir.join(ACCOUNT_PENDING), b"pending\n", false)
+}
+
+pub(crate) fn finish_account_change(dir: &Path) -> Result<()> {
+    fs::remove_file(dir.join(ACCOUNT_PENDING))?;
+    fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
 impl Vault {
     pub fn open(path: &Path, pass: &SecretString) -> Result<Self> {
         let bytes = fs::read(path)?;

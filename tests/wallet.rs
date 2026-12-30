@@ -3560,6 +3560,147 @@ mod owner_protection {
     }
 
     #[tokio::test]
+    async fn interrupted_connect_requires_reset() -> Result<()> {
+        interrupted_account_change("account.connect").await
+    }
+
+    #[tokio::test]
+    async fn interrupted_network_change_requires_reset() -> Result<()> {
+        interrupted_account_change("account.network").await
+    }
+
+    #[tokio::test]
+    async fn interrupted_disconnect_requires_reset() -> Result<()> {
+        interrupted_account_change("account.disconnect").await
+    }
+
+    async fn interrupted_account_change(action: &str) -> Result<()> {
+        let key = owner_key();
+        let p = protected_wallet(&key).await?;
+        let marker = p.dir.path().join("account-change.pending");
+        let bearer = format!("Bearer {}", p.service.owner_token);
+        let (base, client, _, shutdown, server) = spawn_closable(p.service.clone()).await?;
+        let account = json!({"handle":"test","credential":{
+            "type":"http_auth","provider":"s3","origin":"https://localhost",
+            "auth":{"scheme":"bearer","token":"fixture-only"},
+            "network":{"access":"loopback","allowed_addresses":["127.0.0.1"],"ca_pem":null,"state":null}
+        }});
+        let account = json!({"handle":"test","credential":serde_json::from_value::<Credential>(account["credential"].clone())?});
+        let db = pending_authority(&p).await?;
+        let mut requests = [
+            (
+                "account.connect",
+                reqwest::Method::POST,
+                "/accounts",
+                account,
+            ),
+            (
+                "account.network",
+                reqwest::Method::DELETE,
+                "/accounts/test/network",
+                json!({"handle":"test","review_id":null}),
+            ),
+            (
+                "account.disconnect",
+                reqwest::Method::DELETE,
+                "/accounts/test",
+                json!({"handle":"test"}),
+            ),
+        ]
+        .into_iter();
+        let (request, jti) = loop {
+            let (name, method, path, input) = requests.next().unwrap();
+            let envelope = admin_envelope(&client, &base, &bearer, name, &input).await?;
+            let request = client
+                .request(method, format!("{base}{path}"))
+                .header("Authorization", &bearer)
+                .header("x-signet-owner-proof", consent_header(&key, &envelope))
+                .json(&input);
+            if name == action {
+                break (request, envelope["jti"].as_str().unwrap().to_owned());
+            }
+            let first: Value = request
+                .try_clone()
+                .unwrap()
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let replay: Value = request.send().await?.error_for_status()?.json().await?;
+            assert!(first["receipt"].is_string());
+            assert_eq!(first["receipt"], replay["receipt"]);
+            assert!(!marker.try_exists()?);
+        };
+        let path = p.dir.path().join("wallet.age");
+        let before = std::fs::read(&path)?;
+        // A deferred constraint fails COMMIT only after the vault was persisted.
+        sqlx::raw_sql("CREATE TABLE fault_parent(id INTEGER PRIMARY KEY);
+            CREATE TABLE fault_child(id INTEGER REFERENCES fault_parent(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER fail_disconnect AFTER INSERT ON decision_receipts
+            BEGIN INSERT INTO fault_child VALUES(1); END;").execute(&db).await?;
+        let result = request.send().await?;
+        assert_eq!(result.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(result.text().await?.contains("reset-owner"));
+        assert!(marker.try_exists()?);
+        assert_ne!(before, std::fs::read(&path)?);
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM decision_receipts WHERE jti=?")
+                .bind(jti)
+                .fetch_one(&db)
+                .await?;
+        assert_eq!(receipts, 0);
+        let revoked: i64 = sqlx::query_scalar("SELECT revoked FROM grants WHERE id='standing'")
+            .fetch_one(&db)
+            .await?;
+        assert_eq!(revoked, 0);
+        assert!(
+            p.service
+                .store
+                .verify_dispatch("step", "test")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("interrupted account change")
+        );
+        sqlx::query("DROP TRIGGER fail_disconnect")
+            .execute(&db)
+            .await?;
+        db.close().await;
+        drop(client);
+        let _ = shutdown.send(());
+        server.await?;
+        drop(p.service);
+        let dir = p.dir.path();
+        assert!(
+            runtime::open(dir, pass(), None)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("reset-owner")
+        );
+        assert!(
+            transfer::export(dir, &dir.join("backup"), &pass(), false)
+                .await
+                .is_err()
+        );
+        assert!(runtime::reset_owner(dir, pass(), "{}").await.is_err());
+        assert!(marker.try_exists()?);
+        let report = runtime::reset_owner(dir, pass(), &owner_key_input(&owner_key())).await?;
+        assert_eq!(report["interrupted_account_change"], true);
+        assert_eq!(report["invalidated"]["revoked_grants"], 1);
+        assert!(!marker.try_exists()?);
+        let reopened = runtime::open(dir, pass(), None).await?;
+        assert!(reopened.is_protected().await?);
+        assert_eq!(
+            reopened.list_accounts().await.is_empty(),
+            action == "account.disconnect"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn class_c_mutations_require_owner_signature() -> Result<()> {
         let key = owner_key();
         let p = protected_wallet(&key).await?;

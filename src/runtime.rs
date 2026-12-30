@@ -511,6 +511,47 @@ impl WalletService {
         accounts
     }
 
+    // Record the safe result in the same transaction as the consent so a
+    // restart between commit and signing can recover the original receipt.
+    async fn record_account_change(
+        tx: &mut sqlx::SqliteConnection,
+        pending: Option<&mut crate::decisions::PendingAdminConsent>,
+        result: &Value,
+    ) -> Result<()> {
+        if let Some(pending) = pending {
+            pending.claims["result"] = result.clone();
+            crate::decisions::consume_admin_tx(tx, pending).await?;
+        } else {
+            sqlx::query(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES('owner_change_sequence',?)",
+            )
+            .bind(identity::nonce())
+            .execute(tx)
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn commit_account_change(
+        &self,
+        tx: sqlx::Transaction<'_, sqlx::Sqlite>,
+        protected: bool,
+    ) -> Result<()> {
+        if !protected {
+            return Ok(tx.commit().await?);
+        }
+        let dir = self
+            .pack_store
+            .manifest_dir
+            .parent()
+            .context("missing wallet directory")?;
+        tx.commit()
+            .await
+            .context(crate::decisions::OwnerConsentError::AccountInterrupted)?;
+        crate::vault::finish_account_change(dir)
+            .context(crate::decisions::OwnerConsentError::AccountInterrupted)
+    }
+
     pub async fn preview_network(&self, handle: &str) -> Result<crate::network::Review> {
         let _lease = self.pack_store.writer_lease()?;
         let connection = self
@@ -546,7 +587,7 @@ impl WalletService {
             "handle": handle,
             "review_id": review_id,
         }))?);
-        let (pending, _owner_consent) = match self
+        let (mut pending, _owner_consent) = match self
             .begin_admin_consent("account.network", &digest, consent)
             .await?
         {
@@ -567,15 +608,10 @@ impl WalletService {
             connection.probe().await?;
         }
         let (mut tx, _write_lease) = self.pack_store.begin_write().await?;
-        if let Some(pending) = &pending {
-            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
-        }
-        sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES('owner_change_sequence',?)")
-            .bind(identity::nonce())
-            .execute(&mut *tx)
-            .await?;
+        let value = json!({"network_approved": review_id.is_some()});
+        Self::record_account_change(&mut tx, pending.as_mut(), &value).await?;
         self.custody.set_network_trust(handle, review_id).await?;
-        tx.commit().await?;
+        self.commit_account_change(tx, pending.is_some()).await?;
         self.telemetry.emit_event(
             trace,
             ConnectionEventDraft {
@@ -594,7 +630,6 @@ impl WalletService {
                 ..Default::default()
             },
         );
-        let value = json!({"network_approved": review_id.is_some()});
         if let Some(pending) = pending {
             return self.finalize_admin_receipt(pending, value).await;
         }
@@ -667,7 +702,7 @@ impl WalletService {
             "handle": handle,
             "credential": credential,
         }))?);
-        let (pending, _owner_consent) = match self
+        let (mut pending, _owner_consent) = match self
             .begin_admin_consent("account.connect", &digest, consent)
             .await?
         {
@@ -676,15 +711,16 @@ impl WalletService {
             crate::decisions::AdminConsentSession::Verified(p, c) => (Some(p), c),
         };
         let (mut tx, _write_lease) = self.pack_store.begin_write().await?;
-        if let Some(pending) = &pending {
-            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
-        }
-        sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES('owner_change_sequence',?)")
-            .bind(identity::nonce())
-            .execute(&mut *tx)
-            .await?;
+        let summary = AccountSummary {
+            network_approved,
+            handle: handle.clone(),
+            provider: provider.clone(),
+            operations,
+        };
+        let value = serde_json::to_value(summary)?;
+        Self::record_account_change(&mut tx, pending.as_mut(), &value).await?;
         self.custody.connect(handle.clone(), credential).await?;
-        tx.commit().await?;
+        self.commit_account_change(tx, pending.is_some()).await?;
         self.telemetry.emit_event(
             trace,
             ConnectionEventDraft {
@@ -701,13 +737,6 @@ impl WalletService {
                 ..Default::default()
             },
         );
-        let summary = AccountSummary {
-            network_approved,
-            handle,
-            provider,
-            operations,
-        };
-        let value = serde_json::to_value(summary)?;
         if let Some(pending) = pending {
             return self.finalize_admin_receipt(pending, value).await;
         }
@@ -738,7 +767,7 @@ impl WalletService {
         let digest = identity::sha256_hex(&identity::canonical_json_bytes(&json!({
             "handle": handle,
         }))?);
-        let (pending, _owner_consent) = match self
+        let (mut pending, _owner_consent) = match self
             .begin_admin_consent("account.disconnect", &digest, consent)
             .await?
         {
@@ -752,19 +781,14 @@ impl WalletService {
         let provider = accounts.get(handle).context("unknown credential handle")?;
         let operations = self.registry().operations_for_provider(provider);
         let (mut tx, _write_lease) = self.pack_store.begin_write().await?;
-        if let Some(pending) = &pending {
-            crate::decisions::consume_admin_tx(&mut tx, pending).await?;
-        }
-        sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES('owner_change_sequence',?)")
-            .bind(identity::nonce())
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
+        let value = json!({"deleted": handle});
+        Self::record_account_change(&mut tx, pending.as_mut(), &value).await?;
         let revoked = self
-            .store
-            .revoke_grants_for_credential(handle, &operations)
+            .pack_store
+            .revoke_credential_tx(&mut tx, handle, &operations)
             .await?;
         self.custody.disconnect(handle).await?;
+        self.commit_account_change(tx, pending.is_some()).await?;
         self.telemetry.emit_event(
             trace,
             ConnectionEventDraft {
@@ -780,7 +804,6 @@ impl WalletService {
                 ..Default::default()
             },
         );
-        let value = json!({"deleted": handle});
         if let Some(pending) = pending {
             return self.finalize_admin_receipt(pending, value).await;
         }
@@ -3314,6 +3337,7 @@ pub(crate) async fn verify_ownership_binding(
         !Vault::staged_path(&dir.join("wallet.age")).try_exists()?,
         "incomplete ownership update detected (wallet.age.staged); run offline recovery (`signet wallet reset-owner --owner-key ...`)"
     );
+    crate::vault::check_account_change(dir)?;
     let sealed = sqlite.ownership_binding().await?;
     match (&sealed, &vault.ownership) {
         (None, None) if vault.unprotected => Ok(()),
@@ -3365,6 +3389,13 @@ async fn run_offline_ownership(
         .instance_lock
         .lock()
         .map_err(|_| anyhow!("writer lock unavailable"))? = Some(Arc::new(instance_lock));
+    let interrupted = dir.join(crate::vault::ACCOUNT_PENDING).try_exists()?;
+    if interrupted {
+        ensure!(
+            mode == crate::policy::owner::RecoveryMode::ResetOwner,
+            "offline owner reset required"
+        );
+    }
     let sealed_generation = vault.ownership.as_ref().map_or(0, |owner| owner.generation);
     ensure!(
         mode != crate::policy::owner::RecoveryMode::Initial || vault.ownership.is_none(),
@@ -3387,6 +3418,10 @@ async fn run_offline_ownership(
         }
     };
     Vault::commit_staged_ownership(&vault_path)?;
+    if interrupted {
+        crate::vault::finish_account_change(dir)?;
+        report["interrupted_account_change"] = json!(true);
+    }
     report["owner_key_sha256"] = serde_json::json!(binding.owner_key_sha256);
     report["wallet_did"] = serde_json::json!(identity.did);
     Ok(report)

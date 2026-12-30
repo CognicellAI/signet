@@ -316,6 +316,7 @@ pub enum OwnerConsentError {
     Invalid,
     ReplayConflict,
     StaleState,
+    AccountInterrupted,
     Unavailable,
 }
 impl std::fmt::Display for OwnerConsentError {
@@ -325,6 +326,7 @@ impl std::fmt::Display for OwnerConsentError {
             Self::Invalid => "owner consent signature rejected",
             Self::ReplayConflict => "owner consent proof replayed",
             Self::StaleState => "wallet state changed since review; request a fresh challenge",
+            Self::AccountInterrupted => "interrupted account change; stop the wallet and run signet wallet reset-owner before retrying",
             Self::Unavailable => "ownership state unavailable",
         })
     }

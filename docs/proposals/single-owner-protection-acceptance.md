@@ -1,6 +1,6 @@
 # Proposal 34 acceptance record
 
-30 December 2026 UTC · macOS · branch `feat/proposal-34-owner-protection` · local changes based on `9a6d1e4`
+30 December 2026 UTC · macOS · branch `feat/proposal-34-owner-protection` · [PR #78](https://github.com/CognicellAI/signet/pull/78)
 
 The [owner protection proposal](single-owner-protection.md) asks whether a session holder can authorize a change without the independent signer. The P0 cases below passed on disposable wallets. The caller, delegate and owner used different keys. Test code controlled the fixtures and signers. These checks establish what each interface accepts, without testing host isolation.
 
@@ -19,6 +19,12 @@ The [owner protection proposal](single-owner-protection.md) asks whether a sessi
 
 * **Lost approval response.** The owner endpoint rejected a repeated signed approval with HTTP 400 because the task had already left the queue. The [runtime](../../src/runtime.rs) now uses a [receipt-only path](../../src/decisions.rs) that verifies the signed purpose, target and proof. It cannot dispatch. A completed JIT request can now have a grant ID, so the stored task's current grant ID alone cannot identify the original decision.
 * **Proof entry cleared the review.** The [companion](../../sdk/owner/src/signet_owner/studio.js) now treats the signature field as consent input. Pasting a proof preserves the reviewed change. Editing the proposed authority still invalidates the review.
+
+## Interruption regressions
+
+The [wallet integration suite](../../tests/wallet.rs) exercises `interrupted_connect_requires_reset`, `interrupted_network_change_requires_reset` and `interrupted_disconnect_requires_reset`. Each test forces a deferred SQLite constraint to fail at commit after a real encrypted vault write. The network case revokes trust without contacting a provider.
+
+All three returned HTTP 503 with recovery instructions. The pending marker remained, no success receipt committed, dispatch verification failed, and neither startup nor export succeeded. Invalid recovery input left the marker in place. A valid offline reset revoked the outstanding grant and cleared the marker. The protected wallet reopened with the last durable account state. These are commit-failure tests, not power-loss simulations.
 
 ## Operator evidence
 
@@ -41,7 +47,7 @@ PYTHONPATH=sdk/owner/src SIGNET_BIN="$PWD/target/debug/signet" python3 -m pytest
   sdk/owner/tests/test_web.py sdk/owner/tests/test_client.py sdk/owner/tests/test_review.py
 ```
 
-Rust passed 73 wallet tests and five CLI tests. The ignored test regenerates public demo recordings. Formatting and targeted Clippy passed. All 21 selected Python checks passed, including both protected journeys. Starlette emitted one deprecation warning about its test client using httpx.
+The initial run passed 73 wallet tests and five CLI tests. The ignored test regenerates public demo recordings. Formatting and targeted Clippy passed. All 21 selected Python checks passed, including both protected journeys. Starlette emitted one deprecation warning about its test client using httpx.
 
 ## Limits of this run
 

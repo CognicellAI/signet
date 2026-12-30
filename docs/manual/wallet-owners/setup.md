@@ -75,3 +75,11 @@ Once your wallet is running, these are the commands you’ll reach for daily:
 | Revoke a grant immediately | `signet grant revoke <GRANT_ID>` |
 | Add contextual guardrails (office hours, kill switch) | See [Wallet policies](policies.md) |
 | Back up or move your wallet to a new host | `signet export ./backup.signet` · see [Run a wallet](run-a-wallet.md) |
+
+## Interrupted account changes
+
+If Signet reports an interrupted account change, stop the wallet. Preserve a private copy of the entire stopped wallet directory. Normal export is blocked. Do not delete `account-change.pending`.
+
+Run `signet wallet reset-owner --owner-key replacement-public.json` against the affected wallet with its original passphrase. Review the consequences before repeating with `--yes`. This revokes existing grants, approvers and bridge tokens and cancels pending approvals. Previously issued artifacts can remain valid until expiry.
+
+When the report contains `interrupted_account_change: true`, inspect the account list and network trust after restart. The vault may contain the old or new state. Confirm the intended account configuration before issuing new grants.

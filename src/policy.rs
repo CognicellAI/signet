@@ -774,6 +774,37 @@ pub struct SqlitePolicyStore {
 }
 
 impl SqlitePolicyStore {
+    pub(crate) async fn revoke_credential_tx(
+        &self,
+        db: &mut sqlx::SqliteConnection,
+        credential_handle: &str,
+        operations: &[String],
+    ) -> Result<u64> {
+        let now = identity::now();
+        let res = sqlx::query(
+            "UPDATE grants SET revoked=1, version=version+1, updated_at=?1
+             WHERE credential_handle=?2 AND wallet_scid=?3 AND revoked=0",
+        )
+        .bind(now)
+        .bind(credential_handle)
+        .bind(&self.wallet_scid)
+        .execute(&mut *db)
+        .await?;
+        sqlx::query(
+            "UPDATE tasks SET state=?1, error='credential_disconnected', updated_at=?2
+             WHERE state=?4 AND (credential_handle=?3 OR
+                (grant_id IS NULL AND op IN (SELECT value FROM json_each(?5))))",
+        )
+        .bind(STATE_REJECTED)
+        .bind(now)
+        .bind(credential_handle)
+        .bind(STATE_AUTH_REQUIRED)
+        .bind(serde_json::to_string(operations)?)
+        .execute(&mut *db)
+        .await?;
+        Ok(res.rows_affected())
+    }
+
     // The cloned file keeps the exclusive lock alive until the transaction ends,
     // including when shutdown races a decision waiting for the SQLite writer.
     pub(crate) fn writer_lease(&self) -> Result<std::sync::Arc<std::fs::File>> {
@@ -783,11 +814,15 @@ impl SqlitePolicyStore {
             .map_err(|_| anyhow!("writer lock unavailable"))?
             .clone()
             .context("writer lock released")?;
-        crate::transfer::active(
-            self.manifest_dir
-                .parent()
-                .context("missing wallet directory")?,
-        )?;
+        let dir = self
+            .manifest_dir
+            .parent()
+            .context("missing wallet directory")?;
+        crate::transfer::active(dir)?;
+        // Offline reset holds the instance lock without a live sealed binding.
+        if self.sealed_owner.get().is_some() {
+            crate::vault::check_account_change(dir)?;
+        }
         Ok(lease)
     }
 
@@ -1491,31 +1526,12 @@ impl PolicyStore for SqlitePolicyStore {
         credential_handle: &str,
         operations: &[String],
     ) -> Result<u64> {
-        let now = identity::now();
         let (mut tx, _lease) = self.begin_write().await?;
-        let res = sqlx::query(
-            "UPDATE grants SET revoked=1, version=version+1, updated_at=?1
-             WHERE credential_handle=?2 AND wallet_scid=?3 AND revoked=0",
-        )
-        .bind(now)
-        .bind(credential_handle)
-        .bind(&self.wallet_scid)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE tasks SET state=?1, error='credential_disconnected', updated_at=?2
-             WHERE state=?4 AND (credential_handle=?3 OR
-                (grant_id IS NULL AND op IN (SELECT value FROM json_each(?5))))",
-        )
-        .bind(STATE_REJECTED)
-        .bind(now)
-        .bind(credential_handle)
-        .bind(STATE_AUTH_REQUIRED)
-        .bind(serde_json::to_string(operations)?)
-        .execute(&mut *tx)
-        .await?;
+        let revoked = self
+            .revoke_credential_tx(&mut tx, credential_handle, operations)
+            .await?;
         tx.commit().await?;
-        Ok(res.rows_affected())
+        Ok(revoked)
     }
 
     async fn create_or_get_task(

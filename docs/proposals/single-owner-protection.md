@@ -1,6 +1,6 @@
 # Proposal 34 — One owner, clear signing and offline recovery
 
-**Proposed MVP · Implementation under review · Supersedes the earlier local draft**
+**Closed · MVP implemented in [PR #78](https://github.com/CognicellAI/signet/pull/78) · 30 December 2026**
 
 [North Star](../narrative/north-star.md) · [Proposal 33](unified-signet-cli-and-owner-experience.md) · [Delegated use](../../delegated-use.md)
 
@@ -44,7 +44,13 @@ A deletion can expand authority. Removing a restrictive policy requires the owne
 1. **Prepare.** Extend [Proposal 33 authoring](../../src/policy/authoring.rs) to describe the semantic change and its material effects. Bind exact inputs, including credential replacements, without exposing secrets in reviews, receipts or logs.
 2. **Review.** The trusted CLI or companion renders wallet-produced facts. Show who gains what, the affected resource, limits, expiry, overlaps, approval rules and changes from prior authority. An opaque digest alone is insufficient.
 3. **Confirm.** Reuse [signed decisions](../../src/decisions.rs) and [authorization confirmation](../../src/policy/authorization_proof.rs). Bind purpose, wallet, ownership generation, exact change, prior state, acknowledgements, challenge, expiry and unique decision ID. Keep task decisions separate from authority changes. Do not introduce HTTP request signing or a second administrative nonce store.
-4. **Commit.** Recheck current authority at the write boundary. Consume consent, commit the change and record its signed receipt atomically. For changes spanning storage systems, fail closed until durable reconciliation. Recover the original result after interruption without repeating effects.
+4. **Commit.** Recheck current authority at the write boundary. Commit consent and the receipt claims with the policy change. Sign from those durable claims so an exact retry can recover the receipt without repeating the action. For changes spanning storage systems, fail closed until durable reconciliation.
+
+### Interrupted account changes
+
+For protected account connections, disconnections and network trust changes, validate the request and stage the policy changes inside a SQLite transaction. Include grant revocation and pending review cancellation in the disconnect transaction. Before writing the encrypted vault, persist a private `account-change.pending` marker containing no account data. Remove it and sync the directory only after the vault write and database commit succeed.
+
+A surviving marker blocks new wallet writes, dispatch checks, startup and export. Recovery uses the existing offline owner reset. Preserve the last durable vault contents, invalidate derived authority, then remove the marker. The owner must inspect accounts and network trust before granting access again. Recovery does not infer the intended outcome or automatically repeat a change.
 
 ## One key and one recovery path
 
@@ -58,4 +64,4 @@ Reserve `--unprotected` for explicitly selected disposable wallets with a persis
 
 ## Deferred
 
-Online key rotation, selective recovery, additional recovery secrets, generalized roles, multiple owners, enterprise governance, external rollback witnesses, dedicated mobile or hardware displays and managed signing services require separate demonstrated needs. Keep local operation independent of Cloud.
+Automatic account reconciliation, transaction journals, online key rotation, selective recovery, additional recovery secrets, generalized roles, multiple owners, enterprise governance, external rollback witnesses, dedicated mobile or hardware displays and managed signing services require separate demonstrated needs. Keep local operation independent of Cloud.
