@@ -106,6 +106,12 @@ pub enum Command {
         #[command(subcommand)]
         action: TaskAction,
     },
+    /// Scoped bridge tokens (redacted reads and signed decision relay)
+    #[command(name = "bridge")]
+    Bridges {
+        #[command(subcommand)]
+        action: BridgeAction,
+    },
     /// Send one signed agent invocation (needs the caller identity directory)
     Invoke {
         /// The target wallet DID (from the wallet owner)
@@ -349,6 +355,35 @@ pub enum TaskAction {
     Deny {
         task_id: String,
     },
+}
+
+#[derive(Clone, Subcommand)]
+pub enum BridgeAction {
+    /// Issue a scoped bridge token (requires Owner Key consent on protected wallets).
+    Create {
+        /// Human-readable label for this bridge installation (1–100 non-control characters).
+        #[arg(long)]
+        label: String,
+        /// Write the one-time brg_* secret to a new private (0600) file; stdout prints metadata only.
+        #[arg(long, conflicts_with_all = ["prepare", "token_stdout"])]
+        out: Option<PathBuf>,
+        /// Emit the full response including the one-time token on stdout when piped (refuses a terminal).
+        #[arg(long, conflicts_with_all = ["prepare", "out"])]
+        token_stdout: bool,
+        /// Request an owner signing challenge with human-readable input context without issuing a token.
+        #[arg(long, conflicts_with_all = ["proof", "out", "token_stdout"])]
+        prepare: bool,
+        /// Path to a pre-signed owner consent proof JSON file (or `-` for stdin).
+        #[arg(long)]
+        proof: Option<PathBuf>,
+    },
+    /// List issued bridge tokens (metadata only; raw secrets are never shown again).
+    #[command(name = "list")]
+    Ls,
+    /// Show metadata for one bridge token by token_id.
+    Describe { token_id: String },
+    /// Immediately revoke a bridge token (blocks further requests and closes active SSE streams).
+    Revoke { token_id: String },
 }
 
 /// Dispatch one owner-journey command against a running wallet.
@@ -989,6 +1024,140 @@ pub async fn run(
                 );
             }
         },
+        Command::Bridges { action } => match action {
+            BridgeAction::Create {
+                label,
+                out,
+                token_stdout,
+                prepare,
+                proof,
+            } => {
+                anyhow::ensure!(
+                    (1..=100).contains(&label.trim().len()) && !label.contains(char::is_control),
+                    "invalid bridge label"
+                );
+                let input = json!({"label": label});
+                if prepare {
+                    let mut prepared = owner
+                        .send_json(
+                            reqwest::Method::POST,
+                            "/owner/challenge",
+                            &json!({"action": "bridge_token.issue", "input": input}),
+                        )
+                        .await?;
+                    if let Some(obj) = prepared.as_object_mut() {
+                        obj.insert("input".into(), input);
+                    }
+                    print_json(&prepared);
+                } else {
+                    anyhow::ensure!(
+                        out.is_some() || token_stdout,
+                        "specify --out <FILE> to save the bridge token privately, or --token-stdout when piping"
+                    );
+                    if token_stdout {
+                        use std::io::IsTerminal;
+                        anyhow::ensure!(
+                            !std::io::stdout().is_terminal(),
+                            "--token-stdout refuses to print a raw bridge token to an interactive terminal; use --out <FILE>"
+                        );
+                    }
+                    if let Some(ref dest) = out {
+                        let parent = dest
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or(Path::new("."));
+                        anyhow::ensure!(
+                            parent.is_dir(),
+                            "output directory does not exist: {}",
+                            parent.display()
+                        );
+                        anyhow::ensure!(
+                            !dest.try_exists()? && !dest.is_symlink(),
+                            "refusing to overwrite existing token file {}",
+                            dest.display()
+                        );
+                    }
+                    let mut issued = if let Some(path) = proof {
+                        let proof_doc = read_document(&path)?;
+                        let proof_header = serde_json::to_string(&proof_doc)?;
+                        owner
+                            .send_json_with_proof(
+                                reqwest::Method::POST,
+                                "/bridge-tokens",
+                                &input,
+                                Some(&proof_header),
+                            )
+                            .await?
+                    } else {
+                        owner
+                            .send_admin_action(
+                                "bridge_token.issue",
+                                reqwest::Method::POST,
+                                "/bridge-tokens",
+                                &input,
+                                &input,
+                            )
+                            .await?
+                    };
+                    if issued["recovered"] == true || issued["token"].as_str().is_none() {
+                        let id = issued["token_id"].as_str().unwrap_or("<unknown>");
+                        eprintln!(
+                            "Recovered existing bridge issuance {id}; the one-time secret is not re-emitted. \
+                             Inspect with `signet bridge describe {id}`, revoke with `signet bridge revoke {id}`, \
+                             then reissue with a fresh challenge."
+                        );
+                        bail!(
+                            "bridge {id} was already issued; one-time token is unavailable on recovery"
+                        );
+                    }
+                    if let Some(dest) = out {
+                        let secret = zeroize::Zeroizing::new(
+                            issued
+                                .as_object_mut()
+                                .and_then(|o| o.remove("token"))
+                                .and_then(|v| v.as_str().map(str::to_owned))
+                                .context("wallet response missing bridge token")?,
+                        );
+                        if let Err(write_err) =
+                            crate::transfer::private_write(&dest, secret.as_bytes(), false)
+                        {
+                            return Err(owner
+                                .revoke_undelivered_bridge(
+                                    &issued,
+                                    &dest.display().to_string(),
+                                    write_err,
+                                )
+                                .await);
+                        }
+                        if let Some(obj) = issued.as_object_mut() {
+                            obj.insert("token_file".into(), json!(dest));
+                        }
+                        print_json(&issued);
+                    } else if let Err(write_err) = write_json_stdout(&issued) {
+                        return Err(owner
+                            .revoke_undelivered_bridge(&issued, "stdout", write_err.into())
+                            .await);
+                    }
+                }
+            }
+            BridgeAction::Ls => print_json(&owner.get_json("/bridge-tokens").await?),
+            BridgeAction::Describe { token_id } => select(
+                &owner.get_json("/bridge-tokens").await?,
+                "bridge_tokens",
+                "token_id",
+                &token_id,
+            )?,
+            BridgeAction::Revoke { token_id } => {
+                owner
+                    .send_json(
+                        reqwest::Method::DELETE,
+                        &format!("/bridge-tokens/{}", percent_encode(&token_id)),
+                        &json!({}),
+                    )
+                    .await?;
+                print_json(&json!({"ok": true, "token_id": token_id, "revoked": true}));
+            }
+        },
         Command::Invoke { .. } => unreachable!(),
     }
     Ok(())
@@ -1073,22 +1242,32 @@ impl std::fmt::Display for OwnerUnavailable {
     }
 }
 
+fn format_json(value: &Value) -> String {
+    serde_json::to_string_pretty(&match value {
+        Value::Object(map) if !map.contains_key("schema_version") => {
+            let mut result = value.clone();
+            result["schema_version"] = json!(1);
+            result
+        }
+        _ => value.clone(),
+    })
+    .expect("serializable")
+}
+
+fn write_json_stdout(value: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let payload = zeroize::Zeroizing::new(format_json(value));
+    let mut out = std::io::stdout().lock();
+    out.write_all(payload.as_bytes())?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
 pub fn print_json(value: &Value) {
     if opts().table {
         return render(value);
     }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&match value {
-            Value::Object(map) if !map.contains_key("schema_version") => {
-                let mut result = value.clone();
-                result["schema_version"] = json!(1);
-                result
-            }
-            _ => value.clone(),
-        })
-        .expect("serializable")
-    );
+    println!("{}", format_json(value));
 }
 
 fn read_json_arg(value: &str) -> Result<Value> {
@@ -1198,6 +1377,38 @@ impl OwnerClient {
 
     async fn send_json(&self, method: reqwest::Method, path: &str, body: &Value) -> Result<Value> {
         self.send_json_with_proof(method, path, body, None).await
+    }
+
+    async fn revoke_undelivered_bridge(
+        &self,
+        issued: &Value,
+        sink: &str,
+        write_err: anyhow::Error,
+    ) -> anyhow::Error {
+        let Some(id) = issued["token_id"].as_str() else {
+            return write_err;
+        };
+        match self
+            .send_json(
+                reqwest::Method::DELETE,
+                &format!("/bridge-tokens/{}", percent_encode(id)),
+                &json!({}),
+            )
+            .await
+        {
+            Ok(_) => anyhow::anyhow!(
+                "failed writing {sink}: {write_err}; automatically revoked bridge {id}"
+            ),
+            Err(revoke_err) => {
+                eprintln!(
+                    "WARNING: bridge {id} remains active because cleanup revocation failed ({revoke_err}); \
+                     revoke it immediately with `signet bridge revoke {id}`"
+                );
+                anyhow::anyhow!(
+                    "failed writing {sink}: {write_err}; bridge {id} could not be revoked automatically"
+                )
+            }
+        }
     }
 
     async fn send_json_with_proof(
@@ -1495,6 +1706,46 @@ pub fn sign_consent_cli(key_path: &Path, challenge_path: &Path) -> Result<()> {
             .get("challenge")
             .filter(|v| v.is_object())
             .unwrap_or(&input);
+        let action = challenge["action"].as_str().unwrap_or("");
+        if action == "bridge_token.issue" {
+            let expected_digest = challenge["input_digest"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("bridge_token.issue challenge missing input_digest")?;
+            let presented = input.get("input").context(
+                "bridge_token.issue challenge requires human-readable input (label) matching input_digest",
+            )?;
+            let actual = identity::sha256_hex(&identity::canonical_json_bytes(presented)?);
+            anyhow::ensure!(
+                actual == expected_digest,
+                "challenge input does not match challenge.input_digest"
+            );
+            let label = presented["label"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .context("bridge_token.issue challenge input missing label")?;
+            eprintln!("Verified bridge_token.issue for label {label:?}");
+        } else if let Some(expected_digest) = challenge["input_digest"].as_str() {
+            if let Some(presented) = input.get("input") {
+                let actual = identity::sha256_hex(&identity::canonical_json_bytes(presented)?);
+                anyhow::ensure!(
+                    actual == expected_digest,
+                    "challenge input does not match challenge.input_digest"
+                );
+                eprintln!(
+                    "Verified {} digest {expected_digest}",
+                    if action.is_empty() {
+                        "owner action"
+                    } else {
+                        action
+                    }
+                );
+            } else {
+                eprintln!(
+                    "WARNING: challenge omits human-readable input; signing opaque digest {expected_digest}"
+                );
+            }
+        }
         sign_challenge_with_key(key_path, challenge)?
     };
     println!("{}", serde_json::to_string_pretty(&out)?);
