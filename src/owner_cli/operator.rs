@@ -224,6 +224,22 @@ pub(super) fn row(name: &str, r: &Value) {
             v("operations"),
             text(r.get("bundle_sha256").unwrap_or(&r["pack_sha256"]))
         ),
+        "bridge_tokens" => println!(
+            "  {}  {}  {}  created {}  last_used {}",
+            v("token_id"),
+            if r["revoked_at"].is_null() {
+                "active"
+            } else {
+                "revoked"
+            },
+            v("label"),
+            v("created_at"),
+            if r["last_used_at"].is_null() {
+                "never".into()
+            } else {
+                v("last_used_at")
+            }
+        ),
         _ => println!("  {r}"),
     }
 }

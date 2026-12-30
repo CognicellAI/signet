@@ -140,6 +140,7 @@ For an independent revocation check, revoke before exhaustion and expiry, then a
 | grant | create, clone, template, renew, authority, list, describe, revisions, simulate, rebind, revoke |
 | policy | schema, list, describe, create, validate, export, prepare, confirm, simulate, delete |
 | approval | watch, list, describe, approve, deny |
+| bridge | create (`--label`, optional `--prepare` or `--proof FILE`), list, describe TOKEN_ID, revoke TOKEN_ID |
 | activity | list, describe SEQUENCE |
 
 Use `signet configure list-profiles`, `get` or `set` without a running wallet. Profiles record the directory, optional expected DID, fixed public registry origin and preferred terminal display. For example, use `signet configure set /absolute/wallet/path --expected-did DID --display json --profile sandbox`. Keep keys out of profiles. Explicit profile selection takes precedence over SIGNET_PROFILE. A configured default profile applies when no directory or profile is supplied. Keep caller profiles and owner directories separate. Use `--output json` in automation. `--output table` is for terminals. `--no-cli-auto-prompt` disables interactive review. Never place a provider token in command history.

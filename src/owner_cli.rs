@@ -106,6 +106,12 @@ pub enum Command {
         #[command(subcommand)]
         action: TaskAction,
     },
+    /// Scoped bridge tokens (redacted reads and signed decision relay)
+    #[command(name = "bridge")]
+    Bridges {
+        #[command(subcommand)]
+        action: BridgeAction,
+    },
     /// Send one signed agent invocation (needs the caller identity directory)
     Invoke {
         /// The target wallet DID (from the wallet owner)
@@ -349,6 +355,29 @@ pub enum TaskAction {
     Deny {
         task_id: String,
     },
+}
+
+#[derive(Clone, Subcommand)]
+pub enum BridgeAction {
+    /// Issue a scoped bridge token (requires Owner Key consent on protected wallets).
+    Create {
+        /// Human-readable label for this bridge installation (1–100 non-control characters).
+        #[arg(long)]
+        label: String,
+        /// Request an owner signing challenge for this label without issuing a token.
+        #[arg(long, conflicts_with = "proof")]
+        prepare: bool,
+        /// Path to a pre-signed owner consent proof JSON file (or `-` for stdin).
+        #[arg(long)]
+        proof: Option<PathBuf>,
+    },
+    /// List issued bridge tokens (metadata only; raw secrets are never shown again).
+    #[command(name = "list")]
+    Ls,
+    /// Show metadata for one bridge token by token_id.
+    Describe { token_id: String },
+    /// Immediately revoke a bridge token (blocks further requests and closes active SSE streams).
+    Revoke { token_id: String },
 }
 
 /// Dispatch one owner-journey command against a running wallet.
@@ -987,6 +1016,72 @@ pub async fn run(
                         )
                         .await?,
                 );
+            }
+        },
+        Command::Bridges { action } => match action {
+            BridgeAction::Create {
+                label,
+                prepare,
+                proof,
+            } => {
+                anyhow::ensure!(
+                    (1..=100).contains(&label.trim().len()) && !label.contains(char::is_control),
+                    "invalid bridge label"
+                );
+                let input = json!({"label": label});
+                if prepare {
+                    print_json(
+                        &owner
+                            .send_json(
+                                reqwest::Method::POST,
+                                "/owner/challenge",
+                                &json!({"action": "bridge_token.issue", "input": input}),
+                            )
+                            .await?,
+                    );
+                } else if let Some(path) = proof {
+                    let proof_doc = read_document(&path)?;
+                    let proof_header = serde_json::to_string(&proof_doc)?;
+                    print_json(
+                        &owner
+                            .send_json_with_proof(
+                                reqwest::Method::POST,
+                                "/bridge-tokens",
+                                &input,
+                                Some(&proof_header),
+                            )
+                            .await?,
+                    );
+                } else {
+                    print_json(
+                        &owner
+                            .send_admin_action(
+                                "bridge_token.issue",
+                                reqwest::Method::POST,
+                                "/bridge-tokens",
+                                &input,
+                                &input,
+                            )
+                            .await?,
+                    );
+                }
+            }
+            BridgeAction::Ls => print_json(&owner.get_json("/bridge-tokens").await?),
+            BridgeAction::Describe { token_id } => select(
+                &owner.get_json("/bridge-tokens").await?,
+                "bridge_tokens",
+                "token_id",
+                &token_id,
+            )?,
+            BridgeAction::Revoke { token_id } => {
+                owner
+                    .send_json(
+                        reqwest::Method::DELETE,
+                        &format!("/bridge-tokens/{}", percent_encode(&token_id)),
+                        &json!({}),
+                    )
+                    .await?;
+                print_json(&json!({"ok": true, "token_id": token_id, "revoked": true}));
             }
         },
         Command::Invoke { .. } => unreachable!(),

@@ -656,3 +656,290 @@ fn owner_enrollment_requires_explicit_mode_and_key_control() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bridge_cli_protected_lifecycle_and_scoped_enforcement() -> Result<()> {
+    let home = tempdir()?;
+    let dir = home.path().join("w");
+    let passfile = home.path().join("pass");
+    let owner_priv = home.path().join("owner.jwk");
+    let owner_pub = home.path().join("owner.json");
+    let wrong_priv = home.path().join("wrong.jwk");
+    let wrong_pub = home.path().join("wrong.json");
+    transfer::private_write(&passfile, pass().as_bytes(), true)?;
+
+    let run_raw = |extra: &[&str]| -> Result<std::process::Output> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_signet"));
+        cmd.env_remove("SIGNET_PROFILE")
+            .env_remove("SIGNET_OWNER_SIGN_KEY")
+            .arg("--dir")
+            .arg(&dir)
+            .args(extra);
+        Ok(cmd.output()?)
+    };
+
+    // Enroll one independent Owner Key and create a protected wallet.
+    for (priv_path, pub_path) in [(&owner_priv, &owner_pub), (&wrong_priv, &wrong_pub)] {
+        let out = run_raw(&[
+            "wallet",
+            "generate-owner-key",
+            "--private-out",
+            priv_path.to_str().unwrap(),
+            "--public-out",
+            pub_path.to_str().unwrap(),
+        ])?;
+        anyhow::ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let created = run_raw(&[
+        "--passphrase-file",
+        passfile.to_str().unwrap(),
+        "wallet",
+        "create",
+        "--owner-key",
+        owner_pub.to_str().unwrap(),
+        "--address",
+        "https://bridge-cli.example.org",
+    ])?;
+    anyhow::ensure!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+
+    let service = runtime::open_with_config(
+        &dir,
+        age::secrecy::SecretString::from(pass()),
+        RuntimeConfig::default(),
+    )
+    .await?;
+    transfer::private_write(
+        &dir.join("owner.token"),
+        service.owner_token.as_bytes(),
+        true,
+    )?;
+
+    // Serve both the default local Unix socket (exercised by CLI without --owner-url on Unix)
+    // and a loopback TCP listener (for direct reqwest verification of scoped brg_* tokens).
+    let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let tcp_addr = tcp_listener.local_addr()?;
+    let tcp_service = service.clone();
+    let tcp_task = tokio::spawn(async move {
+        let _ = axum::serve(
+            tcp_listener,
+            signet_core::owner::router(tcp_service, tcp_addr)
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    #[cfg(unix)]
+    let sock_task = {
+        let unix_listener = signet_core::local_owner::bind(&dir)?;
+        let sock_service = service.clone();
+        let host_addr: SocketAddr = "127.0.0.1:8091".parse()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                unix_listener,
+                signet_core::owner::router(sock_service, host_addr),
+            )
+            .await;
+        })
+    };
+
+    let cli_owner = |args: &[&str]| -> Result<std::process::Output> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_signet"));
+        cmd.env_remove("SIGNET_PROFILE")
+            .env_remove("SIGNET_OWNER_SIGN_KEY")
+            .arg("--dir")
+            .arg(&dir);
+        #[cfg(not(unix))]
+        cmd.arg("--owner-url")
+            .arg(format!("http://{tcp_addr}/api/v1"));
+        cmd.args(args);
+        Ok(cmd.output()?)
+    };
+    let cli_json = |args: &[&str]| -> Result<Value> {
+        let out = cli_owner(args)?;
+        anyhow::ensure!(
+            out.status.success(),
+            "signet {:?} failed ({:?}): {}",
+            args,
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(serde_json::from_slice(&out.stdout)?)
+    };
+
+    // 1. Protected bridge creation without owner proof fails closed (exit 5 = denied).
+    let no_proof = cli_owner(&["bridge", "create", "--label", "cloud-denied"])?;
+    assert_eq!(no_proof.status.code(), Some(5));
+    assert_eq!(cli_json(&["bridge", "list"])?["bridge_tokens"], json!([]));
+
+    // 2. Wrong-key proof is rejected (exit 5 = denied) and creates no token.
+    let challenge_path = home.path().join("challenge.json");
+    let wrong_proof_path = home.path().join("wrong-proof.json");
+    let prepared = cli_json(&["bridge", "create", "--label", "cloud-offline", "--prepare"])?;
+    assert_eq!(prepared["challenge"]["action"], "bridge_token.issue");
+    std::fs::write(&challenge_path, serde_json::to_vec(&prepared)?)?;
+    let bad_sig = run_raw(&[
+        "wallet",
+        "sign-consent",
+        "--key",
+        wrong_priv.to_str().unwrap(),
+        "--challenge",
+        challenge_path.to_str().unwrap(),
+    ])?;
+    anyhow::ensure!(bad_sig.status.success());
+    std::fs::write(&wrong_proof_path, &bad_sig.stdout)?;
+    let wrong_res = cli_owner(&[
+        "bridge",
+        "create",
+        "--label",
+        "cloud-offline",
+        "--proof",
+        wrong_proof_path.to_str().unwrap(),
+    ])?;
+    assert_eq!(wrong_res.status.code(), Some(5));
+    assert_eq!(cli_json(&["bridge", "list"])?["bridge_tokens"], json!([]));
+
+    // 3. Offline separate-signer ceremony (--prepare -> wallet sign-consent -> --proof) succeeds.
+    let good_proof_path = home.path().join("good-proof.json");
+    let prepared2 = cli_json(&["bridge", "create", "--label", "cloud-offline", "--prepare"])?;
+    std::fs::write(&challenge_path, serde_json::to_vec(&prepared2)?)?;
+    let good_sig = run_raw(&[
+        "wallet",
+        "sign-consent",
+        "--key",
+        owner_priv.to_str().unwrap(),
+        "--challenge",
+        challenge_path.to_str().unwrap(),
+    ])?;
+    anyhow::ensure!(good_sig.status.success());
+    std::fs::write(&good_proof_path, &good_sig.stdout)?;
+    let issued_offline = cli_json(&[
+        "bridge",
+        "create",
+        "--label",
+        "cloud-offline",
+        "--proof",
+        good_proof_path.to_str().unwrap(),
+    ])?;
+    let offline_id = issued_offline["token_id"]
+        .as_str()
+        .context("missing token_id")?
+        .to_owned();
+    let offline_token = issued_offline["token"]
+        .as_str()
+        .context("missing token")?
+        .to_owned();
+    assert!(offline_token.starts_with("brg_"));
+
+    // 4. Direct headless signing (--owner-sign-key) succeeds.
+    let issued_primary = cli_json(&[
+        "--owner-sign-key",
+        owner_priv.to_str().unwrap(),
+        "bridge",
+        "create",
+        "--label",
+        "cloud-primary",
+    ])?;
+    let primary_id = issued_primary["token_id"]
+        .as_str()
+        .context("missing token_id")?
+        .to_owned();
+    let primary_token = issued_primary["token"]
+        .as_str()
+        .context("missing token")?
+        .to_owned();
+    assert!(primary_token.starts_with("brg_"));
+
+    // 5. List and describe expose metadata only and never reveal raw secrets.
+    let listed = cli_json(&["bridge", "list"])?;
+    assert_eq!(listed["bridge_tokens"].as_array().unwrap().len(), 2);
+    assert!(!listed.to_string().contains(&primary_token));
+    assert!(!listed.to_string().contains(&offline_token));
+    let described = cli_json(&["bridge", "describe", &primary_id])?;
+    assert_eq!(described["token_id"], primary_id);
+    assert_eq!(described["label"], "cloud-primary");
+    assert!(described["revoked_at"].is_null());
+    assert!(described.get("token").is_none());
+    assert!(
+        !cli_owner(&["bridge", "describe", "does-not-exist"])?
+            .status
+            .success()
+    );
+
+    // 6. Issued brg_* token gets redacted reads, is denied admin routes and unsigned decisions.
+    let http = reqwest::Client::builder().no_proxy().build()?;
+    let wallet_view = http
+        .get(format!("http://{tcp_addr}/api/v1/wallet"))
+        .header("Authorization", format!("Bearer {primary_token}"))
+        .send()
+        .await?;
+    assert_eq!(wallet_view.status(), 200);
+    let view_json: Value = wallet_view.json().await?;
+    assert_eq!(view_json["wallet_did"], service.store.wallet_did());
+    assert_eq!(view_json["status"], "active");
+    assert!(view_json.get("authorization").is_none());
+
+    let admin_accounts = http
+        .get(format!("http://{tcp_addr}/api/v1/accounts"))
+        .header("Authorization", format!("Bearer {primary_token}"))
+        .send()
+        .await?;
+    assert_eq!(admin_accounts.status(), 403);
+
+    let admin_issue = http
+        .post(format!("http://{tcp_addr}/api/v1/bridge-tokens"))
+        .header("Authorization", format!("Bearer {primary_token}"))
+        .json(&json!({"label": "escalate"}))
+        .send()
+        .await?;
+    assert_eq!(admin_issue.status(), 403);
+
+    let unsigned_approve = http
+        .post(format!("http://{tcp_addr}/api/v1/tasks/tsk_none/approve"))
+        .header("Authorization", format!("Bearer {primary_token}"))
+        .json(&json!({}))
+        .send()
+        .await?;
+    assert_eq!(unsigned_approve.status(), 403);
+
+    // 7. Emergency local revoke works WITHOUT Owner Key and immediately invalidates the token.
+    let revoked = cli_json(&["bridge", "revoke", &primary_id])?;
+    assert_eq!(revoked["ok"], true);
+    assert_eq!(revoked["revoked"], true);
+    assert_eq!(revoked["token_id"], primary_id);
+
+    let after_desc = cli_json(&["bridge", "describe", &primary_id])?;
+    assert!(after_desc["revoked_at"].as_i64().is_some());
+
+    let after_call = http
+        .get(format!("http://{tcp_addr}/api/v1/wallet"))
+        .header("Authorization", format!("Bearer {primary_token}"))
+        .send()
+        .await?;
+    assert_eq!(after_call.status(), 401);
+
+    // Second bridge remains active and unaffected.
+    let other_call = http
+        .get(format!("http://{tcp_addr}/api/v1/wallet"))
+        .header("Authorization", format!("Bearer {offline_token}"))
+        .send()
+        .await?;
+    assert_eq!(other_call.status(), 200);
+    assert!(
+        !cli_owner(&["bridge", "revoke", &primary_id])?
+            .status
+            .success()
+    );
+    let _ = cli_json(&["bridge", "revoke", &offline_id])?;
+
+    tcp_task.abort();
+    #[cfg(unix)]
+    sock_task.abort();
+    Ok(())
+}
