@@ -111,15 +111,27 @@ impl LocalCustody {
         lock.lock_owned().await
     }
 
+    // Called after validation, before the first durable account change. A
+    // cancellation or ambiguous I/O failure must leave the marker in place.
+    async fn persist_account_locked(&self, vault: &Vault) -> Result<()> {
+        if vault.ownership.is_some() {
+            crate::vault::begin_account_change(
+                self.path.parent().context("missing wallet directory")?,
+            )?;
+        }
+        self.persist_locked(vault).await
+    }
+
     async fn persist_locked(&self, vault: &Vault) -> Result<()> {
         let plain_json = zeroize::Zeroizing::new(serde_json::to_vec(vault)?);
         let pass = self.passphrase.clone();
-        let path = self.path.clone();
-        tokio::task::spawn_blocking(move || {
-            let encrypted = age::encrypt(&age::scrypt::Recipient::new(pass), &plain_json)?;
-            Vault::write_encrypted(&path, &encrypted, false)
+        // Only encryption can outlive a canceled request. Never let a detached
+        // writer replace the vault after the wallet releases its instance lock.
+        let encrypted = tokio::task::spawn_blocking(move || {
+            age::encrypt(&age::scrypt::Recipient::new(pass), &plain_json)
         })
-        .await?
+        .await??;
+        Vault::write_encrypted(&self.path, &encrypted, false)
     }
 }
 
@@ -162,7 +174,7 @@ impl CustodyBackend for LocalCustody {
             .network_mut()
             .context("missing network")?
             .reset(review_id.is_some());
-        if let Err(err) = self.persist_locked(&vault).await {
+        if let Err(err) = self.persist_account_locked(&vault).await {
             *vault
                 .credentials
                 .get_mut(handle)
@@ -178,7 +190,7 @@ impl CustodyBackend for LocalCustody {
         let _guard = self.handle_lock(&handle).await;
         let mut vault = self.vault.lock().await;
         vault.insert(handle.clone(), credential)?;
-        if let Err(err) = self.persist_locked(&vault).await {
+        if let Err(err) = self.persist_account_locked(&vault).await {
             vault.credentials.remove(&handle);
             return Err(err);
         }
@@ -192,7 +204,7 @@ impl CustodyBackend for LocalCustody {
             .credentials
             .remove(handle)
             .context("unknown credential handle")?;
-        if let Err(err) = self.persist_locked(&vault).await {
+        if let Err(err) = self.persist_account_locked(&vault).await {
             vault.credentials.insert(handle.to_owned(), removed);
             return Err(err);
         }

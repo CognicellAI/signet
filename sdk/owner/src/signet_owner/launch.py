@@ -47,6 +47,8 @@ class Launcher:
         if not self.initialized:
             body += form("create", pages.field("address", "HTTPS address for your wallet DID", required=True)
                          + pages.field("repeat", "Confirm passphrase", kind="password", required=True)
+                         + pages.field("owner_key", "Path to the signed public Owner Key file on this computer")
+                         + pages.checkbox("unprotected", "Disposable wallet only · anyone with the session token can grant authority")
                          + pages.checkbox("development", "Development only · allow unsigned example packs"),
                          "Create wallet")
         else:
@@ -84,6 +86,10 @@ class Launcher:
             if secret != data["repeat"]:
                 raise ValueError("Passphrases differ")
             args = ["wallet", "create", "--address", data["address"]]
+            key = data.get("owner_key", "").strip()
+            if bool(key) == ("unprotected" in data):
+                raise ValueError("Choose a public Owner Key file or explicitly select a disposable wallet.")
+            args.extend(["--owner-key", key] if key else ["--unprotected"])
             if "development" in data:
                 args.append("--development")
         elif action == "install" and self.initialized and self.example:

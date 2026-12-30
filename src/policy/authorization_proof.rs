@@ -1,7 +1,7 @@
 //! The authorization purpose is distinct from task approval and revocation.
 //! All checks and the receipt reservation run in the same transaction as the write.
 use super::*;
-use crate::decisions::{Approver, Proof, RECEIPT};
+use crate::decisions::{Approver, OWNER_ID, OwnerConsentError, Proof, RECEIPT};
 use sqlx::SqliteConnection;
 const PURPOSE: &str = "signet.authorization.confirm.v1";
 const ACTION: &str = "authorization.confirm";
@@ -12,8 +12,15 @@ fn hash(value: &Value) -> Result<String> {
     )?))
 }
 async fn required(db: &mut SqliteConnection) -> Result<bool> {
-    // Revoking the last signer must not implicitly turn off independent consent.
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM approvers a,json_each(a.profile_json,'$.allowed_actions') x WHERE x.value='authorization.confirm')").fetch_one(db).await?)
+    // Only an enrolled Owner Key protects governance changes; delegated task
+    // approvers cannot acquire authorization.confirm authority.
+    Ok(
+        sqlx::query_scalar::<_, String>("SELECT value FROM ownership WHERE key='protected'")
+            .fetch_optional(db)
+            .await?
+            .as_deref()
+            == Some("1"),
+    )
 }
 pub(crate) async fn challenge(
     db: &mut SqliteConnection,
@@ -28,7 +35,20 @@ pub(crate) async fn challenge(
         "authorization_challenge:{}",
         review["review_digest"].as_str().context("digest")?
     );
-    let mut template = json!({"type":PURPOSE,"wallet_scid":wallet,"prepared_digest":review["review_digest"],"prior_snapshot_digest":review["prior_snapshot_digest"],"acknowledgements":review["required_acknowledgements"],"challenge":identity::nonce(),"exp":now+300});
+    let generation: i64 =
+        sqlx::query_scalar("SELECT CAST(value AS INTEGER) FROM ownership WHERE key='generation'")
+            .fetch_one(&mut *db)
+            .await?;
+    let mut template = json!({
+        "type": PURPOSE,
+        "wallet_scid": wallet,
+        "generation": generation,
+        "prepared_digest": review["review_digest"],
+        "prior_snapshot_digest": review["prior_snapshot_digest"],
+        "acknowledgements": review["required_acknowledgements"],
+        "challenge": identity::nonce(),
+        "exp": now + 300,
+    });
     sqlx::query("DELETE FROM settings WHERE key GLOB 'authorization_challenge:*' AND json_extract(value,'$.exp')<=?").bind(now).execute(&mut *db).await?;
     let stored:String=sqlx::query_scalar("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=settings.value RETURNING value")
  .bind(key).bind(template.to_string()).fetch_one(db).await?;
@@ -46,49 +66,66 @@ pub(crate) async fn verify(
     wallet: &str,
     req: &authoring::Confirmation,
 ) -> Result<Checked> {
+    let protected = required(db).await?;
     let Some(raw) = &req.proof else {
-        ensure!(
-            !required(db).await?,
-            "independent authorization confirmation required"
-        );
+        ensure!(!protected, OwnerConsentError::Required);
         return Ok(Checked::Local);
     };
-    let proof: Proof = serde_json::from_value(raw.clone())?;
-    let envelope = proof.envelope()?;
+    ensure!(protected, OwnerConsentError::Invalid);
+    let proof: Proof = serde_json::from_value(raw.clone())
+        .map_err(|_| anyhow::anyhow!(OwnerConsentError::Invalid))?;
+    let envelope = proof
+        .envelope()
+        .map_err(|_| anyhow::anyhow!(OwnerConsentError::Invalid))?;
     let actor = envelope["approver_id"]
         .as_str()
-        .context("missing approver")?;
-    let jti = envelope["jti"].as_str().context("missing jti")?;
+        .ok_or_else(|| anyhow::anyhow!(OwnerConsentError::Invalid))?;
+    let jti = envelope["jti"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!(OwnerConsentError::Invalid))?;
     ensure!(
-        identity::valid_request_id(jti)
+        actor == OWNER_ID
+            && identity::valid_request_id(jti)
             && envelope["type"] == PURPOSE
             && envelope["wallet_scid"] == wallet
             && envelope["prepared_digest"] == req.review_digest
             && envelope["acknowledgements"] == json!(req.acknowledgements),
-        "wrong decision purpose, wallet or change"
+        OwnerConsentError::Invalid
     );
-    let key: String = sqlx::query_scalar(
-        "SELECT profile_json FROM approvers WHERE approver_id=? AND revoked_at IS NULL",
-    )
-    .bind(actor)
-    .fetch_one(&mut *db)
-    .await?;
-    serde_json::from_str::<Approver>(&key)?.verify(&proof, PURPOSE, ACTION)?;
+    let key: String = sqlx::query_scalar("SELECT value FROM ownership WHERE key='owner_key'")
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!(OwnerConsentError::Unavailable))?;
+    serde_json::from_str::<Approver>(&key)?
+        .verify(&proof, PURPOSE, ACTION)
+        .map_err(|_| anyhow::anyhow!(OwnerConsentError::Invalid))?;
     let digest = hash(&envelope)?;
     let input = hash(&json!([req.change, req.confirm_delete]))?;
+    let generation: i64 =
+        sqlx::query_scalar("SELECT CAST(value AS INTEGER) FROM ownership WHERE key='generation'")
+            .fetch_one(&mut *db)
+            .await?;
+    ensure!(
+        envelope["generation"].as_i64() == Some(generation),
+        OwnerConsentError::StaleState
+    );
     let prior:Option<(String,String)>=sqlx::query_as("SELECT envelope_sha256,claims_json FROM decision_receipts WHERE approver_id=? AND jti=? AND expires_at>?").bind(actor).bind(jti).bind(identity::now()).fetch_optional(&mut *db).await?;
     if let Some((old, claims)) = prior {
         let claims: Value = serde_json::from_str(&claims)?;
         ensure!(
             old == digest && claims["input_digest"] == input && claims["action"] == ACTION,
-            "conflicting decision reuse"
+            OwnerConsentError::ReplayConflict
         );
         return Ok(Checked::Recovered(claims));
     }
-    let challenge: String = sqlx::query_scalar("DELETE FROM settings WHERE key=? RETURNING value")
-        .bind(format!("authorization_challenge:{}", req.review_digest))
-        .fetch_one(&mut *db)
-        .await?;
+    let challenge: Option<String> =
+        sqlx::query_scalar("DELETE FROM settings WHERE key=? RETURNING value")
+            .bind(format!("authorization_challenge:{}", req.review_digest))
+            .fetch_optional(&mut *db)
+            .await?;
+    let Some(challenge) = challenge else {
+        anyhow::bail!(OwnerConsentError::StaleState);
+    };
     let mut expected: Value = serde_json::from_str(&challenge)?;
     expected["approver_id"] = json!(actor);
     expected["jti"] = json!(jti);
@@ -97,10 +134,10 @@ pub(crate) async fn verify(
             && envelope["exp"]
                 .as_i64()
                 .is_some_and(|e| e > identity::now()),
-        "expired or changed authorization challenge"
+        OwnerConsentError::StaleState
     );
     Ok(Checked::Signed(
-        json!({"type":RECEIPT,"action":ACTION,"approver_id":actor,"decision_jti":jti,"decision_sha256":digest,"input_digest":input,"receipt_id":identity::nonce(),"decided_at":identity::now(),"prepared_digest":req.review_digest,"prior_snapshot_digest":envelope["prior_snapshot_digest"]}),
+        json!({"type":RECEIPT,"action":ACTION,"approver_id":actor,"decision_jti":jti,"decision_sha256":digest,"input_digest":input,"receipt_id":identity::nonce(),"decided_at":identity::now(),"prepared_digest":req.review_digest,"prior_snapshot_digest":envelope["prior_snapshot_digest"],"generation":generation}),
     ))
 }
 pub(crate) async fn reserve(

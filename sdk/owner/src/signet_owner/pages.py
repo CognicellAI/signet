@@ -36,6 +36,15 @@ def page(title: str, content: str, selected: str = "", *, signed_in: bool = True
 
 
 def form(action: str, csrf: str, content: str, submit: str, *, scope: str = "") -> str:
+    if action in {"confirm", "oauth", "connect-bearer", "add-account", "trust-network",
+                  "revoke-network", "delete-account", "install-pack", "listings", "approve", "narrow", "settings"}:
+        content += ('<details><summary>Protected wallet · sign this change</summary>'
+                    '<p>Review the details above. Prepare a challenge, then sign it on your trusted device '
+                    'with <code>signet wallet sign-consent --key PRIVATE_FILE --challenge -</code>. '
+                    'Paste only the resulting proof here. Keep your private key separate.</p>'
+                    '<button type="button" data-prepare-owner>Prepare challenge</button>'
+                    '<pre data-owner-challenge aria-live="polite"></pre>'
+                    + textarea("owner_proof", "Signed owner proof") + '</details>')
     return (
         f'<form method="post" action="/actions/{action}">'
         f'<input type="hidden" name="csrf" value="{e(csrf)}">{scope}{content}'
@@ -97,6 +106,10 @@ async def wallet_page(client: OwnerClient, csrf: str, did: str) -> str:
         ("Wallet DID", wallet["wallet_did"]), ("SCID", wallet["wallet_scid"]),
         ("A2A base URL", wallet["public_base_url"]), ("Installed operations", len(wallet["operations"])),
     ])
+    if wallet.get("protected") is False:
+        info = '<p role="alert">Unprotected wallet. Anyone with the local session token can grant authority.</p>' + info
+    elif wallet.get("protected") is True:
+        info = '<p>Protected wallet · Owner Key required for changes to authority.</p>' + info
     rows = "".join(
         f'<li><time>{e(row.get("occurred_utc", ""))}</time> {e(row["event_type"])} '
         f'{e(row.get("reason_code") or row["outcome"])}'

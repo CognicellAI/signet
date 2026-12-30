@@ -126,6 +126,42 @@ fn api_error(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
 
+const CONSENT_HEADER: &str = "x-signet-owner-proof";
+
+pub(super) fn extract_consent(
+    headers: &HeaderMap,
+) -> Result<Option<crate::decisions::Proof>, Response> {
+    let Some(raw) = headers.get(CONSENT_HEADER) else {
+        return Ok(None);
+    };
+    let Ok(s) = raw.to_str() else {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "invalid owner consent header",
+        ));
+    };
+    let Ok(proof) = serde_json::from_str::<crate::decisions::Proof>(s) else {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "invalid owner consent proof",
+        ));
+    };
+    Ok(Some(proof))
+}
+
+pub(super) fn consent_error(err: &anyhow::Error) -> Option<Response> {
+    let typed = err.downcast_ref::<crate::decisions::OwnerConsentError>()?;
+    let status = match typed {
+        crate::decisions::OwnerConsentError::Required
+        | crate::decisions::OwnerConsentError::Invalid => StatusCode::UNAUTHORIZED,
+        crate::decisions::OwnerConsentError::ReplayConflict
+        | crate::decisions::OwnerConsentError::StaleState => StatusCode::CONFLICT,
+        crate::decisions::OwnerConsentError::AccountInterrupted
+        | crate::decisions::OwnerConsentError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    Some(api_error(status, &typed.to_string()))
+}
+
 async fn guard(
     State(st): State<OwnerState>,
     mut req: Request<axum::body::Body>,
@@ -228,18 +264,29 @@ async fn get_wallet(State(st): State<OwnerState>) -> Response {
 
 async fn put_settings(
     State(st): State<OwnerState>,
-    Json(req): Json<UpdateSettingsRequest>,
+    headers: HeaderMap,
+    Json(raw): Json<Value>,
 ) -> Response {
-    match apply_settings(&st.service, req).await {
+    let consent = match extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let Ok(req) = serde_json::from_value::<UpdateSettingsRequest>(raw.clone()) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid wallet settings");
+    };
+    match apply_settings(&st.service, &raw, req, consent.as_ref()).await {
         Ok(settings) => Json(settings).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid wallet settings"),
+        Err(err) => consent_error(&err)
+            .unwrap_or_else(|| api_error(StatusCode::BAD_REQUEST, "invalid wallet settings")),
     }
 }
 
 async fn apply_settings(
     service: &WalletService,
+    raw: &Value,
     req: UpdateSettingsRequest,
-) -> anyhow::Result<crate::policy::WalletSettings> {
+    consent: Option<&crate::decisions::Proof>,
+) -> anyhow::Result<Value> {
     let previous = service.store.settings().await?.authorization;
     let mut next = previous.clone();
     if let Some(labels) = req.wallet_labels {
@@ -287,11 +334,12 @@ async fn apply_settings(
         });
     }
     service
-        .store
-        .update_settings_with_policy(
+        .update_settings_consented(
+            raw,
             req.public_base_url.as_deref(),
             req.agent_card_visibility,
             (next != previous).then_some((&previous, &next)),
+            consent,
         )
         .await
 }
@@ -314,10 +362,20 @@ async fn list_packs(State(st): State<OwnerState>) -> Response {
 
 async fn install_pack(
     State(st): State<OwnerState>,
+    headers: HeaderMap,
     axum::Extension(trace): axum::Extension<TraceContext>,
     Json(document): Json<crate::providers::declarative::document::Document>,
 ) -> Response {
+    let consent = match extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
     let result = async {
+        let digest =
+            crate::identity::sha256_hex(&crate::identity::canonical_json_bytes(&document.0)?);
+        if consent.is_none() && st.service.is_protected().await? {
+            anyhow::bail!(crate::decisions::OwnerConsentError::Required);
+        }
         let request: InstallPack = serde_json::from_value(document.0)?;
         let pack = request
             .bundle
@@ -327,18 +385,26 @@ async fn install_pack(
                 st.service.history_dir.as_deref(),
             )
             .await?;
-        st.service.install_pack(pack, trace).await
+        st.service
+            .install_pack_consented(pack, Some(digest), consent, trace)
+            .await
     }
     .await;
     match result {
         Ok(receipt) => Json(receipt).into_response(),
-        Err(e) if e.is::<crate::packs::InstallConflict>() => {
-            api_error(StatusCode::CONFLICT, &e.to_string())
+        Err(e) => {
+            if let Some(resp) = consent_error(&e) {
+                return resp;
+            }
+            if e.is::<crate::packs::InstallConflict>() {
+                api_error(StatusCode::CONFLICT, &e.to_string())
+            } else {
+                api_error(
+                    StatusCode::BAD_REQUEST,
+                    "pack verification or installation failed",
+                )
+            }
         }
-        Err(_) => api_error(
-            StatusCode::BAD_REQUEST,
-            "pack verification or installation failed",
-        ),
     }
 }
 
@@ -482,13 +548,18 @@ async fn confirm(
             Json(review).into_response()
         }
         Ok((false, review)) => (StatusCode::CONFLICT, Json(review)).into_response(),
-        Err(e) => (
-            StatusCode::CONFLICT,
-            Json(
-                json!({"diagnostic":authoring::Diagnostic::from_error(&e),"refresh_required":true}),
-            ),
-        )
-            .into_response(),
+        Err(e) => {
+            if let Some(resp) = consent_error(&e) {
+                return resp;
+            }
+            (
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"diagnostic":authoring::Diagnostic::from_error(&e),"refresh_required":true}),
+                ),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -611,11 +682,24 @@ async fn oauth_callback(
 
 async fn start_oauth(
     State(st): State<OwnerState>,
-    Json(setup): Json<crate::oauth::Connect>,
+    headers: HeaderMap,
+    Json(raw): Json<Value>,
 ) -> Response {
-    match st.oauth.start(&st.service.egress, setup).await {
-        Ok(url) => Json(json!({"authorization_url":url})).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "provider discovery failed"),
+    let consent = match extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let Ok(setup) = serde_json::from_value::<crate::oauth::Connect>(raw.clone()) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid OAuth setup");
+    };
+    match st
+        .service
+        .start_oauth_consented(&st.oauth, setup, &raw, consent.as_ref())
+        .await
+    {
+        Ok(value) => Json(value).into_response(),
+        Err(err) => consent_error(&err)
+            .unwrap_or_else(|| api_error(StatusCode::BAD_REQUEST, "provider discovery failed")),
     }
 }
 
@@ -627,19 +711,26 @@ async fn list_accounts(State(st): State<OwnerState>) -> Response {
 
 async fn connect_account(
     State(st): State<OwnerState>,
+    headers: HeaderMap,
     axum::Extension(trace): axum::Extension<TraceContext>,
     Json(req): Json<ConnectAccountRequest>,
 ) -> Response {
+    let consent = match extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
     match st
         .service
-        .connect_account_traced(req.handle, req.credential, &trace)
+        .connect_account_consented(req.handle, req.credential, consent.as_ref(), &trace)
         .await
     {
         Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
-        Err(_) => api_error(
-            StatusCode::BAD_REQUEST,
-            "wallet declined account connection",
-        ),
+        Err(err) => consent_error(&err).unwrap_or_else(|| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "wallet declined account connection",
+            )
+        }),
     }
 }
 
@@ -661,44 +752,67 @@ async fn preview_network(State(st): State<OwnerState>, Path(handle): Path<String
 
 async fn change_network(
     st: OwnerState,
+    headers: HeaderMap,
     handle: String,
     trace: TraceContext,
     id: Option<&str>,
 ) -> Response {
-    match st.service.change_network_trust(&handle, id, &trace).await {
-        Ok(()) => Json(json!({"network_approved":id.is_some()})).into_response(),
-        Err(_) => api_error(
-            StatusCode::CONFLICT,
-            "network change failed, review the connection again",
-        ),
+    let consent = match extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    match st
+        .service
+        .change_network_trust_consented(&handle, id, consent.as_ref(), &trace)
+        .await
+    {
+        Ok(value) => Json(value).into_response(),
+        Err(err) => consent_error(&err).unwrap_or_else(|| {
+            api_error(
+                StatusCode::CONFLICT,
+                "network change failed, review the connection again",
+            )
+        }),
     }
 }
 
 async fn trust_network(
     State(st): State<OwnerState>,
+    headers: HeaderMap,
     Path(handle): Path<String>,
     axum::Extension(trace): axum::Extension<TraceContext>,
     Json(review): Json<TrustReview>,
 ) -> Response {
-    change_network(st, handle, trace, Some(&review.review_id)).await
+    change_network(st, headers, handle, trace, Some(&review.review_id)).await
 }
 
 async fn revoke_network(
     State(st): State<OwnerState>,
+    headers: HeaderMap,
     Path(handle): Path<String>,
     axum::Extension(trace): axum::Extension<TraceContext>,
 ) -> Response {
-    change_network(st, handle, trace, None).await
+    change_network(st, headers, handle, trace, None).await
 }
 
 async fn delete_account(
     State(st): State<OwnerState>,
+    headers: HeaderMap,
     axum::Extension(trace): axum::Extension<TraceContext>,
     Path(handle): Path<String>,
 ) -> Response {
-    match st.service.disconnect_account_traced(&handle, &trace).await {
-        Ok(()) => Json(json!({ "deleted": handle })).into_response(),
-        Err(_) => api_error(StatusCode::NOT_FOUND, "unknown account handle"),
+    let consent = match extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    match st
+        .service
+        .disconnect_account_consented(&handle, consent.as_ref(), &trace)
+        .await
+    {
+        Ok(value) => Json(value).into_response(),
+        Err(err) => consent_error(&err)
+            .unwrap_or_else(|| api_error(StatusCode::NOT_FOUND, "unknown account handle")),
     }
 }
 
@@ -741,35 +855,27 @@ async fn list_operation_listings(
 
 async fn set_listings(
     State(st): State<OwnerState>,
+    headers: HeaderMap,
     Path(did): Path<String>,
     axum::Extension(trace): axum::Extension<TraceContext>,
     Json(req): Json<OperationListings>,
 ) -> Response {
+    let consent = match extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
     match st
         .service
-        .store
-        .set_operation_listings(&did, &req.operations, &st.service.registry())
+        .set_operation_listings_consented(&did, &req.operations, consent.as_ref(), &trace)
         .await
     {
-        Ok(()) => {
-            st.service.telemetry.emit_event(
-                &trace,
-                ConnectionEventDraft {
-                    category: "agent",
-                    event_type: "agent.operation_listings_updated",
-                    surface: Some("owner"),
-                    outcome: "ok",
-                    agent_did: Some(did),
-                    decision: Some("updated".into()),
-                    ..Default::default()
-                },
-            );
-            Json(json!({"operations":req.operations})).into_response()
-        }
-        Err(_) => api_error(
-            StatusCode::BAD_REQUEST,
-            "inactive pairing or invalid operation listing",
-        ),
+        Ok(value) => Json(value).into_response(),
+        Err(err) => consent_error(&err).unwrap_or_else(|| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "inactive pairing or invalid operation listing",
+            )
+        }),
     }
 }
 
@@ -790,12 +896,22 @@ async fn inspect_connect(
 
 async fn confirm_connect(
     State(st): State<OwnerState>,
+    headers: HeaderMap,
     axum::Extension(trace): axum::Extension<TraceContext>,
     Json(req): Json<SignedConnectRequest>,
 ) -> Response {
-    match st.service.confirm_connect_traced(&req, &trace).await {
+    let consent = match extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    match st
+        .service
+        .confirm_connect_consented(&req, consent.as_ref(), &trace)
+        .await
+    {
         Ok(confirmed) => (StatusCode::CREATED, Json(confirmed)).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "connect confirmation failed"),
+        Err(err) => consent_error(&err)
+            .unwrap_or_else(|| api_error(StatusCode::BAD_REQUEST, "connect confirmation failed")),
     }
 }
 
@@ -933,32 +1049,162 @@ fn owner_decision_response(task: TaskRecord, receipt: Value) -> Response {
     Json(response).into_response()
 }
 
-async fn approve_task(
+async fn owner_status(State(st): State<OwnerState>) -> Response {
+    let Ok(protected) = st.service.pack_store.protected().await else {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ownership state unavailable",
+        );
+    };
+    let payload = if protected {
+        let Ok(generation) = st.service.pack_store.generation().await else {
+            return api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ownership state unavailable",
+            );
+        };
+        let Ok(key) = st.service.pack_store.owner_key().await else {
+            return api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ownership state unavailable",
+            );
+        };
+        let state_digest = st.service.pack_store.owner_state_digest().await.ok();
+        json!({
+            "protected": true,
+            "generation": generation,
+            "wallet_scid": st.service.store.wallet_scid(),
+            "state_digest": state_digest,
+            "owner_key": key,
+        })
+    } else {
+        json!({"protected": false, "wallet_scid": st.service.store.wallet_scid()})
+    };
+    Json(payload).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerChallengeRequest {
+    action: String,
+    #[serde(default)]
+    input: Option<Value>,
+    #[serde(default)]
+    input_digest: Option<String>,
+}
+
+async fn owner_challenge(
     State(st): State<OwnerState>,
-    axum::Extension(trace): axum::Extension<TraceContext>,
-    Path(id): Path<String>,
-    Json(ReviewedJson(approval)): Json<ReviewedJson<TaskApproval>>,
+    Json(ReviewedJson(req)): Json<ReviewedJson<OwnerChallengeRequest>>,
 ) -> Response {
+    const ACTIONS: &[&str] = &[
+        "pack.install",
+        "settings.update",
+        "account.connect",
+        "account.disconnect",
+        "account.network",
+        "oauth.start",
+        "connect.confirm",
+        "agent.listings",
+        "approver.enroll",
+        "approver.remove",
+        "bridge_token.issue",
+        "task.approve_jit",
+        "task.approve_step_up",
+    ];
+    if !ACTIONS.contains(&req.action.as_str()) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "unsupported owner challenge action",
+        );
+    }
+    let digest = if let Some(d) = req.input_digest {
+        if req.input.is_some() {
+            return api_error(StatusCode::BAD_REQUEST, "choose input or input_digest");
+        }
+        d
+    } else {
+        let Some(input) = req.input else {
+            return api_error(StatusCode::BAD_REQUEST, "supply input or input_digest");
+        };
+        {
+            let input = if req.action == "approver.enroll" {
+                let Ok(key) = serde_json::from_value::<crate::decisions::Approver>(input) else {
+                    return api_error(StatusCode::BAD_REQUEST, "invalid approver");
+                };
+                if key.validate().is_err() {
+                    return api_error(StatusCode::BAD_REQUEST, "invalid approver authority");
+                }
+                serde_json::to_value(key).expect("serializable approver")
+            } else {
+                input
+            };
+            let Ok(bytes) = crate::identity::canonical_json_bytes(&input) else {
+                return api_error(StatusCode::BAD_REQUEST, "invalid canonical input");
+            };
+            crate::identity::sha256_hex(&bytes)
+        }
+    };
     match st
         .service
-        .local_task(Action::Approve, &id, approval, &trace)
+        .pack_store
+        .allocate_owner_challenge(&req.action, &digest)
+        .await
+    {
+        Ok(challenge) => Json(json!({"challenge": challenge})).into_response(),
+        Err(err) => consent_error(&err).unwrap_or_else(|| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "unable to allocate owner challenge",
+            )
+        }),
+    }
+}
+
+async fn approve_task(
+    State(st): State<OwnerState>,
+    headers: HeaderMap,
+    axum::Extension(trace): axum::Extension<TraceContext>,
+    Path(id): Path<String>,
+    Json(ReviewedJson(raw_approval)): Json<ReviewedJson<Value>>,
+) -> Response {
+    let consent = match extract_consent(&headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let Ok(approval) = serde_json::from_value::<TaskApproval>(raw_approval.clone()) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid approval");
+    };
+    match st
+        .service
+        .approve_task_consented(&id, approval, &raw_approval, consent, &trace)
         .await
     {
         Ok((task, receipt)) => owner_decision_response(task, receipt),
-        Err(err) if err.is::<crate::policy::AuthZenUnavailable>() => api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            &crate::policy::AuthZenUnavailable.to_string(),
-        ),
-        Err(err) if err.is::<crate::policy::PolicyDenied>() => {
-            api_error(StatusCode::FORBIDDEN, &err.to_string())
+        Err(err) => {
+            if let Some(resp) = consent_error(&err) {
+                return resp;
+            }
+            if err.is::<crate::policy::AuthZenUnavailable>() {
+                api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &crate::policy::AuthZenUnavailable.to_string(),
+                )
+            } else if err.is::<crate::policy::PolicyDenied>() {
+                api_error(StatusCode::FORBIDDEN, &err.to_string())
+            } else if err.is::<StandingGrantOverrides>() {
+                api_error(StatusCode::BAD_REQUEST, &StandingGrantOverrides.to_string())
+            } else if err.downcast_ref::<crate::decisions::DecisionError>()
+                == Some(&crate::decisions::DecisionError::Conflict)
+            {
+                api_error(StatusCode::CONFLICT, "replayed_jti_mismatch")
+            } else {
+                api_error(
+                    StatusCode::BAD_REQUEST,
+                    "task approval expired, revoked, or credential mismatched",
+                )
+            }
         }
-        Err(err) if err.is::<StandingGrantOverrides>() => {
-            api_error(StatusCode::BAD_REQUEST, &StandingGrantOverrides.to_string())
-        }
-        Err(_) => api_error(
-            StatusCode::BAD_REQUEST,
-            "task approval expired, revoked, or credential mismatched",
-        ),
     }
 }
 
@@ -1035,6 +1281,8 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
     };
     let api: Router<OwnerState> = Router::new()
         .route("/wallet", get(get_wallet))
+        .route("/owner", get(owner_status))
+        .route("/owner/challenge", post(owner_challenge))
         .route("/approvers", get(bridge::approvers).post(bridge::enroll))
         .route("/approvers/{id}", delete(bridge::remove_approver))
         .route("/bridge-tokens", get(bridge::list).post(bridge::issue))

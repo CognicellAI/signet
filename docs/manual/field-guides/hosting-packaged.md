@@ -9,7 +9,8 @@ Install Signet, curl 8.4 or newer, and Python 3, then create a private passphras
 ~~~sh
 umask 077
 openssl rand -base64 32 > wallet-passphrase
-scripts/first-run.sh --domain wallet.example.org --expose caddy \
+signet wallet generate-owner-key --private-out signer.jwk --public-out owner.json
+scripts/first-run.sh --owner-key ./owner.json --domain wallet.example.org --expose caddy \
   --dir ./wallet-state --passphrase-file ./wallet-passphrase
 ~~~
 
@@ -30,11 +31,11 @@ docker compose -f packaging/sidecars/compose.yaml \
   -f packaging/sidecars/caddy/compose.yaml up
 ~~~
 
-**Kubernetes.** Download [the 0.3.1 chart](https://github.com/CognicellAI/signet/releases/download/v0.3.1/signet-0.3.1.tgz) and verify it against the release checksums. The release package pins the wallet image digest. If you use `packaging/helm/signet` from source instead, supply the immutable image reference with `--set-string image="$IMAGE"`. The chart initializes one wallet on a persistent volume. It refuses to initialize over existing state. Supply an existing Secret with a `passphrase` key and encrypted storage appropriate for the deployment. Pod access grants local owner-plane access; restrict exec, sidecar injection, and Secret/PVC reads accordingly. The chart requests `fsGroupChangePolicy: OnRootMismatch` to preserve the wallet directory's owner-only permissions across restarts; confirm your storage driver honors this policy and preserves mode 0700.
+**Kubernetes.** Download [the 0.3.1 chart](https://github.com/CognicellAI/signet/releases/download/v0.3.1/signet-0.3.1.tgz) and verify it against the release checksums. The release package pins the wallet image digest. If you use `packaging/helm/signet` from source instead, supply the immutable image reference with `--set-string image="$IMAGE"`. The chart initializes one wallet on a persistent volume. It refuses to initialize over existing state. For a new wallet on the source chart, include the public enrollment document from the first-run example alongside the passphrase. Keep `signer.jwk` on the trusted signing machine, outside the cluster. Changing the Secret does not rotate an existing owner. Use encrypted storage. Pod access grants local owner-plane access; restrict exec, sidecar injection, and Secret/PVC reads accordingly. The chart requests `fsGroupChangePolicy: OnRootMismatch` to preserve the wallet directory's owner-only permissions across restarts; confirm your storage driver honors this policy and preserves mode 0700.
 
 ~~~sh
-kubectl create secret generic wallet-pass --from-file=passphrase=./wallet-passphrase
-helm upgrade --install wallet ./signet-0.3.1.tgz \
+kubectl create secret generic wallet-pass --from-file=passphrase=./wallet-passphrase --from-file=owner.json=./owner.json
+helm upgrade --install wallet packaging/helm/signet --set-string image="$IMAGE" \
   --set publicHost=wallet.example.org --set passphraseSecret=wallet-pass
 ~~~
 

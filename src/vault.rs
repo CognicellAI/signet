@@ -207,6 +207,46 @@ pub struct Vault {
     pub development: bool,
     pub identity: Option<crate::identity::LocalIdentity>,
     pub credentials: BTreeMap<String, Credential>,
+    /// Sealed owner-authority binding (Proposal 34). Cross-checked against the
+    /// policy database at every unlock so stripping or rolling back the
+    /// unencrypted ownership rows fails closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ownership: Option<OwnershipBinding>,
+    /// Only an explicit disposable-wallet choice permits unsigned operation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unprotected: bool,
+}
+
+/// Tamper-evident summary of the wallet's owner-authority state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnershipBinding {
+    pub protected: bool,
+    pub owner_key_sha256: String,
+    pub owner_key_json: String,
+    pub generation: i64,
+}
+
+// Deliberately contains no account data. A marker surviving a crash requires
+// the same offline authority reset as an interrupted ownership change.
+pub(crate) const ACCOUNT_PENDING: &str = "account-change.pending";
+
+pub(crate) fn check_account_change(dir: &Path) -> Result<()> {
+    ensure!(
+        !dir.join(ACCOUNT_PENDING).try_exists()?,
+        crate::decisions::OwnerConsentError::AccountInterrupted
+    );
+    Ok(())
+}
+
+pub(crate) fn begin_account_change(dir: &Path) -> Result<()> {
+    crate::transfer::private_write(&dir.join(ACCOUNT_PENDING), b"pending\n", false)
+}
+
+pub(crate) fn finish_account_change(dir: &Path) -> Result<()> {
+    fs::remove_file(dir.join(ACCOUNT_PENDING))?;
+    fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 impl Vault {
@@ -245,6 +285,42 @@ impl Vault {
     pub fn save(&self, path: &Path, pass: &SecretString, create: bool) -> Result<()> {
         let bytes = self.encrypt_bytes(pass)?;
         Self::write_encrypted(path, &bytes, create)
+    }
+
+    pub fn staged_path(path: &Path) -> std::path::PathBuf {
+        path.with_extension("age.staged")
+    }
+
+    pub fn stage_ownership(
+        &self,
+        path: &Path,
+        pass: &SecretString,
+        binding: OwnershipBinding,
+    ) -> Result<()> {
+        let mut staged = Self {
+            development: self.development,
+            identity: self.identity.clone(),
+            credentials: self.credentials.clone(),
+            ownership: Some(binding),
+            unprotected: false,
+        };
+        let bytes = staged.encrypt_bytes(pass)?;
+        staged.ownership = None;
+        Self::write_encrypted(&Self::staged_path(path), &bytes, false)
+    }
+
+    pub fn commit_staged_ownership(path: &Path) -> Result<()> {
+        let staged = Self::staged_path(path);
+        fs::rename(&staged, path)?;
+        set_owner_only_file(path)?;
+        if let Some(dir) = path.parent() {
+            fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
+    }
+
+    pub fn abort_staged_ownership(path: &Path) {
+        let _ = fs::remove_file(Self::staged_path(path));
     }
 
     pub fn insert(&mut self, id: String, mut value: Credential) -> Result<()> {

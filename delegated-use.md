@@ -103,3 +103,9 @@ Run `cargo test --test wallet standing_` for signed consent, replay, grant-only 
 ## Untrusted coordination conformance
 
 Follow the [signed decision contract](docs/contracts/signed-decisions.md). Run the [bridge cases](tests/support/bridge.rs) for scoped access, live stream withdrawal, authenticated display, key and policy changes, interrupted dispatch, identical retry, exposure, restore and both transfer modes. The collector case in [wallet tests](tests/wallet.rs) checks token, proof, receipt and artifact exclusion.
+
+## Protected owner conformance
+
+A protected local session may inspect, prepare, simulate, deny and revoke. It cannot grant authority or approve a task on its own. The [owner signing contract](docs/contracts/signed-decisions.md#protected-wallets) distinguishes owner changes from delegated task approval. A relay never receives an Owner Key or a local session token.
+
+Run `cargo test --locked --test wallet owner_protection` and `cargo test --locked --test owner_cli owner_enrollment`. In the [owner SDK tests](sdk/owner/tests/test_live.py), run `test_protected_owner_journey` with SIGNET_BIN set to the built executable. The disposable fixture uses local signing and synthetic credentials. Check refusal before signing, usage after approval and denial, revocation before exhaustion and JIT consent. Independent sandbox reconciliation remains a separate acceptance check.

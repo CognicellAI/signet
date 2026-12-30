@@ -628,6 +628,7 @@
             detail(el("impact"),"Independent signing challenge",result.authorization_challenge);
             const proof = node("textarea");
             proof.id = "decision-proof";
+            proof.dataset.consent = "owner";
             const label = node("label","Signed authorization proof from enrolled approver");
             label.append(proof);
             el("impact").append(label);

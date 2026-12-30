@@ -54,6 +54,7 @@ pub async fn send(
     method: reqwest::Method,
     path: &str,
     body: Option<&serde_json::Value>,
+    owner_proof: Option<&str>,
 ) -> Result<serde_json::Value> {
     use anyhow::Context;
     use http_body_util::{BodyExt, Full, Limited};
@@ -75,13 +76,16 @@ pub async fn send(
         .map(serde_json::to_vec)
         .transpose()?
         .unwrap_or_default();
-    let req = Request::builder()
+    let mut builder = Request::builder()
         .method(method)
         .uri(format!("/api/v1{path}"))
         .header("host", "127.0.0.1:8091")
         .header("authorization", format!("Bearer {token}"))
-        .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(data)))?;
+        .header("content-type", "application/json");
+    if let Some(proof) = owner_proof {
+        builder = builder.header("x-signet-owner-proof", proof);
+    }
+    let req = builder.body(Full::new(Bytes::from(data)))?;
     let res = sender.send_request(req).await?;
     let status = res.status();
     let bytes = Limited::new(res.into_body(), 16 * 1024 * 1024)

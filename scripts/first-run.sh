@@ -9,11 +9,12 @@ host=
 wallet=
 pass=
 usage() {
-  echo "Usage: $0 [--existing] --domain HOST --dir WALLET_DIR --passphrase-file FILE [--expose caddy|tailscale|cloudflared]" >&2
+  echo "Usage: $0 [--existing | --owner-key FILE] --domain HOST --dir WALLET_DIR --passphrase-file FILE [--expose caddy|tailscale|cloudflared]" >&2
   exit 2
 }
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --owner-key) [ "$#" -ge 2 ] || usage; owner_key=$2; shift 2 ;;
     --existing) mode=existing; shift ;;
     --domain) [ "$#" -ge 2 ] || usage; host=$2; shift 2 ;;
     --dir) [ "$#" -ge 2 ] || usage; wallet=$2; shift 2 ;;
@@ -94,7 +95,8 @@ CADDY
   caddy validate --config "$state/Caddyfile" --adapter caddyfile
 fi
 if [ "$mode" = new ]; then
-  signet --dir "$wallet" --passphrase-file "$pass" wallet create --address "https://$host" --service-url "https://$host/a2a"
+  [ -n "${owner_key:-}" ] || usage
+  signet --dir "$wallet" --passphrase-file "$pass" wallet create --owner-key "$owner_key" --address "https://$host" --service-url "https://$host/a2a"
 fi
 signet --dir "$wallet" --passphrase-file "$pass" wallet start --listen 127.0.0.1:8090 --owner 127.0.0.1:8091 --public-url "https://$host" --allowed-host "$host,127.0.0.1:8090" &
 wallet_pid=$!

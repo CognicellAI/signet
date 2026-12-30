@@ -8,7 +8,7 @@ The wallet enforces authority. An enrolled key supplies consent. A bridge can ob
 
 1. Stop the wallet and make an encrypted backup. The first open adds [bridge tables](../../migrations/002_bridge.sql) to schema 21 in a transaction. Older incompatible databases remain refused. Avoid downgrading an enrolled wallet. Older exporters cannot scrub bridge state. On rollback fence the old instance, restore the safe backup and review grants and keys before enabling use.
 2. Keep the existing owner listener on loopback. Run the bridge under a separate unprivileged OS user with no wallet group, inherited secrets, shared writable executable, process inspection privileges or wallet volume. Keep the wallet directory mode 0700 and secrets 0600. Share only the loopback network if using separate containers. As the bridge user, verify that the wallet path cannot be traversed and reads of owner.token, wallet.age, policy.sqlite, signing keys and configuration fail. Stop deployment if any read succeeds.
-3. Use the owner token locally to enroll the approver and issue a transport token. Deliver only the latter to the bridge through its private secret store. Existing integrations configured with owner.token remain privileged. Rotate by issuing a replacement, switching clients and revoking the old token. Verify the old token returns 401 and the replacement cannot access accounts.
+3. Use the local session to prepare enrollment and transport issuance. On a protected wallet the owner signs each change separately. Deliver only the latter to the bridge through its private secret store. Existing integrations configured with owner.token remain privileged. Rotate by issuing a replacement, switching clients and revoking the old token. Verify the old token returns 401 and the replacement cannot access accounts.
 4. Pin the wallet SCID and validated DID history independently at enrollment. Keep the approver private key off the relay. On disconnect revoke its token locally. Revoke the approver separately if consent authority should end. Already signed instructions can be carried by another authorized relay until they expire.
 
 ## Loopback API
@@ -49,3 +49,40 @@ The writer records the command identity with the transition before dispatch. The
 A receipt proves a wallet observation. Reconcile outcome_unknown with the provider before a new request. Revocation stops new uses and cannot recall outstanding capabilities. Backup and handoff retain enrolled keys and bounded receipts, discard bridge tokens and reviews, and require new transport credentials. Ordinary restore revokes grants. Planned handoff fences the source and preserves usage. Verify historical receipts against the matching verified log prefix after a key change.
 
 Run `cargo test --locked --all-features --test wallet policies::bridge` and the existing portability and collector tests before connecting a coordinator.
+
+## Protected wallets
+
+Start with a disposable directory. Run the first command on a trusted signing device. Transfer only the signed public document to the wallet host. Use a different private key from the wallet DID, caller and task approver keys.
+
+```sh
+signet wallet generate-owner-key --private-out owner-private.jwk --public-out owner-public.json
+signet --dir ./wallet wallet create --address https://wallet.example.org --owner-key owner-public.json
+signet --dir ./wallet wallet start
+```
+
+Check the wallet DID and key fingerprint. The public document includes a possession proof over the enrollment type and key. This proves control when the document was generated. Authenticate its source separately. The enrolled signer must remain inaccessible to anyone who can read the session token. On a trusted CLI host, pass `--owner-sign-key` explicitly for the action being reviewed. Do not export a signing key path into an agent environment.
+
+In the local companion, review the action, choose **Protected wallet**, then **Prepare challenge**. For a grant or policy use the authorization review. Transfer the challenge to the signing device and sign the reviewed challenge file.
+
+```sh
+signet wallet sign-consent --key owner-private.jwk --challenge challenge.json
+```
+
+Return the proof to the original form and submit once. A digest cannot explain a change. Use a trusted review client and decline any challenge whose source or contents you cannot independently establish. The companion currently relies on the review displayed on that client. It has no built-in passkey registration ceremony.
+
+| Operation | Contract |
+|---|---|
+| Administrative change | POST /api/v1/owner/challenge with action and exact input. Return the proof in X-Signet-Owner-Proof on the mutation. The wallet binds action, input digest, prior state, SCID, generation, challenge and expiry. |
+| Prepared grant or policy | Sign the authorization_challenge from prepare with the exact acknowledgements. Return proof in the confirmation body. |
+| Pending task | Use the signed task review for an existing grant when available. Only the owner can approve JIT or grant creation. A delegated approver cannot change limits. |
+| Retry | Preserve the exact signed decision. Reuse with altered input fails. One-time secrets are omitted from stored receipts. If bridge token delivery was lost, revoke it before issuing another. |
+
+Stop the wallet and back it up before recovery. Existing wallets without an explicit protection decision also require this step. Use a new public document and the existing wallet passphrase.
+
+```sh
+signet --dir ./wallet wallet reset-owner --owner-key replacement-public.json --yes
+```
+
+Recovery invalidates grants, approvers, bridge tokens, pending reviews and listings. Inspect the exposure deadline for already issued capabilities. Re-establish only the access still needed. Restoring an entire older snapshot can restore earlier authority. Keep old instances fenced.
+
+For a disposable test only, choose `--unprotected` at creation. That session can change authority without signing. The independent `--development` option controls example pack admission.

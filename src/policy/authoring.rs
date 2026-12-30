@@ -425,15 +425,6 @@ impl AuthoringStore for SqlitePolicyStore {
 }
 
 impl SqlitePolicyStore {
-    // Fence account-handle reuse even if the replacement has the same provider.
-    pub(crate) async fn invalidate_reviews(&self) -> Result<()> {
-        sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES('owner_change_sequence',?)")
-            .bind(identity::nonce())
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
     async fn project(
         &self,
         tx: &mut Tx<'_>,

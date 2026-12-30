@@ -38,7 +38,7 @@ spec:
                 test "$(cat /data/origin)" = "$PUBLIC_HOST"
               else
                 test ! -e /data/wallet
-                signet --dir /data/wallet --passphrase-file /private/passphrase wallet create --address "https://$PUBLIC_HOST" --service-url "https://$PUBLIC_HOST/a2a"
+                signet --dir /data/wallet --passphrase-file /private/passphrase wallet create --owner-key /bootstrap/owner.json --address "https://$PUBLIC_HOST" --service-url "https://$PUBLIC_HOST/a2a"
                 echo "$PUBLIC_HOST" > /data/origin
               fi
           env:

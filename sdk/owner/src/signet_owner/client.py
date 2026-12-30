@@ -1,6 +1,7 @@
 """Async client for the loopback Owner Control API."""
 
 import asyncio
+from copy import copy
 import hashlib
 import time
 import json
@@ -52,6 +53,13 @@ def segment(value: str) -> str:
     if not value or value in {".", ".."} or any(ord(c) < 32 for c in value):
         raise ValueError("Invalid path identifier")
     return quote(value, safe="")
+
+
+class PreparedConsent(Exception):
+    """Interrupt form submission before sending any mutation."""
+
+    def __init__(self, challenge: dict):
+        self.challenge = challenge
 
 
 class OwnerClient:
@@ -123,12 +131,62 @@ class OwnerClient:
             pass
         raise failure
 
+    _prepare_only = False
+    _proof: dict | None = None
+
+    def with_consent(self, *, prepare_only: bool = False, proof: dict | None = None) -> "OwnerClient":
+        """Scope proof handling to one form submission, never the shared session."""
+        scoped = copy(self)
+        scoped._prepare_only = prepare_only
+        scoped._proof = proof
+        return scoped
+
+    async def _prepare_consent(self, method: str, path: str, body: Any) -> None:
+        from urllib.parse import unquote
+
+        parts = path.split("/")
+        action = {
+            "accounts": "account.connect", "settings": "settings.update",
+            "packs": "pack.install", "connect/confirm": "connect.confirm",
+            "oauth/start": "oauth.start",
+        }.get(path)
+        payload = body
+        if action is None:
+            identifier = unquote(parts[1]) if len(parts) > 1 else ""
+            if parts[0] == "agents" and parts[-1] == "operation-listings":
+                action, payload = "agent.listings", {"did": identifier, **body}
+            elif parts[0] == "accounts" and parts[-1] == "network" and len(parts) == 3:
+                action = "account.network"
+                payload = {"handle": identifier, "review_id": (body or {}).get("review_id")}
+            elif parts[0] == "accounts" and len(parts) == 2 and method == "DELETE":
+                action, payload = "account.disconnect", {"handle": identifier}
+            elif parts[0] == "tasks" and parts[-1] == "approve":
+                pending = await self.tasks(state="TASK_STATE_AUTH_REQUIRED")
+                task = next((t for t in pending if t["id"] == identifier), None)
+                if task is None:
+                    raise ValueError("Task is no longer awaiting approval")
+                if task.get("grant_id") and task.get("approval_request_jws"):
+                    raise PreparedConsent({"approval_request_jws": task["approval_request_jws"]})
+                action = "task.approve_step_up" if task.get("grant_id") else "task.approve_jit"
+                payload = {"task_id": identifier, "approval": body}
+            else:
+                raise ValueError("This action does not support a signing challenge.")
+        challenge = await self.with_consent()._json("POST", "owner/challenge",
+                                                     body={"action": action, "input": payload})
+        raise PreparedConsent(challenge)
+
     async def _request(
         self, method: str, path: str, *, body: m.Document | list[m.GrantRebind] | None = None,
         params: dict[str, str] | None = None,
     ) -> httpx.Response:
+        headers = self._headers()
+        if method != "GET":
+            if self._prepare_only:
+                await self._prepare_consent(method, path, body)
+            if self._proof is not None:
+                headers["x-signet-owner-proof"] = json.dumps(self._proof, separators=(",", ":"))
         response = await self._http.request(
-            method, f"/api/v1/{path}", headers=self._headers(), json=body, params=params,
+            method, f"/api/v1/{path}", headers=headers, json=body, params=params,
         )
         await self._check(response)
         return response

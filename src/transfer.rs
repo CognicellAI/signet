@@ -99,6 +99,7 @@ pub async fn export(dir: &Path, output: &Path, pass: &SecretString, handoff: boo
         None,
     )
     .await?;
+    crate::runtime::verify_ownership_binding(dir, &store, &audit_vault).await?;
     check(&store.pool).await?;
     store.validate_policy_restore().await?;
     let temp = tempfile::tempdir_in(dir)?;
@@ -235,6 +236,7 @@ pub async fn restore(dir: &Path, input: &Path, pass: &SecretString, resume: bool
         None,
     )
     .await?;
+    crate::runtime::verify_ownership_binding(path, &store, &audit_vault).await?;
     check(&store.pool).await?;
     store.restore_manifests().await?;
     store.validate_policy_restore().await?;

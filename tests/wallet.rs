@@ -83,6 +83,7 @@ async fn init_empty_wallet_dir(dir: &Path, address: &str, p256: bool) -> Result<
         LocalIdentity::create_with_service(address, p256, Some("http://127.0.0.1:8090/a2a"), None)
             .await?;
     Vault {
+        unprotected: true,
         identity: Some(id.clone()),
         ..Default::default()
     }
@@ -3317,3 +3318,885 @@ mod packs;
 
 #[path = "support/playground.rs"]
 mod playground;
+// ---------------------------------------------------------------------------
+// Proposal 34 — one owner, clear signing and vault-backed recovery
+// ---------------------------------------------------------------------------
+mod owner_protection {
+    use super::*;
+    use anyhow::Context as _;
+    use ed25519_dalek::{Signer, SigningKey};
+    use rand::rngs::OsRng;
+
+    const OWNER_ADMIN: &str = "signet.owner.admin.v1";
+    const CONFIRM: &str = "signet.authorization.confirm.v1";
+
+    fn owner_key() -> SigningKey {
+        let mut secret = [0u8; 32];
+        use rand::RngCore;
+        OsRng.fill_bytes(&mut secret);
+        SigningKey::from_bytes(&secret)
+    }
+
+    fn owner_key_input(key: &SigningKey) -> String {
+        let x = B64.encode(key.verifying_key().as_bytes());
+        let mut doc =
+            json!({"profile":"ed25519","public_key_jwk":{"kty":"OKP","crv":"Ed25519","x":x}});
+        let typ = "signet.owner.enroll.v1";
+        doc["proof"] = json!({"jws": owner_sign(key,typ,&json!({"type":typ,"key":doc}))});
+        doc.to_string()
+    }
+
+    fn owner_sign(key: &SigningKey, typ: &str, payload: &Value) -> String {
+        let header = B64.encode(json!({"alg":"EdDSA","typ":typ,"kid":"owner"}).to_string());
+        let body = B64.encode(serde_json::to_string(payload).unwrap());
+        let sig = key.sign(format!("{header}.{body}").as_bytes());
+        format!("{header}.{body}.{}", B64.encode(sig.to_bytes()))
+    }
+
+    async fn admin_envelope(
+        client: &reqwest::Client,
+        base: &str,
+        bearer: &str,
+        action: &str,
+        input: &Value,
+    ) -> Result<Value> {
+        let response: Value = client
+            .post(format!("{base}/owner/challenge"))
+            .header("Authorization", bearer)
+            .json(&json!({"action":action,"input":input}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let mut e = response["challenge"].clone();
+        e["jti"] = json!(identity::nonce());
+        e["approver_id"] = json!("owner");
+        Ok(e)
+    }
+
+    fn consent_header(key: &SigningKey, envelope: &Value) -> String {
+        serde_json::to_string(&json!({"jws": owner_sign(key, OWNER_ADMIN, envelope)})).unwrap()
+    }
+
+    struct Protected {
+        dir: tempfile::TempDir,
+        service: Arc<WalletService>,
+        generation: i64,
+    }
+
+    async fn protected_wallet(key: &SigningKey) -> Result<Protected> {
+        let dir = tempdir()?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+        }
+        let id = init_empty_wallet_dir(dir.path(), "https://wallet.example", false).await?;
+        install_examples(dir.path(), &id, &["s3"]).await?;
+        let enrolled =
+            signet_core::runtime::enroll_initial_owner(dir.path(), pass(), &owner_key_input(key))
+                .await?;
+        let service = runtime::open(dir.path(), pass(), None).await?;
+        let generation = enrolled["generation"].as_i64().context("generation")?;
+        Ok(Protected {
+            dir,
+            service,
+            generation,
+        })
+    }
+
+    /// Start the Owner API on an ephemeral port with an explicit shutdown so a
+    /// test can release the single-writer lock before offline recovery.
+    async fn spawn_closable(
+        service: Arc<WalletService>,
+    ) -> Result<(
+        String,
+        reqwest::Client,
+        String,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    )> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let router = owner::router(service.clone(), addr);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+        });
+        Ok((
+            format!("http://{addr}/api/v1"),
+            reqwest::Client::new(),
+            String::new(),
+            shutdown_tx,
+            server,
+        ))
+    }
+
+    // Seed only the state needed before authorization. No provider or signer is
+    // available to the HTTP client. Recovery must also handle persisted tasks.
+    async fn pending_authority(p: &Protected) -> Result<sqlx::SqlitePool> {
+        let db = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(p.dir.path().join("policy.sqlite")),
+        )
+        .await?;
+        sqlx::query("INSERT INTO grants(id,wallet_scid,agent_did,credential_handle,op,target_json,budget_unit,permit_source,permit_digest,created_at,updated_at)
+            VALUES('standing',?,'agent','test','op','{}','calls','','',unixepoch(),unixepoch())")
+            .bind(p.service.store.wallet_scid()).execute(&db).await?;
+        for (id, grant) in [("jit", None), ("step", Some("standing"))] {
+            sqlx::query("INSERT INTO tasks(id,context_id,iss,request_id,canonical_request_digest,wallet_scid,state,action,payload_json,grant_id,agent_version,expires_at,created_at,updated_at)
+                VALUES(?,'ctx','agent',?,'digest',?,?,'invoke','{}',?,'1',unixepoch()+3600,unixepoch(),unixepoch())")
+                .bind(id).bind(id).bind(p.service.store.wallet_scid()).bind(STATE_AUTH_REQUIRED).bind(grant).execute(&db).await?;
+        }
+        Ok(db)
+    }
+
+    #[tokio::test]
+    async fn session_cannot_expand_authority_or_approve_pending_tasks() -> Result<()> {
+        use reqwest::Method;
+        let p = protected_wallet(&owner_key()).await?;
+        let db = pending_authority(&p).await?;
+        let (base, client, _, _shutdown, _server) = spawn_closable(p.service.clone()).await?;
+        let session = &p.service.owner_token;
+        let status = || {
+            client
+                .get(format!("{base}/owner"))
+                .bearer_auth(session)
+                .send()
+        };
+        let before: Value = status().await?.error_for_status()?.json().await?;
+        assert!(before["state_digest"].is_string());
+        let unknown = client
+            .post(format!("{base}/tasks/unknown/approve"))
+            .bearer_auth(session)
+            .json(&json!({}))
+            .send()
+            .await?;
+        assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+        let delegate = owner_key();
+        for (method, path, body) in [
+            (
+                Method::POST,
+                "/approvers",
+                json!({"approver_id":"delegate","profile":"ed25519","public_key_jwk":{"kty":"OKP","crv":"Ed25519","x":B64.encode(delegate.verifying_key().as_bytes())},"allowed_actions":["approve"]}),
+            ),
+            (
+                Method::POST,
+                "/connect/confirm",
+                json!({"proof_jws":"caller","payload_json":"{}"}),
+            ),
+            (Method::PUT, "/settings", json!({"pdp_mode":"cedar"})),
+            (
+                Method::PUT,
+                "/agents/agent/operation-listings",
+                json!({"operations":[]}),
+            ),
+            (
+                Method::POST,
+                "/accounts",
+                json!({"handle":"test","credential":{"type":"sigv4","provider":"s3","service":"s3","region":"us-east-1","endpoint":"https://example.org","access_key":"test","secret_key":"dummy"}}),
+            ),
+            (
+                Method::POST,
+                "/accounts/test/network",
+                json!({"review_id":"test"}),
+            ),
+            (Method::DELETE, "/accounts/test", json!({})),
+            (Method::POST, "/tasks/jit/approve", json!({})),
+            (Method::POST, "/tasks/step/approve", json!({})),
+        ] {
+            let response = client
+                .request(method, format!("{base}{path}"))
+                .bearer_auth(session)
+                .json(&body)
+                .send()
+                .await?;
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}: {}",
+                response.text().await?
+            );
+        }
+        let after: Value = status().await?.error_for_status()?.json().await?;
+        assert_eq!(before["state_digest"], after["state_digest"]);
+        assert!(p.service.custody.accounts().await.is_empty());
+        let usage: (i64, i64) =
+            sqlx::query_as("SELECT used_calls,budget_spent FROM grants WHERE id='standing'")
+                .fetch_one(&db)
+                .await?;
+        assert_eq!(usage, (0, 0));
+        // Make the ownership store unavailable while the service is running.
+        sqlx::query("ALTER TABLE ownership RENAME TO unavailable")
+            .execute(&db)
+            .await?;
+        for (path, body) in [
+            ("/tasks/step/approve", json!({})),
+            ("/tasks/jit/approve", json!({})),
+            ("/bridge-tokens", json!({"label":"test"})),
+        ] {
+            let response = client
+                .post(format!("{base}{path}"))
+                .bearer_auth(session)
+                .json(&body)
+                .send()
+                .await?;
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        }
+        for id in ["jit", "step"] {
+            assert_eq!(
+                p.service.store.get_task(id).await?.unwrap().state,
+                STATE_AUTH_REQUIRED
+            );
+        }
+        db.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_connect_requires_reset() -> Result<()> {
+        interrupted_account_change("account.connect").await
+    }
+
+    #[tokio::test]
+    async fn interrupted_network_change_requires_reset() -> Result<()> {
+        interrupted_account_change("account.network").await
+    }
+
+    #[tokio::test]
+    async fn interrupted_disconnect_requires_reset() -> Result<()> {
+        interrupted_account_change("account.disconnect").await
+    }
+
+    async fn interrupted_account_change(action: &str) -> Result<()> {
+        let key = owner_key();
+        let p = protected_wallet(&key).await?;
+        let marker = p.dir.path().join("account-change.pending");
+        let bearer = format!("Bearer {}", p.service.owner_token);
+        let (base, client, _, shutdown, server) = spawn_closable(p.service.clone()).await?;
+        let account = json!({"handle":"test","credential":{
+            "type":"http_auth","provider":"s3","origin":"https://localhost",
+            "auth":{"scheme":"bearer","token":"fixture-only"},
+            "network":{"access":"loopback","allowed_addresses":["127.0.0.1"],"ca_pem":null,"state":null}
+        }});
+        let account = json!({"handle":"test","credential":serde_json::from_value::<Credential>(account["credential"].clone())?});
+        let db = pending_authority(&p).await?;
+        let mut requests = [
+            (
+                "account.connect",
+                reqwest::Method::POST,
+                "/accounts",
+                account,
+            ),
+            (
+                "account.network",
+                reqwest::Method::DELETE,
+                "/accounts/test/network",
+                json!({"handle":"test","review_id":null}),
+            ),
+            (
+                "account.disconnect",
+                reqwest::Method::DELETE,
+                "/accounts/test",
+                json!({"handle":"test"}),
+            ),
+        ]
+        .into_iter();
+        let (request, jti) = loop {
+            let (name, method, path, input) = requests.next().unwrap();
+            let envelope = admin_envelope(&client, &base, &bearer, name, &input).await?;
+            let request = client
+                .request(method, format!("{base}{path}"))
+                .header("Authorization", &bearer)
+                .header("x-signet-owner-proof", consent_header(&key, &envelope))
+                .json(&input);
+            if name == action {
+                break (request, envelope["jti"].as_str().unwrap().to_owned());
+            }
+            let first: Value = request
+                .try_clone()
+                .unwrap()
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let replay: Value = request.send().await?.error_for_status()?.json().await?;
+            assert!(first["receipt"].is_string());
+            assert_eq!(first["receipt"], replay["receipt"]);
+            assert!(!marker.try_exists()?);
+        };
+        let path = p.dir.path().join("wallet.age");
+        let before = std::fs::read(&path)?;
+        // A deferred constraint fails COMMIT only after the vault was persisted.
+        sqlx::raw_sql("CREATE TABLE fault_parent(id INTEGER PRIMARY KEY);
+            CREATE TABLE fault_child(id INTEGER REFERENCES fault_parent(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER fail_disconnect AFTER INSERT ON decision_receipts
+            BEGIN INSERT INTO fault_child VALUES(1); END;").execute(&db).await?;
+        let result = request.send().await?;
+        assert_eq!(result.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(result.text().await?.contains("reset-owner"));
+        assert!(marker.try_exists()?);
+        assert_ne!(before, std::fs::read(&path)?);
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM decision_receipts WHERE jti=?")
+                .bind(jti)
+                .fetch_one(&db)
+                .await?;
+        assert_eq!(receipts, 0);
+        let revoked: i64 = sqlx::query_scalar("SELECT revoked FROM grants WHERE id='standing'")
+            .fetch_one(&db)
+            .await?;
+        assert_eq!(revoked, 0);
+        assert!(
+            p.service
+                .store
+                .verify_dispatch("step", "test")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("interrupted account change")
+        );
+        sqlx::query("DROP TRIGGER fail_disconnect")
+            .execute(&db)
+            .await?;
+        db.close().await;
+        drop(client);
+        let _ = shutdown.send(());
+        server.await?;
+        drop(p.service);
+        let dir = p.dir.path();
+        assert!(
+            runtime::open(dir, pass(), None)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("reset-owner")
+        );
+        assert!(
+            transfer::export(dir, &dir.join("backup"), &pass(), false)
+                .await
+                .is_err()
+        );
+        assert!(runtime::reset_owner(dir, pass(), "{}").await.is_err());
+        assert!(marker.try_exists()?);
+        let report = runtime::reset_owner(dir, pass(), &owner_key_input(&owner_key())).await?;
+        assert_eq!(report["interrupted_account_change"], true);
+        assert_eq!(report["invalidated"]["revoked_grants"], 1);
+        assert!(!marker.try_exists()?);
+        let reopened = runtime::open(dir, pass(), None).await?;
+        assert!(reopened.is_protected().await?);
+        assert_eq!(
+            reopened.list_accounts().await.is_empty(),
+            action == "account.disconnect"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn class_c_mutations_require_owner_signature() -> Result<()> {
+        let key = owner_key();
+        let p = protected_wallet(&key).await?;
+        let generation = p.generation;
+        let bearer = format!("Bearer {}", p.service.owner_token);
+        let (base, client, _, _shutdown, _server) = spawn_closable(p.service.clone()).await?;
+
+        // Class A reads stay available to the local session.
+        let status = client
+            .get(format!("{base}/wallet"))
+            .header("Authorization", &bearer)
+            .send()
+            .await?
+            .status();
+        assert_eq!(status, StatusCode::OK);
+
+        // Class C without any consent proof fails closed.
+        let body = json!({"label":"edge"});
+        let denied = client
+            .post(format!("{base}/bridge-tokens"))
+            .header("Authorization", &bearer)
+            .json(&body)
+            .send()
+            .await?;
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+        // Consent binds the semantic action and canonical input.
+        let envelope = admin_envelope(&client, &base, &bearer, "bridge_token.issue", &body).await?;
+        let consent = consent_header(&key, &envelope);
+        let issued: Value = client
+            .post(format!("{base}/bridge-tokens"))
+            .header("Authorization", &bearer)
+            .header("x-signet-owner-proof", consent.clone())
+            .json(&body)
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert!(issued["token_id"].is_string(), "{issued}");
+
+        // A different body under the same proof fails the digest binding.
+        let other = client
+            .post(format!("{base}/bridge-tokens"))
+            .header("Authorization", &bearer)
+            .header("x-signet-owner-proof", consent.clone())
+            .json(&json!({"label":"other"}))
+            .send()
+            .await?;
+        assert_eq!(other.status(), StatusCode::UNAUTHORIZED);
+
+        // Identical retry recovers the original receipt.
+        let replay = client
+            .post(format!("{base}/bridge-tokens"))
+            .header("Authorization", &bearer)
+            .header("x-signet-owner-proof", consent.clone())
+            .json(&body)
+            .send()
+            .await?;
+        let recovered: Value = replay.json().await?;
+        assert_eq!(recovered["receipt"], issued["receipt"]);
+        assert!(recovered.get("token").is_none());
+        let claims = B64.decode(
+            issued["receipt"]
+                .as_str()
+                .unwrap()
+                .split('.')
+                .nth(1)
+                .unwrap(),
+        )?;
+        assert!(!String::from_utf8(claims)?.contains(issued["token"].as_str().unwrap()));
+        assert!(issued["receipt"].is_string());
+
+        // Pack installation (Class C) is blocked without consent.
+        let pack = client
+            .post(format!("{base}/packs"))
+            .header("Authorization", &bearer)
+            .json(&json!({"bundle":{"index":{},"operations":[]}}))
+            .send()
+            .await?;
+        assert_eq!(pack.status(), StatusCode::UNAUTHORIZED);
+
+        // Status surface confirms protection.
+        let status: Value = client
+            .get(format!("{base}/owner"))
+            .header("Authorization", &bearer)
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(status["protected"], json!(true));
+        assert_eq!(status["generation"], json!(generation));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn protected_confirmation_requires_owner_signature() -> Result<()> {
+        let key = owner_key();
+        let p = protected_wallet(&key).await?;
+        let bearer = format!("Bearer {}", p.service.owner_token);
+        let (base, client, _, _shutdown, _server) = spawn_closable(p.service.clone()).await?;
+        let change = json!({"policy":{"policy_id":"p34","source":"forbid(principal,action,resource) when { context.cost.amount > 5000 };","enabled":true}});
+
+        let prepared: Value = client
+            .post(format!("{base}/authorization/prepare"))
+            .header("Authorization", &bearer)
+            .json(&change)
+            .send()
+            .await?
+            .json()
+            .await?;
+        let review_digest = prepared["review_digest"].as_str().unwrap().to_owned();
+        let challenge = prepared["authorization_challenge"]
+            .as_object()
+            .unwrap()
+            .clone();
+
+        // Confirmation without independent consent fails closed.
+        let rejected = client
+            .post(format!("{base}/authorization/confirm"))
+            .header("Authorization", &bearer)
+            .json(&json!({"change":change,"review_digest":review_digest,"acknowledgements":{}}))
+            .send()
+            .await?;
+        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+        let confirm = |body: &Value| {
+            client
+                .post(format!("{base}/authorization/confirm"))
+                .header("Authorization", &bearer)
+                .json(body)
+                .send()
+        };
+        let mut envelope = Value::Object(challenge.into_iter().collect());
+        envelope["approver_id"] = json!("owner");
+        envelope["jti"] = json!(identity::nonce());
+        let mut request =
+            json!({"change":change,"review_digest":review_digest,"acknowledgements":{}});
+        // Signing with a different key or for a different audience cannot
+        // consume the real owner's challenge.
+        for (field, value) in [
+            ("wallet_scid", json!("other")),
+            ("generation", json!(p.generation + 1)),
+            ("type", json!(OWNER_ADMIN)),
+            ("acknowledgements", json!({"0":["budget_max"]})),
+            ("exp", json!(identity::now() - 1)),
+            ("challenge", json!(identity::nonce())),
+        ] {
+            let mut changed = envelope.clone();
+            changed[field] = value;
+            request["proof"] = json!({"jws":owner_sign(&key,CONFIRM,&changed)});
+            let status = confirm(&request).await?.status();
+            assert!(
+                matches!(status, StatusCode::UNAUTHORIZED | StatusCode::CONFLICT),
+                "{field}: {status}"
+            );
+        }
+        request["proof"] = json!({"jws":owner_sign(&owner_key(),CONFIRM,&envelope)});
+        assert_eq!(confirm(&request).await?.status(), StatusCode::UNAUTHORIZED);
+        request["proof"] = json!({"jws":owner_sign(&key,CONFIRM,&envelope)});
+        let confirmed: Value = confirm(&request).await?.error_for_status()?.json().await?;
+        assert!(confirmed["receipt"].is_string(), "{confirmed}");
+        let retry: Value = confirm(&request).await?.error_for_status()?.json().await?;
+        assert_eq!(retry["recovered"], true);
+        assert_eq!(retry["receipt"], confirmed["receipt"]);
+        request["change"]["policy"]["enabled"] = json!(false);
+        assert_eq!(confirm(&request).await?.status(), StatusCode::CONFLICT);
+
+        // Prepare a real deletion and supply the exact typed confirmation.
+        // Only the independent owner proof is missing.
+        let change = json!({"delete":"p34"});
+        let review: Value = client
+            .post(format!("{base}/authorization/prepare"))
+            .header("Authorization", &bearer)
+            .json(&change)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let unsigned = json!({"change":change,"review_digest":review["review_digest"],
+                "confirm_delete":change["delete"],"acknowledgements":review["required_acknowledgements"]});
+        assert_eq!(
+            confirm(&unsigned).await?.status(),
+            StatusCode::UNAUTHORIZED,
+            "{review}"
+        );
+        let policies: Value = client
+            .get(format!("{base}/policies"))
+            .header("Authorization", &bearer)
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(policies["policies"][0]["enabled"], true, "{policies}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn offline_recovery_invalidates_derived_authority() -> Result<()> {
+        let first = owner_key();
+        let p = protected_wallet(&first).await?;
+        let generation = p.generation;
+        let bearer = format!("Bearer {}", p.service.owner_token);
+        let (base, client, _, shutdown, server) = spawn_closable(p.service.clone()).await?;
+
+        // Enroll a delegated approver with owner consent.
+        let approver = owner_key();
+        let approver_body = json!({
+            "approver_id":"duty-approver","profile":"ed25519",
+            "public_key_jwk":{"kty":"OKP","crv":"Ed25519",
+                "x":B64.encode(approver.verifying_key().as_bytes())},
+            "allowed_actions":["approve","deny","revoke"]
+        });
+        let approver_envelope =
+            admin_envelope(&client, &base, &bearer, "approver.enroll", &approver_body).await?;
+        let status = client
+            .post(format!("{base}/approvers"))
+            .header("Authorization", &bearer)
+            .header(
+                "x-signet-owner-proof",
+                consent_header(&first, &approver_envelope),
+            )
+            .json(&approver_body)
+            .send()
+            .await?;
+        assert_eq!(status.status(), StatusCode::CREATED);
+
+        // Issue a bridge token with owner consent.
+        let token_body = json!({"label":"ops"});
+        let token_envelope =
+            admin_envelope(&client, &base, &bearer, "bridge_token.issue", &token_body).await?;
+        let status = client
+            .post(format!("{base}/bridge-tokens"))
+            .header("Authorization", &bearer)
+            .header(
+                "x-signet-owner-proof",
+                consent_header(&first, &token_envelope),
+            )
+            .json(&token_body)
+            .send()
+            .await?;
+        assert_eq!(status.status(), StatusCode::CREATED);
+
+        let db = pending_authority(&p).await?;
+        let expiry = identity::now() + 3600;
+        sqlx::query("INSERT INTO tasks(id,context_id,iss,request_id,canonical_request_digest,wallet_scid,state,action,payload_json,grant_id,agent_version,expires_at,created_at,updated_at,artifact_expires_at)
+            VALUES('issued','ctx','agent','issued','digest',?,?,'invoke','{}','standing','1',?,unixepoch(),unixepoch(),?)")
+            .bind(p.service.store.wallet_scid()).bind(STATE_COMPLETED).bind(expiry).bind(expiry).execute(&db).await?;
+        db.close().await;
+        let old_session = bearer;
+        // Stop the API server and release the single-writer lock.
+        drop(client);
+        let _ = shutdown.send(());
+        let _ = server.await;
+        drop(p.service);
+        let dir = p.dir;
+
+        // Offline recovery with a replacement key.
+        let second = owner_key();
+        let status =
+            signet_core::runtime::reset_owner(dir.path(), pass(), &owner_key_input(&second))
+                .await?;
+        assert_eq!(status["generation"], json!(generation + 1));
+
+        let service = runtime::open(dir.path(), pass(), None).await?;
+        let (base, client, _, shutdown, _server) = spawn_closable(service.clone()).await?;
+        let bearer = format!("Bearer {}", service.owner_token);
+
+        assert_eq!(
+            client
+                .get(format!("{base}/wallet"))
+                .header("Authorization", old_session)
+                .send()
+                .await?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status["residual_exposure"]["artifact_exposure_until"],
+            expiry
+        );
+        assert_eq!(
+            service.store.get_task("issued").await?.unwrap().state,
+            STATE_COMPLETED
+        );
+        assert_eq!(status["invalidated"]["revoked_grants"], 1);
+        assert_eq!(status["invalidated"]["canceled_pending_tasks"], 2);
+        for id in ["jit", "step"] {
+            assert_eq!(
+                service.store.get_task(id).await?.unwrap().state,
+                STATE_CANCELED
+            );
+        }
+        // Delegated authority did not survive recovery.
+        let approvers: Value = client
+            .get(format!("{base}/approvers"))
+            .header("Authorization", &bearer)
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(approvers["approvers"].as_array().unwrap().len(), 1);
+        assert!(
+            approvers["approvers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|a| a["revoked_at"].is_i64())
+        );
+        let tokens: Value = client
+            .get(format!("{base}/bridge-tokens"))
+            .header("Authorization", &bearer)
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(tokens["bridge_tokens"].as_array().unwrap().len(), 1);
+        assert!(
+            tokens["bridge_tokens"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["revoked_at"].is_i64())
+        );
+
+        let new_body = json!({"label":"new"});
+        let new_envelope =
+            admin_envelope(&client, &base, &bearer, "bridge_token.issue", &new_body).await?;
+        for (key, env, body) in [
+            (&first, &token_envelope, &token_body),
+            (&first, &new_envelope, &new_body),
+        ] {
+            let rejected = client
+                .post(format!("{base}/bridge-tokens"))
+                .header("Authorization", &bearer)
+                .header("x-signet-owner-proof", consent_header(key, env))
+                .json(body)
+                .send()
+                .await?;
+            assert!(rejected.status().is_client_error());
+        }
+        let issued = client
+            .post(format!("{base}/bridge-tokens"))
+            .header("Authorization", &bearer)
+            .header(
+                "x-signet-owner-proof",
+                consent_header(&second, &new_envelope),
+            )
+            .json(&new_body)
+            .send()
+            .await?;
+        assert_eq!(issued.status(), StatusCode::CREATED);
+        let _ = shutdown.send(());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vault_binding_fails_closed_on_tampering() -> Result<()> {
+        let key = owner_key();
+        let p = protected_wallet(&key).await?;
+        // Strip protection directly in the unencrypted policy database.
+        let pool = sqlx::SqlitePool::connect(&format!(
+            "sqlite://{}?mode=rw",
+            p.dir.path().join("policy.sqlite").display()
+        ))
+        .await?;
+        sqlx::query("UPDATE ownership SET value='0' WHERE key='protected'")
+            .execute(&pool)
+            .await?;
+        pool.close().await;
+        assert!(p.service.is_protected().await.is_err());
+        drop(p.service);
+        let result = runtime::open(p.dir.path(), pass(), None).await;
+        assert!(result.is_err(), "tampered ownership must fail closed");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn passkey_owner_checks_origin_and_user_verification() -> Result<()> {
+        use p256::ecdsa::{Signature, SigningKey as P256};
+        let signing = P256::from_slice(&[4; 32])?;
+        let point = signing.verifying_key().to_sec1_point(false);
+        let public = point.as_bytes();
+        let cose = format!(
+            "a5010203262001215820{}225820{}",
+            hex::encode(&public[1..33]),
+            hex::encode(&public[33..])
+        );
+        let origin = "http://localhost:8092";
+        let mut doc = json!({"profile":"webauthn","public_key_cose":B64.encode(hex::decode(cose)?),
+            "rp_id":"localhost","origins":[origin],"require_uv":true});
+        let assertion = |env: &Value, origin: &str, flags: u8| -> Result<Value> {
+            let client = json!({"challenge":B64.encode(identity::sha256_bytes(&identity::canonical_json_bytes(env)?)),
+                "type":"webauthn.get","origin":origin,"crossOrigin":false}).to_string();
+            let mut bytes = identity::sha256_bytes(b"localhost").to_vec();
+            bytes.extend([flags, 0, 0, 0, 0]);
+            let auth = B64.encode(&bytes);
+            bytes.extend(identity::sha256_bytes(client.as_bytes()));
+            let sig: Signature = signing.sign(&bytes);
+            Ok(
+                json!({"envelope":env,"client_data_json":B64.encode(client),"authenticator_data":auth,
+                "signature":B64.encode(sig.to_der().as_bytes())}),
+            )
+        };
+        doc["proof"] = assertion(
+            &json!({"type":"signet.owner.enroll.v1","key":doc}),
+            origin,
+            5,
+        )?;
+        let home = tempdir()?;
+        let dir = home.path().join("wallet");
+        init_empty_wallet_dir(&dir, "https://wallet.example", false).await?;
+        runtime::enroll_initial_owner(&dir, pass(), &doc.to_string()).await?;
+        let service = runtime::open(&dir, pass(), None).await?;
+        let bearer = format!("Bearer {}", service.owner_token);
+        let (base, client, _, _shutdown, _server) = spawn_closable(service).await?;
+        let body = json!({"label":"passkey"});
+        let env = admin_envelope(&client, &base, &bearer, "bridge_token.issue", &body).await?;
+        for (host, flags, expected) in [
+            ("http://127.0.0.1:8092", 5, false),
+            ("http://localhost:8093", 5, false),
+            (origin, 1, false),
+            (origin, 4, false),
+            (origin, 5, true),
+        ] {
+            let result = client
+                .post(format!("{base}/bridge-tokens"))
+                .header("Authorization", &bearer)
+                .header(
+                    "x-signet-owner-proof",
+                    assertion(&env, host, flags)?.to_string(),
+                )
+                .json(&body)
+                .send()
+                .await?;
+            assert_eq!(result.status().is_success(), expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn protected_transfer_preserves_owner_and_forgets_pending_consent() -> Result<()> {
+        let signer = owner_key();
+        let p = protected_wallet(&signer).await?;
+        let bearer = format!("Bearer {}", p.service.owner_token);
+        let (base, client, _, shutdown, server) = spawn_closable(p.service.clone()).await?;
+        let body = json!({"label":"source"});
+        let old = admin_envelope(&client, &base, &bearer, "bridge_token.issue", &body).await?;
+        drop(client);
+        let _ = shutdown.send(());
+        server.await?;
+        drop(p.service);
+        let home = tempdir()?;
+        for handoff in [false, true] {
+            let archive = home.path().join(format!("{handoff}.signet"));
+            let target = home.path().join(format!("restored-{handoff}"));
+            transfer::export(p.dir.path(), &archive, &pass(), handoff).await?;
+            transfer::restore(&target, &archive, &pass(), handoff).await?;
+            let mut vault = Vault::open(&target.join("wallet.age"), &pass())?;
+            let key = vault.identity.as_mut().unwrap();
+            let scid = key.scid()?;
+            if handoff {
+                key.update_endpoint_or_domain(
+                    None,
+                    Some("https://new-box.example/a2a"),
+                    true,
+                    None,
+                )
+                .await?;
+                key.update_endpoint_or_domain(
+                    Some("https://new-home.example"),
+                    Some("https://new-home.example/a2a"),
+                    true,
+                    None,
+                )
+                .await?;
+                assert_eq!(key.scid()?, scid);
+                transfer::private_write(&target.join("did.jsonl"), key.history.as_bytes(), true)?;
+                vault.save(&target.join("wallet.age"), &pass(), false)?;
+            }
+            let service = runtime::open(&target, pass(), None).await?;
+            assert!(service.is_protected().await?);
+            let token = format!("Bearer {}", service.owner_token);
+            let (base, client, _, _shutdown, _server) = spawn_closable(service).await?;
+            let fresh = admin_envelope(&client, &base, &token, "bridge_token.issue", &body).await?;
+            for (envelope, ok) in [(&old, false), (&fresh, true)] {
+                let res = client
+                    .post(format!("{base}/bridge-tokens"))
+                    .header("Authorization", &token)
+                    .header("x-signet-owner-proof", consent_header(&signer, envelope))
+                    .json(&body)
+                    .send()
+                    .await?;
+                assert_eq!(res.status().is_success(), ok);
+            }
+        }
+        assert!(runtime::open(p.dir.path(), pass(), None).await.is_err());
+        Ok(())
+    }
+}

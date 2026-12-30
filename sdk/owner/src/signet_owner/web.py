@@ -24,6 +24,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response, Stream
 from starlette.routing import Route
 
 from . import OwnerClient, OwnerError
+from .client import PreparedConsent
 from . import pages, authoring
 from .launch import Launcher
 from .review import present_suite
@@ -268,6 +269,10 @@ def make_app(client: OwnerClient, port: int, login_secret: str, expected_did: st
             data = await read_form(request)
             if not same_secret(get("csrf"), current.csrf):
                 return Response("Invalid form token", status_code=403)
+            submission = client
+            if get("prepare_owner") or get("owner_proof"):
+                submission = client.with_consent(prepare_only=bool(get("prepare_owner")),
+                    proof=json_object(get("owner_proof")) if get("owner_proof") else None)
             identifier = get("identifier")
             if name in {"disconnect", "revoke", "delete-account", "revoke-network"}:
                 if not identifier or get("confirmation") != identifier:
@@ -276,7 +281,7 @@ def make_app(client: OwnerClient, port: int, login_secret: str, expected_did: st
                 case "inspect":
                     current.connect_request = None
                     envelope = json_object(get("envelope"))
-                    verified = await client.inspect_connect(envelope)
+                    verified = await submission.inspect_connect(envelope)
                     body = pages.details([
                         ("App origin", verified["app_origin"]), ("Agent DID", verified["agent_did"]),
                         ("Account", verified["account_label"]),
@@ -292,8 +297,8 @@ def make_app(client: OwnerClient, port: int, login_secret: str, expected_did: st
                     reviewed = current.connect_request
                     if not reviewed or reviewed["id"] != get("review_id"):
                         raise ValueError("Inspect the signed Connect envelope before confirming.")
+                    result = await submission.connect(reviewed["envelope"])
                     current.connect_request = None
-                    result = await client.connect(reviewed["envelope"])
                     body = (
                         '<p>Return this proof to the app that initiated the pairing.</p>'
                         + pages.details([("Callback", result["callback_url"])])
@@ -306,7 +311,7 @@ def make_app(client: OwnerClient, port: int, login_secret: str, expected_did: st
                         setup["client_secret"] = get("client_secret")
                     setup["scopes"] = get("scopes").split()
                     setup["oauth20_token_redirect_uri"] = "oauth20_token_redirect_uri" in data
-                    url = await client.start_oauth(setup)
+                    url = await submission.start_oauth(setup)
                     parsed = urlsplit(url)
                     if parsed.scheme != "https" or not parsed.hostname:
                         raise ValueError("Provider authorization requires an HTTPS URL.")
@@ -314,7 +319,7 @@ def make_app(client: OwnerClient, port: int, login_secret: str, expected_did: st
                             '<p>After the provider callback completes, return to Accounts and refresh.</p>')
                     return HTMLResponse(pages.page("Authorize provider", body, "accounts"))
                 case "connect-bearer":
-                    await client.add_account(get("handle"), {"type":"http_auth", "provider":get("provider"), "origin":get("origin"), "auth":{"scheme":"bearer","token":get("token")}})
+                    await submission.add_account(get("handle"), {"type":"http_auth", "provider":get("provider"), "origin":get("origin"), "auth":{"scheme":"bearer","token":get("token")}})
                 case "add-account":
                     credential = json_object(get("credential"))
                     access = get("access", "public")
@@ -327,28 +332,28 @@ def make_app(client: OwnerClient, port: int, login_secret: str, expected_did: st
                         }
                     elif access != "public" or get("addresses") or get("ca_pem"):
                         raise ValueError("Select private or loopback access for a pinned provider.")
-                    await client.add_account(get("handle"), credential)
+                    await submission.add_account(get("handle"), credential)
                 case "review-network":
-                    review = await client.review_network(identifier)
+                    review = await submission.review_network(identifier)
                     return HTMLResponse(pages.page("Review network access", pages.network_review(review, current.csrf), "accounts"))
                 case "trust-network":
-                    await client.trust_network(identifier, get("review_id"))
+                    await submission.trust_network(identifier, get("review_id"))
                 case "revoke-network":
-                    await client.revoke_network(identifier)
+                    await submission.revoke_network(identifier)
                 case "delete-account":
-                    await client.delete_account(identifier)
+                    await submission.delete_account(identifier)
                 case "install-pack":
                     pack = {"bundle": json_object(get("bundle")), "allow_unsigned": "allow_unsigned" in data}
                     if get("expected_publisher"):
                         pack["expected_publisher"] = get("expected_publisher")
-                    await client.install_pack(pack)
+                    await submission.install_pack(pack)
                 case "disconnect":
-                    await client.disconnect_agent(identifier)
+                    await submission.disconnect_agent(identifier)
                 case "listings":
-                    await client.put_listings(identifier, data.get("operation", []))
+                    await submission.put_listings(identifier, data.get("operation", []))
                     return RedirectResponse(f"/agents?did={quote(identifier, safe='')}", status_code=303)
                 case "revoke":
-                    await client.revoke(identifier)
+                    await submission.revoke(identifier)
                 case "approve" | "narrow":
                     approval = {}
                     if get("credential_handle"):
@@ -361,12 +366,12 @@ def make_app(client: OwnerClient, port: int, login_secret: str, expected_did: st
                     if "unattended" in data:
                         approval["step_up"] = False
                     if approval:
-                        await client.approve(identifier, approval, acknowledgements=data.get("acknowledge", []),
+                        await submission.approve(identifier, approval, acknowledgements=data.get("acknowledge", []),
                                              reviewed_at=int(get("reviewed_at")))
                     else:
-                        await client.approve(identifier)
+                        await submission.approve(identifier)
                 case "deny":
-                    await client.deny(identifier)
+                    await submission.deny(identifier)
                 case "settings":
                     settings = {key: json_object(get(key)) for key in ("wallet_labels", "agent_labels")}
                     settings["pdp_mode"] = get("pdp_mode")
@@ -375,8 +380,10 @@ def make_app(client: OwnerClient, port: int, login_secret: str, expected_did: st
                             "pdp_url": get("pdp_url"), "pdp_discover": "pdp_discover" in data,
                         })
                         settings["pdp_credential_handle"] = get("pdp_credential_handle")
-                    await client.update_settings(settings)
+                    await submission.update_settings(settings)
             return RedirectResponse(f"/{destination}", status_code=303)
+        except PreparedConsent as prepared:
+            return JSONResponse(prepared.challenge)
         except (ValueError, OwnerError, httpx.HTTPError) as error:
             message = "The owner API is unavailable." if isinstance(error, httpx.HTTPError) else str(error)
             body = f'<p role="alert">{pages.e(message)}</p><p><a href="/{destination}">Return to {pages.PAGES[destination]}</a></p>'

@@ -1,4 +1,5 @@
 publicHost: ""
+# Secret keys: passphrase and, for first initialization, public owner.json.
 passphraseSecret: ""
 # Release packages pin the published digest. Source installs must supply an image.
 image: ""

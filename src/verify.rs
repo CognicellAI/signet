@@ -303,6 +303,7 @@ async fn run_case_inner(
     )
     .await?;
     Vault {
+        unprotected: true,
         identity: Some(wallet.clone()),
         ..Default::default()
     }

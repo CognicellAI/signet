@@ -8,7 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Owner-authority protection (Proposal 34). `signet wallet create --owner-key <file>` enrolls an Owner Key (WebAuthn passkey or headless Ed25519 key) at creation, and `signet wallet reset-owner --owner-key <file> --yes` enrolls or recovers it offline on a stopped wallet. On a protected wallet, the local session token can read state, prepare and simulate drafts and trigger emergency `deny`/`revoke`, but every mutation that creates, expands, redirects or transfers authority requires a fresh Owner Key signature: authorization confirmation, grant creation through JIT and `request_grant` approvals, policy changes, pack installation, account and network changes, settings, agent pairing, discovery listings, approver enrollment and bridge token issuance. Ownership binds a monotonic generation that is cross-checked against a sealed copy inside the encrypted vault, offline recovery revokes active grants along with delegated approvers, bridge tokens and pending reviews, and Owner Key replacement requires offline recovery.
+
 ### Fixed
+
+- Protected wallets block dispatch and restart after an interrupted account or network trust change. Offline owner reset preserves the last durable vault and invalidates outstanding authority.
 
 - `signet invoke` reports wallet policy denials with exit code 5 and the request ID. Owners can use `signet activity list --request-id ID` to inspect the decision.
 - The Owner Companion marks remaining calls and budget unavailable on revoked, expired and exhausted grants. Historical usage stays visible.
