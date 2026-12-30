@@ -1121,40 +1121,23 @@ pub async fn run(
                         if let Err(write_err) =
                             crate::transfer::private_write(&dest, secret.as_bytes(), false)
                         {
-                            if let Some(id) = issued["token_id"].as_str() {
-                                match owner
-                                    .send_json(
-                                        reqwest::Method::DELETE,
-                                        &format!("/bridge-tokens/{}", percent_encode(id)),
-                                        &json!({}),
-                                    )
-                                    .await
-                                {
-                                    Ok(_) => {
-                                        bail!(
-                                            "failed writing {}: {write_err}; automatically revoked bridge {id}",
-                                            dest.display()
-                                        );
-                                    }
-                                    Err(revoke_err) => {
-                                        eprintln!(
-                                            "WARNING: bridge {id} remains active because cleanup revocation failed ({revoke_err}); \
-                                             revoke it immediately with `signet bridge revoke {id}`"
-                                        );
-                                        bail!(
-                                            "failed writing {}: {write_err}; bridge {id} could not be revoked automatically",
-                                            dest.display()
-                                        );
-                                    }
-                                }
-                            }
-                            return Err(write_err);
+                            return Err(owner
+                                .revoke_undelivered_bridge(
+                                    &issued,
+                                    &dest.display().to_string(),
+                                    write_err,
+                                )
+                                .await);
                         }
                         if let Some(obj) = issued.as_object_mut() {
                             obj.insert("token_file".into(), json!(dest));
                         }
+                        print_json(&issued);
+                    } else if let Err(write_err) = write_json_stdout(&issued) {
+                        return Err(owner
+                            .revoke_undelivered_bridge(&issued, "stdout", write_err.into())
+                            .await);
                     }
-                    print_json(&issued);
                 }
             }
             BridgeAction::Ls => print_json(&owner.get_json("/bridge-tokens").await?),
@@ -1259,22 +1242,32 @@ impl std::fmt::Display for OwnerUnavailable {
     }
 }
 
+fn format_json(value: &Value) -> String {
+    serde_json::to_string_pretty(&match value {
+        Value::Object(map) if !map.contains_key("schema_version") => {
+            let mut result = value.clone();
+            result["schema_version"] = json!(1);
+            result
+        }
+        _ => value.clone(),
+    })
+    .expect("serializable")
+}
+
+fn write_json_stdout(value: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let payload = zeroize::Zeroizing::new(format_json(value));
+    let mut out = std::io::stdout().lock();
+    out.write_all(payload.as_bytes())?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
 pub fn print_json(value: &Value) {
     if opts().table {
         return render(value);
     }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&match value {
-            Value::Object(map) if !map.contains_key("schema_version") => {
-                let mut result = value.clone();
-                result["schema_version"] = json!(1);
-                result
-            }
-            _ => value.clone(),
-        })
-        .expect("serializable")
-    );
+    println!("{}", format_json(value));
 }
 
 fn read_json_arg(value: &str) -> Result<Value> {
@@ -1384,6 +1377,38 @@ impl OwnerClient {
 
     async fn send_json(&self, method: reqwest::Method, path: &str, body: &Value) -> Result<Value> {
         self.send_json_with_proof(method, path, body, None).await
+    }
+
+    async fn revoke_undelivered_bridge(
+        &self,
+        issued: &Value,
+        sink: &str,
+        write_err: anyhow::Error,
+    ) -> anyhow::Error {
+        let Some(id) = issued["token_id"].as_str() else {
+            return write_err;
+        };
+        match self
+            .send_json(
+                reqwest::Method::DELETE,
+                &format!("/bridge-tokens/{}", percent_encode(id)),
+                &json!({}),
+            )
+            .await
+        {
+            Ok(_) => anyhow::anyhow!(
+                "failed writing {sink}: {write_err}; automatically revoked bridge {id}"
+            ),
+            Err(revoke_err) => {
+                eprintln!(
+                    "WARNING: bridge {id} remains active because cleanup revocation failed ({revoke_err}); \
+                     revoke it immediately with `signet bridge revoke {id}`"
+                );
+                anyhow::anyhow!(
+                    "failed writing {sink}: {write_err}; bridge {id} could not be revoked automatically"
+                )
+            }
+        }
     }
 
     async fn send_json_with_proof(
@@ -1681,35 +1706,41 @@ pub fn sign_consent_cli(key_path: &Path, challenge_path: &Path) -> Result<()> {
             .get("challenge")
             .filter(|v| v.is_object())
             .unwrap_or(&input);
-        if let Some(expected_digest) = challenge["input_digest"].as_str() {
-            let action = challenge["action"].as_str().unwrap_or("");
+        let action = challenge["action"].as_str().unwrap_or("");
+        if action == "bridge_token.issue" {
+            let expected_digest = challenge["input_digest"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("bridge_token.issue challenge missing input_digest")?;
+            let presented = input.get("input").context(
+                "bridge_token.issue challenge requires human-readable input (label) matching input_digest",
+            )?;
+            let actual = identity::sha256_hex(&identity::canonical_json_bytes(presented)?);
+            anyhow::ensure!(
+                actual == expected_digest,
+                "challenge input does not match challenge.input_digest"
+            );
+            let label = presented["label"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .context("bridge_token.issue challenge input missing label")?;
+            eprintln!("Verified bridge_token.issue for label {label:?}");
+        } else if let Some(expected_digest) = challenge["input_digest"].as_str() {
             if let Some(presented) = input.get("input") {
                 let actual = identity::sha256_hex(&identity::canonical_json_bytes(presented)?);
                 anyhow::ensure!(
                     actual == expected_digest,
                     "challenge input does not match challenge.input_digest"
                 );
-                if action == "bridge_token.issue" {
-                    let label = presented["label"]
-                        .as_str()
-                        .filter(|s| !s.trim().is_empty())
-                        .context("bridge_token.issue challenge input missing label")?;
-                    eprintln!("Verified bridge_token.issue for label {label:?}");
-                } else {
-                    eprintln!(
-                        "Verified {} digest {expected_digest}",
-                        if action.is_empty() {
-                            "owner action"
-                        } else {
-                            action
-                        }
-                    );
-                }
-            } else {
-                anyhow::ensure!(
-                    action != "bridge_token.issue",
-                    "bridge_token.issue challenge requires human-readable input (label) matching input_digest"
+                eprintln!(
+                    "Verified {} digest {expected_digest}",
+                    if action.is_empty() {
+                        "owner action"
+                    } else {
+                        action
+                    }
                 );
+            } else {
                 eprintln!(
                     "WARNING: challenge omits human-readable input; signing opaque digest {expected_digest}"
                 );

@@ -839,6 +839,27 @@ async fn bridge_cli_protected_lifecycle_and_scoped_enforcement() -> Result<()> {
         "{}",
         String::from_utf8_lossy(&stripped_sig.stderr)
     );
+    let missing_digest_path = home.path().join("missing-digest-challenge.json");
+    let mut missing_digest = prepared.clone();
+    missing_digest["challenge"]
+        .as_object_mut()
+        .unwrap()
+        .remove("input_digest");
+    std::fs::write(&missing_digest_path, serde_json::to_vec(&missing_digest)?)?;
+    let missing_digest_sig = run_raw(&[
+        "wallet",
+        "sign-consent",
+        "--key",
+        owner_priv.to_str().unwrap(),
+        "--challenge",
+        missing_digest_path.to_str().unwrap(),
+    ])?;
+    assert!(!missing_digest_sig.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_digest_sig.stderr).contains("missing input_digest"),
+        "{}",
+        String::from_utf8_lossy(&missing_digest_sig.stderr)
+    );
     let secret_marker = "sk_live_never_echo_to_stderr_999";
     let account_input = json!({"handle": "stripe", "credential": {"token": secret_marker}});
     let account_digest = identity::sha256_hex(&identity::canonical_json_bytes(&account_input)?);
@@ -1068,6 +1089,61 @@ async fn bridge_cli_protected_lifecycle_and_scoped_enforcement() -> Result<()> {
         .context("missing token")?
         .to_owned();
     assert!(primary_token.starts_with("brg_"));
+
+    // A broken stdout pipe during --token-stdout delivery revokes the undelivered bridge instead
+    // of panicking or leaving an orphaned active credential.
+    {
+        use std::io::Read;
+        use std::process::Stdio;
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_signet"));
+        cmd.env_remove("SIGNET_PROFILE")
+            .env_remove("SIGNET_OWNER_SIGN_KEY")
+            .arg("--dir")
+            .arg(&dir);
+        #[cfg(not(unix))]
+        cmd.arg("--owner-url")
+            .arg(format!("http://{tcp_addr}/api/v1"));
+        cmd.args([
+            "--owner-sign-key",
+            owner_priv.to_str().unwrap(),
+            "bridge",
+            "create",
+            "--label",
+            "cloud-broken-pipe",
+            "--token-stdout",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let mut child = cmd.spawn()?;
+        // Immediately close the read end so the CLI hits BrokenPipe when writing the token.
+        drop(child.stdout.take());
+        let mut pipe_stderr = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut pipe_stderr)?;
+        let status = child.wait()?;
+        assert!(!status.success());
+        assert_ne!(
+            status.code(),
+            Some(101),
+            "CLI panicked on broken pipe: {pipe_stderr}"
+        );
+        assert!(
+            pipe_stderr.contains("automatically revoked bridge"),
+            "{pipe_stderr}"
+        );
+        let rows = cli_json(&["bridge", "list"])?["bridge_tokens"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let broken = rows
+            .iter()
+            .find(|r| r["label"] == "cloud-broken-pipe")
+            .context("expected revoked row for broken-pipe delivery")?;
+        assert!(broken["revoked_at"].as_i64().is_some());
+    }
 
     // 8. List and describe expose metadata only and never reveal raw secrets.
     let listed = cli_json(&["bridge", "list"])?;
