@@ -2,15 +2,19 @@
 title: Wallet authorization policies
 ---
 
-Signet uses one local Cedar decision for invocation, confirmation and simulation. Each grant is a stateful delegation with one wallet-generated permit. A reusable restriction can deny, pause for approval or tighten an execution bound. A restriction cannot grant access. Installing a provider pack creates no grant.
+Suppose you want to review refunds over $25. You can write that restriction once and reuse it. Publishing the rule gives nobody permission to issue refunds. That permission comes from a grant. Installing a provider pack also creates no grant.
 
-Explicitly select a grant when an agent has more than one active, unexpired grant for the operation. Signet checks ambiguity before scope or remaining budget. It never switches grants on denial. Expiry is exclusive.
+To try this without writing a rule by hand, [review a refund in the browser](../operators/gui.md). To check why a request was blocked, [look up its decision](../reference/decisions.md#look-up-a-denial).
+
+Signet generates one permit for each grant and tracks its usage. The local rules engine, Cedar, evaluates the permit together with restrictions that can block a request, pause it for approval or tighten a limit. Signet uses the same local decision for simulation, invocation and confirmation.
+
+If two active, unexpired grants cover the operation, select one explicitly. Signet checks for ambiguity before comparing scope or remaining budget. It won’t switch to another grant after a denial. At the exact expiry time the grant is already unavailable.
 
 ## Publish and attach a revision
 
 Use the authenticated loopback Owner API under `/api/v1`. Review `GET /grants` and `GET /policies` together. The owner companion also shows the affected grants. Review the exact source, scope, existing bindings and consumption before confirming any change.
 
-For example, save this rule as `review.cedar`. It pauses native Stripe refunds over 2,500 USD minor units.
+Save this example as `review.cedar`. The Stripe example pack measures USD in cents. A refund of 2,500 cents ($25) passes this particular check. One cent more pauses the request for approval.
 
 ```cedar
 @effect("step_up")
@@ -23,9 +27,9 @@ when {
 };
 ```
 
-Publish with `signet policy create --id review --file review.cedar --revision 1`. The default is attachment-only. Add `--wallet-wide` to apply this revision to current and future grants and replace the active sibling. Older pins remain effective. Omitting the revision uses the source SHA-256. Use an explicit revision for a step-up guard.
+[Test the draft](#test-before-you-install) before publishing. When you’re ready, use `signet --owner-sign-key owner-private.jwk policy create --id review --file review.cedar --revision 1`. The default is attachment-only. Add `--wallet-wide` to apply this revision to current and future grants and replace the active sibling. Older pins remain effective. Omitting the revision uses the source SHA-256. Use an explicit revision for a step-up guard.
 
-For a new grant, include `"attachments":[{"policy_id":"review","policy_revision":"1"}]` in the reviewed `grant`. Signet regenerates the permit from reviewed fields, verifies the attachments and saves both together. For existing grants submit the full replacement bindings under `rebind` in `POST /authorization/prepare` or save this array as `changes.json` and run `signet grant rebind changes.json`.
+For a new grant, include `"attachments":[{"policy_id":"review","policy_revision":"1"}]` in the reviewed `grant`. Signet regenerates the permit from reviewed fields, verifies the attachments and saves both together. For existing grants submit the full replacement bindings under `rebind` in `POST /authorization/prepare` or save this array as `changes.json` and run `signet --owner-sign-key owner-private.jwk grant rebind changes.json`.
 
 ```json
 [
@@ -47,13 +51,19 @@ Each source contains one Cedar policy, at most 16 KiB. There is no fixed limit o
 
 For a just-in-time invocation, the approval summary lists the matching step-up revisions for the requested grant and action. For a grant-only request, Signet checks hard denials against the proposed grant and checks again with the limits and target you approve. Issuing a grant consumes no calls or spend. Future invocations still require their own policy checks.
 
-Use `principal` for the agent, `action` for the operation and `resource` for the grant. Grant attributes include `used_calls`, `limit_calls`, `budget_spent`, `budget_max`, `revoked`, `revision` and `expires_at`. Context includes `args`, `cost.amount`, `cost.unit`, `wallet_scid`, `caller_kid`, `app_origin`, `manifest_sha256`, `phase`, `now`, `hour_utc`, `weekday_utc` (Monday is 0), `approved_step_ups`, and wallet and agent labels as sets of strings such as `context.wallet_labels.contains("incident=active")`. Use `has` before reading optional fields. Costs are signed 64-bit integers. Call-only operations have zero monetary cost.
+Use `principal` for the agent, `action` for the operation and `resource` for the grant. Grant attributes include `used_calls`, `limit_calls`, `budget_spent`, `budget_max`, `revoked`, `revision` and `expires_at`.
+
+Context includes `args`, `cost.amount`, `cost.unit`, `wallet_scid`, `caller_kid`, `app_origin`, `manifest_sha256`, `phase`, `now`, `hour_utc`, `weekday_utc` (Monday is 0), `approved_step_ups`, and wallet and agent labels as sets of strings such as `context.wallet_labels.contains("incident=active")`. Use `has` before reading optional fields.
+
+Costs are signed 64-bit integers. Call-only operations have zero monetary cost.
 
 For a record array named `changes`, Cedar evaluates every row with the original scalar arguments and three facts. Use `context.args.changes_item` for the complete current record, `context.args.changes_index` for its zero-based position and `context.args.changes_count` for the total. For example, a forbid condition can use `context.args.changes_item.path like "protected/*" && context.args.changes_item.op == "delete"`. Replace old column sets and maxima with row conditions.
 
 Every row must pass. A hard denial blocks the complete invocation. Approval requirements accumulate and the tightest execution bounds apply. Signet dispatches the ordered batch once. Simulate a prohibited final row and swapped field pairings before publication.
 
 ## Test before you install
+
+Use a wallet with the Stripe example installed. Set `wallet` to its directory and run the commands beside `review.cedar` with `jq` installed. At 3000 cents, expect the draft to require approval. Then change the amount to 2500 and repeat. That amount should pass this rule.
 
 ```sh
 signet --dir "$wallet" policy sample --op stripe.refund.create.v1 > sample.json
@@ -63,7 +73,13 @@ jq '.draft={policy_id:"review",policy_revision:"1",enabled:true} |
 signet --dir "$wallet" policy test --input input.json --policy review.cedar
 ```
 
-Supply `--args FILE` for an operation without sample arguments. Edit the grant independently of the invocation. Each grant can specify its own `op`, `target`, `wallet_scid`, `budget_unit` and `manifest_sha256`. The action digest must match the installed operation. A stale grant digest produces `manifest_drift`. Use JSON booleans for `revoked` and integers for `version` and `usage_version`. Invalid supplied values reject the simulation. For selection tests supply `grants` instead of `grant` and optionally specify `action.grant_id`. The adapter derives the cost from arguments. Change `context.occurred_at` to test time boundaries. Simulate confirmation by copying the returned `step_up_policy_ids` into `context.approved_step_ups`. Agents cannot supply these approvals on the wire.
+Supply `--args FILE` for an operation without sample arguments. Edit the grant independently of the invocation. Each grant can specify its own `op`, `target`, `wallet_scid`, `budget_unit` and `manifest_sha256`. The action digest must match the installed operation. A stale grant digest produces `manifest_drift`.
+
+Use JSON booleans for `revoked` and integers for `version` and `usage_version`. Invalid supplied values reject the simulation.
+
+For selection tests supply `grants` instead of `grant` and optionally specify `action.grant_id`. The adapter derives the cost from arguments. Change `context.occurred_at` to test time boundaries.
+
+Simulate confirmation by copying the returned `step_up_policy_ids` into `context.approved_step_ups`. Agents cannot supply these approvals on the wire.
 
 `POST /policies/simulate` accepts the same object under `input` and an optional `policy_source` string. Drafts simulate publication alongside other installed policies. The result includes the decision ID, digest, verdict, reason, selected grant, revisions, firing policies, mandatory bounds and exclusive validity deadline. Simulation creates no tasks, consumes no quota, emits no authorization events and skips any configured remote veto.
 
@@ -77,12 +93,18 @@ Return HTTP 200, echo the exact `X-Request-ID` and send `{"decision":true}` or `
 
 ## Storage and transfer
 
-Schema 21 is a breaking development cutover. Signet refuses incompatible databases and never resets them automatically. Keep older wallets intact. Use a fresh directory for this build. Planned handoff preserves bindings, counters, revocations and settings. Backup recovery revokes restored grants. Both invalidate pending approvals. The agent document version travels with each task in the wallet snapshot. A changed version requires fresh consent for pending requests. The destination validates source digests and manifest pins before activation. Historical native grants keep their original adapter for validation after an offline manifest replacement. An active grant must still match the installed adapter.
+Schema 21 is a breaking development cutover. Signet refuses incompatible databases and never resets them automatically. Keep older wallets intact. Use a fresh directory for this build.
 
-When AuthZEN is configured, backup recovery and handoff both check the configured credential and repeat discovery if enabled. Before creating the destination, Signet sends an empty HTTPS `OPTIONS` request to the pinned evaluation endpoint with the configured bearer credential, if any. Allow two seconds for this check. A successful status is accepted unless `Allow` excludes POST. A POST-only route can return 405 with `Allow: POST`. A failed check leaves the destination uncreated. Correct the route or credentials and retry with the same bundle. The probe verifies reachability. Each locally allowed invocation still requires a successful AuthZEN decision.
+Planned handoff preserves bindings, counters, revocations and settings. Backup recovery revokes restored grants. Both invalidate pending approvals. The agent document version travels with each task in the wallet snapshot. A changed version requires fresh consent for pending requests. The destination validates source digests and manifest pins before activation. Historical native grants keep their original adapter for validation after an offline manifest replacement. An active grant must still match the installed adapter.
+
+When AuthZEN is configured, backup recovery and handoff both check the configured credential and repeat discovery if enabled. Before creating the destination, Signet sends an empty HTTPS `OPTIONS` request to the pinned evaluation endpoint with the configured bearer credential, if any. Allow two seconds for this check. A successful status is accepted unless `Allow` excludes POST. A POST-only route can return 405 with `Allow: POST`.
+
+A failed check leaves the destination uncreated. Correct the route or credentials and retry with the same bundle. The probe verifies reachability. Each locally allowed invocation still requires a successful AuthZEN decision.
 
 ## Standing access
 
-Schema 21 and archive format 4 require a fresh development wallet. This includes replacing development stores that lack the agent document version on tasks. Preserve older stores separately and re-author grants. There is no migration. Start with one call for an hour. Choose a budget on metered operations. Each unlimited choice requires separate owner acknowledgement, including on a later revision. Review the risk of repeated actions and any artifact lifetime. Revocation blocks new operations and cannot recall an issued artifact.
+Schema 21 and archive format 4 require a fresh development wallet. This includes replacing development stores that lack the agent document version on tasks. Preserve older stores separately and re-author grants. There is no migration.
+
+Start with one call for an hour. Choose a budget on metered operations. Each unlimited choice requires separate owner acknowledgement, including on a later revision. Review the risk of repeated actions and any artifact lifetime. Revocation blocks new operations and cannot recall an issued artifact.
 
 Cedar omits absent ceiling attributes. Guard optional reads with expressions such as `if resource has limit_calls then resource.used_calls < resource.limit_calls else true`. Calls and metered usage still accumulate. Check finite limits in simulation and inspect the active grant before approving unattended use.

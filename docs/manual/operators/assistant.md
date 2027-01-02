@@ -2,16 +2,16 @@
 title: Let an assistant draft a permission
 ---
 
-An operator wants a second pair of eyes on a proposed refund permission. The assistant needs the rules and examples. It does not need wallet access. This exercise ends with a reviewed draft and makes no Stripe calls.
+You’d like an assistant to check your proposed refund rules. What does it need to see? A few examples and the limits you intend to set are enough. You’ll review the draft yourself, without giving the assistant wallet access or calling Stripe.
 
 ## 1. Separate drafting from approval
 
-Keep the owner wallet and the assistant in separate security contexts. A process running as your OS user may be able to read owner credentials. For an untrusted assistant, use an isolated environment without the wallet directory, socket, signer, shell access to the owner host or provider credentials. A prompt alone cannot enforce this boundary.
+Run the assistant separately from the owner wallet. A process running as your OS user may be able to read owner credentials. For an untrusted assistant, use an isolated environment without the wallet directory, socket, signer, shell access to the owner host or provider credentials. A prompt alone cannot enforce this boundary.
 
 On the owner host, inspect the installed contract and pinned policies from the [CLI exercise](cli.md).
 
 ```sh
-export SIGNET_PROFILE=registry-dev
+export SIGNET_PROFILE=sandbox
 signet pack describe stripe.refund.create.v1 --plain
 signet policy describe stripe-review
 signet policy describe stripe-ceiling
@@ -49,10 +49,12 @@ signet validate change.json
 signet plan change.json --cases cases.json --out owner-review.json
 ```
 
-A passing suite says the wallet agreed with those examples. It cannot establish sandbox mode, provider state or the absence of other permissions. Check all three independently. Stop on a mismatch and ask for an explanation using redacted results. Never give an assistant owner access to fix a failed plan.
+A passing suite tells you how the wallet handled the examples you supplied. Check separately that you’re in the sandbox, that the provider shows the expected charge and that no other grant covers the action.
+
+If a result surprises you, stop and share only redacted results when asking for an explanation. Never give an assistant owner access to fix a failed plan.
 
 ## 4. Decide as owner
 
-For a rehearsal, discard the draft and plan. No grant was issued. For actual use, review `signet apply owner-review.json` in your trusted terminal and confirm only if the scope still matches. Record the issued ID. Use `signet grant authority GRANT_ID` to check it and `signet grant revoke GRANT_ID` to withdraw it.
+For a rehearsal, discard the draft and plan. No grant was issued. For actual use, review `signet --owner-sign-key owner-private.jwk apply owner-review.json` in your trusted terminal and confirm only if the scope still matches. Record the issued ID. Use `signet grant authority GRANT_ID` to check it and `signet grant revoke GRANT_ID` to withdraw it.
 
 An agent that later uses the permission signs as its own DID. The [MCP bridge](../app-developers/local-mcp-bridge.md) is optional for invocation. It has no role in the owner review above.

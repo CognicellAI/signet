@@ -1,17 +1,39 @@
 ---
-title: Owner Control API (:8091)
+title: Owner Control API
 ---
-The Owner Control API uses owner.sock on Unix. Explicit --owner enables loopback TCP. The Unix HTTP Host is 127.0.0.1:8091. Every request under `/api/v1` must:
+On Unix, connect through `owner.sock`. Use `--owner` to enable loopback TCP explicitly. For the Unix socket, set the HTTP Host to `127.0.0.1:8091`.
+
+Every request under `/api/v1` must meet these requirements.
+
 1. Pass `Authorization: Bearer <owner.token>` (read from the wallet directory).
 2. Send a valid loopback `Host` header (`127.0.0.1:8091` or `localhost:8091`).
 3. Omit browser `Origin` headers and cross-site `Sec-Fetch-Site` headers (`none` only).
 
 The default request body limit is **64 KiB**. Pack installation accepts **1 MiB** and policy simulation accepts a **512 KiB** JSON envelope.
 
+## Owner authorization
+
+Check `GET /api/v1/owner` before making changes. On a protected wallet the session token lets you inspect, prepare, simulate, deny tasks and revoke grants. Expanding authority also requires a signed decision.
+
+| Decision | How to submit it |
+| --- | --- |
+| Administrative change, including account connection, pairing, listing changes or bridge issuance | Post the action and exact input to `/api/v1/owner/challenge`. Review and sign the returned challenge. Include the JSON proof in `X-Signet-Owner-Proof` on the mutation. |
+| Grant or policy change | Review the prepared change and acknowledgements. Sign its `authorization_challenge` and include `proof` in the confirmation body. |
+| Task approval | For an existing grant use the current signed review (`approval_request_jws`) when available. Otherwise obtain the appropriate task challenge. Send the signed decision in `X-Signet-Owner-Proof`. A new grant also requires the reviewed consent body below. |
+
+Follow the [signed decision contract](https://github.com/CognicellAI/signet/blob/main/docs/contracts/signed-decisions.md). A review digest alone does not prove who approved the change. For browser OAuth callbacks, start the owner listener explicitly on loopback and register that exact callback address.
+
 ## Endpoints
 
 | Method & Path | Purpose |
 | --- | --- |
+| `GET /api/v1/owner` | Inspect owner protection status. |
+| `POST /api/v1/owner/challenge` | Prepare a signing challenge for an administrative action. |
+| `GET /api/v1/approvers`, `POST /api/v1/approvers` | List or enroll delegated approvers. |
+| `DELETE /api/v1/approvers/{id}` | Remove an approver. |
+| `GET /api/v1/bridge-tokens`, `POST /api/v1/bridge-tokens` | List token metadata or issue a bridge token. |
+| `DELETE /api/v1/bridge-tokens/{id}` | Revoke the token. |
+| `GET /api/v1/tasks/{id}` | Inspect a task as owner. |
 | `GET /api/v1/wallet` | Wallet DID, SCID, `public_base_url`, `agent_card_visibility`, installed `operations`, and `authorization` settings. Each operation includes `discovery_eligible`, the wallet’s decision on whether the owner may list it for an agent. |
 | `PUT /api/v1/settings` | Update `public_base_url`, `agent_card_visibility` (`minimal` \| `full`), `wallet_labels`, `agent_labels`, or PDP mode (`cedar` \| `authzen`). |
 | `GET /api/v1/packs` | List installed manifest packs and their receipts. |
@@ -53,9 +75,13 @@ See [Connect a private HTTPS provider](../wallet-owners/accounts-and-access.md#c
 
 ### Review and confirm an owner change
 
-The same JSON contract serves every editor. Use the loopback Owner API with owner authentication on every call. No template, compiler or editor identifier travels to the wallet.
+All editors submit the same JSON to the loopback Owner API. Authenticate each call. Keep template, compiler and editor identifiers local.
 
-1. Read `GET /authorization/describe`. Version 1 returns `description_digest` and `operations` with `operation`, `manifest_sha256`, `input_schema`, `grant_target_schema`, `output_schema`, `cedar_schema`, `meta`, supported `obligations`, `sample`, `unit`, optional `money` and inspection data. The Cedar action context can differ from the input, especially for arrays. Only offer money conversion for a known currency and scale. Other meters use integers in the specified unit. Required scope values must already exist. Compare the opaque `description_digest` with the value returned by preparation and wallet-backed simulation. If it changes, refresh the description, revalidate the draft against the new fields and units and require a fresh review. The digest covers the whole installed catalog.
+1. Read `GET /authorization/describe`. Version 1 returns `description_digest` and `operations` with `operation`, `manifest_sha256`, `input_schema`, `grant_target_schema`, `output_schema`, `cedar_schema`, `meta`, supported `obligations`, `sample`, `unit`, optional `money` and inspection data.
+
+   The Cedar action context can differ from the input, especially for arrays. Only offer money conversion for a known currency and scale. Other meters use integers in the specified unit. Required scope values must already exist.
+
+   Compare the opaque `description_digest` with the value returned by preparation and wallet-backed simulation. If it changes, refresh the description, revalidate the draft against the new fields and units and require a fresh review. The digest covers the whole installed catalog.
 2. Submit a single policy to `POST /authorization/validate`. Send `policy_id`, `policy_revision`, exact UTF-8 `source` and `enabled` (defaults to false). The response includes the SHA-256 digest of the source bytes. An omitted revision resolves to that digest. Use explicit identities for approval guards. Diagnostics include a message and, when Cedar supplies them, UTF-8 byte offsets and lengths. Validation publishes nothing.
 3. Submit a change to `POST /authorization/prepare`. The example below creates a restriction and pins it to one existing grant. Include every unrelated attachment in each replacement row. Omit unchanged rows. Replace the example grant ID and revision with values from this wallet.
 
@@ -75,10 +101,14 @@ The same JSON contract serves every editor. Use the loopback Owner API with owne
 }
 ~~~
 
-The change may instead include a `grant` object with `agent_did`, `credential_handle`, `op`, `target`, `limit_calls`, `budget_max` and exclusive `expires_at` in Unix seconds. Optional fields include `approval_ttl` in seconds, `step_up`, `pinned_kid` and `attachments`. Include a new policy and its exact attachment in the same change for atomic inline creation. To disable a wallet-wide revision resubmit that revision with its original source and `enabled: false`. Pins remain active. To delete an ID prepare only `{"delete":"short-lived"}`. The wallet shows every sibling and all blocking current or historical pins in `references`.
+The change may instead include a `grant` object with `agent_did`, `credential_handle`, `op`, `target`, `limit_calls`, `budget_max` and exclusive `expires_at` in Unix seconds. Optional fields include `approval_ttl` in seconds, `step_up`, `pinned_kid` and `attachments`. Include a new policy and its exact attachment in the same change for atomic inline creation.
+
+To disable a wallet-wide revision resubmit that revision with its original source and `enabled: false`. Pins remain active.
+
+To delete an ID prepare only `{"delete":"short-lived"}`. The wallet shows every sibling and all blocking current or historical pins in `references`.
 
 4. Check `before`, `after`, `issued`, `published`, `rebound`, `affected_grants`, `inactive_grants`, `pending_tasks`, `external_check`, `warnings` and `errors`. Do not proceed on errors. Simulate the same change and verify its review digest. Keep the exact reviewed bytes.
-5. Submit `{"change": <reviewed change>, "review_digest": "<review digest>"}` to `POST /authorization/confirm`. Deletion also requires `confirm_delete` equal to the typed ID. One confirmation commits all rows or none. On HTTP 409 show the refreshed review, or the diagnostic if a valid candidate can no longer be built. Never automatically retry a confirmation. A digest grants no access to the API. Revocation stays directly available.
+5. Submit `{"change": <reviewed change>, "review_digest": "<review digest>"}` to `POST /authorization/confirm`. For protected changes, include the signed `proof` and any required `acknowledgements` in that body. Deletion also requires `confirm_delete` equal to the typed ID. One confirmation commits all rows or none. On HTTP 409 show the refreshed review, or the diagnostic if a valid candidate can no longer be built. Never automatically retry a confirmation. A digest grants no access to the API. Revocation stays directly available.
 
 ### Run wallet-backed cases
 
@@ -97,9 +127,19 @@ Send this document to `POST /policies/simulate`, or use `signet grant simulate s
 }
 ~~~
 
-Omit the selector and supply `agent_did` and `op` to test unique selection. Optional hypothetical overrides are `occurred_at`, `used_calls`, `budget_spent` and a connected `caller_kid`. The adapter verifies arguments and derives cost. Use synthetic or redacted examples only. Never save proofs, tokens, approvals or issued capabilities. The wallet compares `current` and `candidate` at one time per case. `if_approved` reruns a step-up with exactly the requested IDs. It cannot grant consent. `mismatches` lists differences against expected decision fields including `firing_policy_ids` and `step_up_policy_ids`. The suite limit is 64 KiB. A local allow cannot promise successful dispatch.
+Omit the selector and supply `agent_did` and `op` to test unique selection. Optional hypothetical overrides are `occurred_at`, `used_calls`, `budget_spent` and a connected `caller_kid`. The adapter verifies arguments and derives cost.
 
-Read `decision` on owner tasks and `authorization` on recent decision events. `evidence` contains the evaluation time, cost, request `unit`, `grant_unit`, call and budget counters, limits and expiry. Only compare amounts when both units are known and equal. `applicable_policy_revisions` identifies the selected wallet-wide and pinned restrictions. `evaluated_policy_revisions` records revisions submitted to Cedar in the passes actually run. The difference identifies skipped revisions. An obligation skipped on a denial or step-up can run after approval. Missing historical evidence stays unknown. An `external_check` means the local verdict was allow. Report the external result and task dispatch state separately. For a standing grant, `approval_current` previews the pending approval against the current local PDP snapshot, including remaining calls and budget. Hide approval controls when false. This preview creates no reservation and makes no external check. Live approval repeats the wallet checks. Neither simulations nor editor hints participate in live decisions.
+Use synthetic or redacted examples only. Never save proofs, tokens, approvals or issued capabilities.
+
+The wallet compares `current` and `candidate` at one time per case. `if_approved` reruns a step-up with exactly the requested IDs. It cannot grant consent. `mismatches` lists differences against expected decision fields including `firing_policy_ids` and `step_up_policy_ids`. The suite limit is 64 KiB. A local allow cannot promise successful dispatch.
+
+Read `decision` on owner tasks and `authorization` on recent decision events. `evidence` contains the evaluation time, cost, request `unit`, `grant_unit`, call and budget counters, limits and expiry. Only compare amounts when both units are known and equal.
+
+`applicable_policy_revisions` identifies the selected wallet-wide and pinned restrictions. `evaluated_policy_revisions` records revisions submitted to Cedar in the passes actually run. The difference identifies skipped revisions. An obligation skipped on a denial or step-up can run after approval. Missing historical evidence stays unknown.
+
+An `external_check` means the local verdict was allow. Report the external result and task dispatch state separately.
+
+For a standing grant, `approval_current` previews the pending approval against the current local PDP snapshot, including remaining calls and budget. Hide approval controls when false. This preview creates no reservation and makes no external check. Live approval repeats the wallet checks. Neither simulations nor editor hints participate in live decisions.
 
 ### Simulate local authorization (`POST /api/v1/policies/simulate`)
 
@@ -109,10 +149,16 @@ The result includes `verdict`, `reason_code`, `mandatory_bounds`, `applicable_po
 
 ### Confirm grant ceilings
 
-Supply all three keys exactly once. Choose 1–100,000 calls, a future expiry and a positive integer budget in the operation’s unit. Use null for an inapplicable unmetered budget or an explicitly removed ceiling. Each entry in `limit_review` identifies the grant position. Match `required_acknowledgements` with explicit owner choices in the confirmation alongside `change` and `review_digest`. For the first unmetered grant without call or time limits, send `"acknowledgements":{"0":["no_call_limit","no_expiry"]}`. For an uncapped metered budget put `no_budget_limit` first. Rebinding requires fresh consent for retained unlimited dimensions. Never automatically echo the requirements. A changed review requires another prepare and confirmation.
+Supply all three keys exactly once. Choose 1–100,000 calls, a future expiry and a positive integer budget in the operation’s unit. Use null for an inapplicable unmetered budget or an explicitly removed ceiling.
+
+Each entry in `limit_review` identifies the grant position. Match `required_acknowledgements` with explicit owner choices in the confirmation alongside `change` and `review_digest`. For the first unmetered grant without call or time limits, send `"acknowledgements":{"0":["no_call_limit","no_expiry"]}`. For an uncapped metered budget put `no_budget_limit` first.
+
+Rebinding requires fresh consent for retained unlimited dimensions. Never automatically echo the requirements. A changed review requires another prepare and confirmation.
 
 ### Approve a pending task (`POST /api/v1/tasks/{id}/approve`)
-When creating a grant, include a `credential_handle`, any narrower bounds and `consent`. Omitted overrides retain the signed request. Explicit null overrides are invalid. For a step-up on an existing grant, send `{}`. The wallet returns HTTP 400 for proposed overrides on an existing grant and leaves the task pending.
+When creating a grant, include a `credential_handle`, any narrower bounds and `consent`. Omitted overrides retain the signed request. Explicit null overrides are invalid.
+
+For a step-up on an existing grant, send `{}`. The wallet returns HTTP 400 for proposed overrides on an existing grant and leaves the task pending.
 ```json
 {
   "credential_handle": "metered-account",
@@ -134,7 +180,9 @@ Approval preserves the requested target unless the adapter can prove that the se
 
 The digest is lowercase SHA-256 hex of compact UTF-8 JSON for `[task.id, task.canonical_request_digest, task.decision.decision_id, reviewed_at, acknowledgements, choices]`. Sort object keys recursively, preserve array order and leave Unicode unescaped. The choices object contains the approval body without `consent`. Omit unused overrides and empty attachments. The owner SDK’s `reviewed_approval` helper constructs this body. The example timestamp and digest must be replaced for every review.
 
-Read the returned task state. A narrower scope that excludes the operation cannot authorize dispatch. The owner receives `403` with a reason code for a hard denial. Invalidated approval requires a fresh request. A `503` with `authzen_evaluation_failed` leaves an unexpired task pending with no reservation. Confirm again to repeat local authorization and the veto check. The agent receives no policy details.
+Read the returned task state. A narrower scope that excludes the operation cannot authorize dispatch. The owner receives `403` with a reason code for a hard denial. Invalidated approval requires a fresh request.
+
+A `503` with `authzen_evaluation_failed` leaves an unexpired task pending with no reservation. Confirm again to repeat local authorization and the veto check. The agent receives no policy details.
 
 ### Install a pack live (`POST /api/v1/packs`)
 ```json
@@ -169,4 +217,8 @@ Read the returned task state. A narrower scope that excludes the operation canno
 
 An enrolled approver needs the distinct action `authorization.confirm`. Enrollment activates required proof for prepared owner changes. Revocation of the last such key does not enable bearer-only confirmation. Arrange a recovery approver before revocation. Treat this development feature as unsuitable for real-money use on a shared workstation.
 
-Review the full prepared change. Use the returned authorization_challenge exactly, adding only approver_id and a unique jti. Its type is signet.authorization.confirm.v1. The wallet binds wallet_scid, prepared_digest, prior_snapshot_digest, acknowledgements, challenge and exp. The signer must independently establish that the reviewed change is intended. Supply the Ed25519 JWS or enrolled WebAuthn proof object in proof alongside the original confirmation fields. The challenge expires after five minutes. After a lost response, replay the identical signed confirmation to recover the receipt within 24 hours. Never change the input or reuse the same identifier for a different action. Task receipts and grants have distinct purposes. This endpoint remains owner-only.
+Review the full prepared change. Use the returned authorization_challenge exactly, adding only approver_id and a unique jti. Its type is signet.authorization.confirm.v1. The wallet binds wallet_scid, prepared_digest, prior_snapshot_digest, acknowledgements, challenge and exp.
+
+The signer must independently establish that the reviewed change is intended. Supply the Ed25519 JWS or enrolled WebAuthn proof object in proof alongside the original confirmation fields. The challenge expires after five minutes.
+
+After a lost response, replay the identical signed confirmation to recover the receipt within 24 hours. Never change the input or reuse the same identifier for a different action. Task receipts and grants have distinct purposes. This endpoint remains owner-only.

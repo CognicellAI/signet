@@ -1,6 +1,9 @@
 ---
 title: A2A 1.0 wire contract (:8090)
 ---
+
+For a working client, [try the Python exercise](../source-walkthroughs.md#try-the-python-client). For an error response, [check the request](../troubleshooting.md) before retrying.
+
 ## Public endpoints
 
 | Method & Path | Content-Type | Purpose |
@@ -14,7 +17,9 @@ Optional header: `A2A-Version: 1.0` (absent/empty, `"1.0"`, or `"1.0.0"` are acc
 
 ## Request proof
 
-Every `POST /a2a` call must carry a request-integrity proof computed over the **exact raw UTF-8 HTTP request body bytes** and bound to this wallet's DID. Signet accepts two transport profiles (never both at once — sending `Authorization` together with `Signature`/`Signature-Input` fails closed with `401`):
+Sign the exact UTF-8 bytes of the HTTP body you send to `POST /a2a`. Bind the proof to the receiving wallet’s DID. Even a change in JSON whitespace after signing invalidates the proof.
+
+Use exactly one of the two profiles below. Sending `Authorization` alongside `Signature` or `Signature-Input` results in `401`.
 
 ### Profile 1 (default): RFC 9421 HTTP Message Signatures + RFC 9530 `Content-Digest`
 
@@ -31,7 +36,7 @@ Signature: sig1=:<std-base64(raw_signature)>:
 Strict profile rules:
 
 - Exactly one signature label in each of `Signature-Input` and `Signature`, and the labels must match.
-- Covered components: `content-digest` and `a2a-target-did` are **required**; `@method` is optional. Anything else (`@authority`, `@target-uri`, `@path`, per-component parameters, …) is rejected — the profile deliberately avoids proxy-rewritten components, so Cloudflare Tunnel, Tailscale Funnel, nginx, and Kubernetes Ingress never break verification.
+- Covered components: `content-digest` and `a2a-target-did` are **required**; `@method` is optional. Anything else (`@authority`, `@target-uri`, `@path`, per-component parameters, …) is rejected. A proxy must still preserve the body and signed headers.
 - `Content-Digest` (RFC 9530): exactly one `sha-256` member as an RFC 8941 byte sequence over the exact raw body.
 - `A2A-Target-DID`: single value equal to this wallet's active `did:webvh` (audience binding for `GetExtendedAgentCard`, `GetTask`, `CancelTask`, `SubscribeToTask`).
 - `alg` — `ed25519` or `ecdsa-p256-sha256` (64-byte raw signatures); `keyid` — `<iss>#<fragment>` under `authentication`/`assertionMethod` of the connected caller DID.
@@ -49,13 +54,13 @@ Strict profile rules:
   - `jti` — single-use per-transmission nonce (`16..=128` `[A-Za-z0-9-_]`)
   - `iat`, `exp` — `1 <= exp - iat <= 120` seconds (`±30s` clock skew)
 
-Both profiles resolve the caller's key through the same pinned `did:webvh` history and share the same single-use nonce store, lifetime bounds, and audit fields (`proof_typ` records `rfc9421` vs. the bearer `typ`).
+Both profiles resolve the caller's key through the same pinned `did:webvh` history and share the same single-use nonce store, lifetime bounds, and audit fields. For HTTP signatures, `proof_typ` records `rfc9421`. For bearer proofs it records the token’s `typ`.
 
 ## JSON-RPC 2.0 methods
 
 | Method | `params` | Behavior |
 | --- | --- | --- |
-| `GetExtendedAgentCard` | `{}` (or omitted) | Returns a personalized, DID-signed `AgentCard` (`Cache-Control: private, no-store`) with `urn:signet:operation-discovery:v1` (`request_sha256`, `<= 60s` TTL, `operations` from `operation_listings` and active eligible grants). PDP-free; zero side effects. |
+| `GetExtendedAgentCard` | `{}` (or omitted) | Returns a personalized, DID-signed `AgentCard` (`Cache-Control: private, no-store`) with `urn:signet:operation-discovery:v1` (`request_sha256`, `<= 60s` TTL, `operations` from `operation_listings` and active eligible grants). Consumes no grant quota and makes no provider call. |
 | `SendMessage` | `{"message": {"messageId": "...", "role": "ROLE_USER", "parts": [{"data": {...}}]}}` | Requires a JSON `DataPart` (`wallet_did`, `action`: `"invoke"` \| `"request_grant"`, `op`, `args`, optional `request_id`, `grant_id`, `jit_grant`). Normalizes safe binary64 whole-number floats (`±(2^53 - 1)`) for declared integer fields before hashing `canonical_request_digest`. Returns `{"task": <A2aTask>}`. |
 | `SendStreamingMessage` | Same as `SendMessage` | SSE stream starting with `StreamResponse.task`; closes immediately on terminal states **or** `TASK_STATE_AUTH_REQUIRED`. |
 | `GetTask` | `{"id": "<task_id>"}` | Returns caller's `<A2aTask>`; redacts expired `TargetEnforced` artifacts (`{"expired": true, ...}`). |
@@ -66,7 +71,7 @@ Both profiles resolve the caller's key through the same pinned `did:webvh` histo
 
 | HTTP | JSON-RPC Code | Cause |
 | --- | --- | --- |
-| `401` | `-32001` | Invalid, expired, or replayed proof; tampered body (`content_sha256` / `Content-Digest`); dual proof mechanisms (`Authorization` + `Signature`); malformed RFC 9421 headers (`duplicate_header`, `malformed_signature_input`, `malformed_signature`, `malformed_content_digest`, `malformed_target_did`, `unsupported_covered_components`, `unsupported_signature_alg`, `invalid_nonce`) (`id: null`). |
+| `401` | `-32001` | `invalid or expired request proof` (`id: null`). Check expiry, replay, body integrity, target DID, duplicate headers and conflicting proof profiles. |
 | `403` | `-32001` | Access denied. A policy denial returns `policy_denied`. The owner can inspect decision evidence on the wallet. |
 | `404` | `-32001` | Unknown `task_id` (`Task not found`). |
 | `409` | `-32010` | `request_id` reused with mutated payload (`request_id reused with different content`). |

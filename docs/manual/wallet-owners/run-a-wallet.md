@@ -1,11 +1,14 @@
 ---
 title: Wallet hosting, backup and recovery
 ---
+
+For your first deployment, [check the local wallet](../operate.md#check-a-local-wallet) before exposing a public route. If you’re restoring data, [choose a recovery path](../operate.md#choose-a-recovery-path) first.
+
 A wallet owner decides who may use a credential. A wallet operator runs the service, protects its storage, and handles recovery. One person can do both jobs, or an organization can separate them.
 
 ![Signet wallet containers and local stores: Signet core separates SQLite policy state from the age-encrypted vault and owner-only manifest files.](../../architecture/c4-containers.png)
 
-Use the [Owner Companion](owner-companion.md) for browser and terminal controls on the wallet host. The API examples below also work directly with a running wallet.
+Keep the [Owner Companion](owner-companion.md) and terminal controls on the wallet host. Before you set up a public address, check which files and interfaces should stay private.
 
 ## Storage layout and encryption
 
@@ -22,16 +25,15 @@ Every Signet wallet directory (`--dir DIRECTORY`) requires owner-only permission
 
 ## Exposing the public A2A surface safely
 
-`signet wallet start` runs two separate HTTP listeners:
+A caller needs to reach the wallet to request an action. It should never reach the controls you use to approve it. `signet wallet start` separates those two interfaces.
 - **Public Agent Surface (`--listen`, default `127.0.0.1:8090`):** Serves `/.well-known/did.json`, `/.well-known/did.jsonl`, signed `/.well-known/agent-card.json`, and `POST /a2a`.
 - **Owner Control API (`owner.sock` on Unix):** Explicit --owner enables loopback TCP (`Host`-validated, CSRF-protected) administrative API. **Never expose port 8091 to the public internet.**
 
-When placing a wallet behind an HTTPS reverse proxy or tunnel (such as nginx, Caddy, Cloudflare Tunnel, or Tailscale Funnel):
+For a reverse proxy or tunnel, set `wallet` to your existing wallet directory and replace both occurrences of `alice-wallet.example` with your public host. Stop any running instance of this wallet before starting it with the new settings.
 
 ```sh
 signet --dir "$wallet" wallet start \
   --listen 127.0.0.1:8090 \
-  --owner 127.0.0.1:8091 \
   --public-url https://alice-wallet.example \
   --allowed-host alice-wallet.example,127.0.0.1:8090 \
   --visibility minimal
@@ -44,12 +46,12 @@ signet --dir "$wallet" wallet start \
 
 ## Observability and telemetry
 
-Signet does not store long-term audit logs in SQLite. Instead, it maintains a bounded in-memory timeline (`GET /api/v1/events/recent`, last 500 events) and exports OpenTelemetry traces, logs, and metrics:
+For a recent decision, check `GET /api/v1/events/recent`. The wallet keeps the last 500 events in memory. If you’ll need them after a restart or after they leave that window, configure an external collector. SQLite holds no long-term audit log. Signet can export OpenTelemetry traces, logs and metrics.
 
-- **OpenMetrics:** Scrapable at `GET /api/v1/metrics` on the loopback owner API.
+- **OpenMetrics:** Scrapable at `GET /api/v1/metrics` on the local owner API.
 - **OTLP/HTTP JSON:** Pass `--otlp-endpoint https://collector.example` (or set `OTEL_EXPORTER_OTLP_ENDPOINT`), `--log-format json`, and optional `--audit-checkpoints` to sign periodic batch digests with the wallet's `did:webvh` key.
 - **Webhooks:** Pass `--approval-webhook https://...` to receive `auth_required` and `task_updated` notifications for external approval bots.
-- **Content-free guarantee:** Credentials, signed JWS proofs, issued S3 presigned URLs, and raw provider payloads never enter spans, logs, or metrics.
+- **Routine telemetry:** Credentials, signed JWS proofs, issued S3 presigned URLs, and raw provider payloads are excluded from routine wallet telemetry. Check any extra proxy or collector logging separately.
 
 ## Backup, handoff and identity migration
 

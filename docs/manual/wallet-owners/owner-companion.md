@@ -2,32 +2,45 @@
 title: Use the Owner Companion
 ---
 
-The Owner Companion gives a running Signet wallet a browser dashboard. The Rust signet CLI handles terminal approvals. Run it on the wallet host so it can read the short-lived owner token from your wallet directory.
+If your wallet is already running, skip to [Open the browser companion](#open-the-browser-companion) or [Use the terminal](#use-the-terminal). The Owner Companion gives you a browser dashboard. The Rust CLI also lets you handle approvals in a terminal.
+
+Run the owner tools on the wallet host. They need to read the short-lived owner token from your wallet directory.
+
+## Install the companion
+
+Use Python 3.11 or later in a virtual environment on the wallet host. Put the matching `signet` binary on your PATH. From the [checkout root](../source-walkthroughs.md#get-the-example-files), install the browser companion once.
+
+```sh
+python -m pip install './sdk/owner[web]'
+```
 
 ## Create or start a wallet
 
-Install the Python package below and put the matching `signet` binary on your trusted PATH. Use a new private directory for first run.
+If you already started Signet in a terminal, skip to [opening the companion](#open-the-browser-companion). For a new wallet, choose a private directory that doesn’t contain an existing wallet.
 
 ```sh
 python -m signet_owner.web --setup --dir "$HOME/.signet/trial"
 ```
 
-Open the single-use sign-in link, check the selected directory and choose **Create wallet**. Save the DID. Select **Unlock and start wallet** separately. Until you do, the companion blocks all account, approval and policy actions. Restarting setup with the same directory lets you resume. Use `--setup-bundle PATH` only with an independently reviewed unsigned development bundle. The companion asks for the digest before installation.
+Open the single-use sign-in link, check the selected directory and select the signed public Owner Key document generated during [setup](setup.md) and choose **Create wallet**. Save the DID.
+
+Select **Unlock and start wallet** separately. Until you do, the companion blocks all account, approval and policy actions. Restarting setup with the same directory lets you resume. Use `--setup-bundle PATH` only with an independently reviewed unsigned development bundle. The companion asks for the digest before installation.
 
 The browser and local companion handle the passphrase in setup mode. Use a trusted browser and machine. For terminal-only passphrase entry, start Signet yourself and attach as described below. Closing a browser tab leaves the server running. Stopping the setup companion normally also stops the wallet it launched.
 
 ## Open the browser companion
 
-PyPI publication is pending. With Python 3.11 or later, install the browser companion from a Signet checkout and start it on the wallet host.
+If you haven’t [installed the companion](#install-the-companion), do that first. To attach to a running wallet, open a second terminal in the same Python environment.
 
 ```sh
-python -m pip install './sdk/owner[web]'
 python -m signet_owner.web --dir ~/.signet/wallet
 ```
 
-After publication, a fresh machine can install the browser companion with `python -m pip install 'signet-owner[web]'`.
-
 Use the directory you supplied when starting your wallet. The browser opens on `127.0.0.1:8092`. If you use `--no-open`, paste the printed single-use link into your browser. The link expires after five minutes. Restart the companion for a fresh link when the 15-minute browser session expires.
+
+On a protected wallet, expect to [sign changes that grant access](../reference/owner-api.md#owner-authorization). Start the wallet with an explicit loopback owner listener for browser OAuth callbacks.
+
+To connect an account for the first time, follow these steps in order. If you’re here to decide a pending request, go straight to **Approvals**.
 
 1. In **Manifest packs**, paste the bundle and enter the expected publisher DID. Check the receipt and operation list after installation.
 2. In **Accounts**, start the provider’s OAuth flow, authorize in the new tab, then refresh Accounts. A provider credential can also be sealed directly.
@@ -43,7 +56,7 @@ Use **Policy Studio** for Cedar rules, simulation, wallet and agent labels, and 
 Install `./sdk/owner` without the web extra if you only need the terminal commands.
 
 ```sh
-signet approval watch --dir ~/.signet/wallet
+signet --owner-sign-key owner-private.jwk approval watch --dir ~/.signet/wallet
 signet approval list --dir ~/.signet/wallet
 signet grant list --dir ~/.signet/wallet
 signet grant revoke GRANT_ID --dir ~/.signet/wallet

@@ -1,0 +1,10 @@
+{
+  "version": 3,
+  "routes": [
+    { "src": "/(.*)", "headers": { "X-Robots-Tag": "noindex" }, "continue": true },
+    { "src": "/signet/?$", "status": 307, "headers": { "Location": "/" } },
+    { "src": "/signet/(.+)$", "status": 307, "headers": { "Location": "/$1" } },
+    { "handle": "filesystem" },
+    { "src": "/(.*)", "status": 404, "dest": "/404.html" }
+  ]
+}

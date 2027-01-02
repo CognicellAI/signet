@@ -2,7 +2,11 @@
 title: Call a wallet from a local MCP client
 ---
 
-The local Signet bridge exposes wallet-discovered operations to an MCP stdio client. It signs as the connected agent; the wallet holds provider credentials and decides every call.
+:::note[Experimental prototype]
+Further development of this local bridge is deferred. For a new caller use [signed A2A](../build.md). A pack can still use MCP to reach a provider independently of this bridge.
+:::
+
+A desktop client that speaks MCP can use this bridge to list and request operations from a Signet Wallet. The client talks to the bridge over standard input and output (stdio). The bridge signs each request as the connected agent. The wallet keeps the provider credentials and decides whether the action may proceed.
 
 Install the standalone bridge with `cargo install --locked --path bridges/mcp` and install the compatible `signet` binary. To use the optional Python bootstrap helper below, install the existing client with `python -m pip install ./sdk/python`. Create a private passphrase file and provision a fresh agent identity without writing the raw key to disk:
 
@@ -32,6 +36,8 @@ Configure the MCP client to launch `signet-mcp-bridge --config /absolute/path/to
 The Rust crate has its own workspace and lockfile; it has not been published as a separate repository. Recorded Claude Code, Cursor and OpenCode sessions remain release gates.
 
 ## Diagnose missing tools
+
+If a tool disappears from the client, check what the wallet is offering this particular agent before changing its permissions.
 
 Run this with the agent's existing configuration in its trusted environment.
 

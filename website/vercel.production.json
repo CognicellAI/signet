@@ -1,0 +1,9 @@
+{
+  "version": 3,
+  "routes": [
+    { "src": "/signet/?$", "status": 308, "headers": { "Location": "/" } },
+    { "src": "/signet/([^/].*)$", "status": 308, "headers": { "Location": "https://docs.signetlock.dev/$1" } },
+    { "handle": "filesystem" },
+    { "src": "/(.*)", "status": 404, "dest": "/404.html" }
+  ]
+}

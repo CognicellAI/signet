@@ -1,15 +1,23 @@
 ---
 title: Review a provider’s operations
 ---
-An OpenAPI document or MCP tool catalog tells you what a provider exposes. A reviewed Signet manifest turns one operation into a strict, closed contract specifying what inputs are allowed, what bounds an owner can constrain, and which fields an agent can receive.
+A provider’s OpenAPI document or MCP catalog tells you which operations exist. Start with the one you want to make available. A caller reading one issue may need only its state, even if the provider returns the whole record.
+
+Use the manifest to spell out every accepted input, which values the owner can restrict and exactly which fields the caller may receive.
+
+If you haven’t built `signet-import`, [build it and run the sample checks](first-pack.md#test-what-leaves-the-wallet) first. Keep the same terminal open.
 
 ## 1. Capture a complete inventory
 
 Use `inventory openapi` with a local file or static HTTPS URL, or `inventory mcp` with an authenticated MCP server (`--auth-context` names the account/scope so future diffs compare equivalent scans):
 
 ```sh
-signet-import inventory openapi ./openapi.json --out inventory.json
+signet-import inventory openapi tests/fixtures/import/github-issue.json --out inventory.json
+```
 
+Use the OpenAPI command above for the GitHub example in this chapter. If your provider uses MCP, choose this alternative in a separate working directory. Set `provider_mcp_url` and supply `PROVIDER_ACCESS_TOKEN` through your secret manager. Use the source ID and manifest for that provider in step 3.
+
+```sh
 signet-import inventory mcp "$provider_mcp_url" \
   --auth-context team-a-read \
   --bearer-env PROVIDER_ACCESS_TOKEN \
@@ -20,7 +28,7 @@ If an MCP pagination cursor fails mid-scan, `signet-import` writes `"complete": 
 
 ## 2. Author the reviewed manifest
 
-Inspect each generated draft in `inventory.json` and replace every `"TODO"` field. Here is a complete, minimal HTTP GET manifest (`tests/fixtures/packs/github/github.issue.read.v1.json`):
+Inspect each generated draft in `inventory.json` and replace every `"TODO"` field. Follow the issue identifier from the input to the provider request, then check which fields survive in the reply. This is a complete, minimal HTTP GET manifest (`tests/fixtures/packs/github/github.issue.read.v1.json`):
 
 ```json
 {

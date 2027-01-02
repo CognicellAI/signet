@@ -31,4 +31,4 @@ To replace recordings, use disposable credentials and loopback mocks with `cargo
 
 Vercel project `signetlock` builds `site/` with the Astro preset and serves `dist/`. Branches get previews. Production follows main. No wallet, provider credentials or runtime server are required.
 
-GitHub Pages builds the [technical manual](../website/README.md) separately. The manual links to [Signet Playground](https://signetlock.dev/playground/) and redirects existing bookmarks. Keep the navbar, video page, Playground guide and redirect in sync with the Astro site URL.
+The dedicated Vercel project builds the [technical manual](../website/README.md) separately. GitHub Pages redirects legacy bookmarks. The manual links to [Signet Playground](https://signetlock.dev/playground/) and redirects existing bookmarks. Keep the navbar, video page, Playground guide and redirect in sync with the Astro site URL.

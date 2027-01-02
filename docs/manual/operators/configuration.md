@@ -2,14 +2,16 @@
 title: Plan and apply a JSON change
 ---
 
-Use this workflow when a second person needs to review a permission or you expect to repeat it. The wallet accepts one authorization change at a time. It does not continuously reconcile files. Deleting a file does not revoke a grant.
+If a colleague needs to check a permission before you issue it, save the proposed change in a file. You can also use this workflow to repeat a review.
+
+The wallet applies one change at a time. Once you issue a grant, editing or deleting the file leaves the grant in place. To withdraw access, revoke the grant in the wallet.
 
 ## 1. Capture the scope
 
 Start with a running development wallet and the two policies from [the CLI tutorial](cli.md). Use a private working directory outside source control. Review the source grant before copying it.
 
 ```sh
-export SIGNET_PROFILE=registry-dev
+export SIGNET_PROFILE=sandbox
 signet grant list
 signet grant authority GRANT_ID
 signet grant template GRANT_ID --ttl 2h --out refund.json
@@ -39,14 +41,16 @@ signet validate refund.json
 signet plan refund.json --cases cases.json --out refund.plan.json
 ```
 
-Validation and planning require the running owner wallet. Neither issues authority nor contacts the provider. An unexpected verdict, invalid input or changed snapshot prevents saving a plan. Use a new output name for each review. An existing file is never overwritten and may contain an older plan.
+Validation and planning require the running owner wallet. Neither issues authority nor contacts the provider. An unexpected verdict, invalid input or changed snapshot prevents saving a plan.
+
+Use a new output name for each review. An existing file is never overwritten and may contain an older plan.
 
 Inspect the actual charge, exact expiry, limits, caller and revisions. Check denials individually because more than one rule can block a request. If an existing grant still covers this scope, decide whether you need another full budget. Stop here for a rehearsal.
 
 ## 3. Apply the reviewed file once
 
 ```sh
-signet apply refund.plan.json
+signet --owner-sign-key owner-private.jwk apply refund.plan.json
 signet grant list
 ```
 

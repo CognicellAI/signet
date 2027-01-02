@@ -2,11 +2,15 @@
 title: Reach a wallet over public HTTPS
 ---
 
-**Source baseline:** Signet 0.2.0 at commit `425d9a2fec443f104272107c785139e28f02aa55`. Use a checkout containing these guides and scripts. Live acceptance on all three paths is pending.
+**Before you begin** Use the guide, scripts and binary from the same checkout. Live acceptance on all three paths is pending.
 
-You need two machines, a disposable wallet directory, Rust with Cargo, Python 3.11 or later, `curl`, and `jq`. Run the commands from the Signet checkout. The owner machine keeps `wallet.age` and `owner.token`. The caller machine keeps its own private signing identity. Copy the wallet DID to the caller over an authenticated channel.
+You need two machines, a disposable wallet directory, Rust with Cargo, Python 3.11 or later, `curl`, and `jq`. Run the commands from the Signet checkout.
+
+The owner machine keeps `wallet.age` and `owner.token`. The caller machine keeps its own private signing identity. Copy the wallet DID to the caller over an authenticated channel.
 
 ## 1. Choose one HTTPS route
+
+You’ll test the connection from both sides. The caller should be able to verify the wallet’s identity over HTTPS. The owner controls must remain unreachable from that same public address.
 
 All three routes forward to `127.0.0.1:8090` on the wallet machine. Run the chosen tunnel or proxy on that machine so both Signet listeners can stay on loopback. The Agent Card, DID history and `POST /a2a` use the public origin. The owner API stays on `127.0.0.1:8091`.
 
@@ -70,20 +74,31 @@ history="$work/history"
 mkdir "$history"
 public_url=https://your-public-host.example
 public_host=$(printf '%s' "$public_url" | cut -d/ -f3)
-wallet_did=$("$core" --dir "$wallet" wallet create \
+"$core" wallet generate-owner-key --private-out "$work/owner.jwk" --public-out "$work/owner.json"
+owner_cli() {
+  "$core" --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 --owner-sign-key "$work/owner.jwk" "$@"
+}
+wallet_did=$("$core" --dir "$wallet" wallet create --owner-key "$work/owner.json" \
   --address "$public_url" --service-url "$public_url/a2a")
 printf '%s\n' "$wallet_did"
 ~~~
 
-For a provider exercise, install the manifests and offline credentials from its guide before you serve. For the tunnel-only exercise, seal dummy S3 signing material while the wallet is stopped. The presigning operation runs locally and the dummy keys have no AWS authority.
+Keep this shell for owner commands. The `owner_cli` function signs changes with the private key. Keep that file on the owner machine. In a second terminal at the same checkout, set `work` to the path printed below, then start the wallet in the foreground.
 
 ~~~sh
-"$core" --dir "$wallet" pack add tests/fixtures/packs/s3 --allow-unsigned
-printf '%s\n' '{"type":"sigv4","provider":"s3","service":"s3","region":"us-east-1","endpoint":"https://s3.amazonaws.com","access_key":"dummy-field-guide","secret_key":"dummy-field-guide-secret"}' |
-  "$core" --dir "$wallet" account add tunnel-demo
+# Owner shell
+echo "$work"
 ~~~
 
-Start the wallet in the foreground. Preserve the variables above in the terminal you use for owner commands, or set them again in a second terminal.
+~~~sh
+# Second terminal
+work=/replace/with/printed/path
+core="$PWD/target/debug/signet"
+wallet="$work/wallet"
+history="$work/history"
+public_url=https://your-public-host.example
+public_host=$(printf '%s' "$public_url" | cut -d/ -f3)
+~~~
 
 ~~~sh
 "$core" --dir "$wallet" wallet start \
@@ -94,9 +109,17 @@ Start the wallet in the foreground. Preserve the variables above in the terminal
   --history-dir "$history"
 ~~~
 
+Back in the owner shell, skip this block if you’re following a provider guide. For the tunnel exercise, review the local S3 fixture and connect dummy keys. They have no AWS authority.
+
+~~~sh
+owner_cli pack install tests/fixtures/packs/s3 --allow-unsigned
+printf '%s\n' '{"type":"sigv4","provider":"s3","service":"s3","region":"us-east-1","endpoint":"https://s3.amazonaws.com","access_key":"dummy-field-guide","secret_key":"dummy-field-guide-secret"}' > "$work/dummy.json"
+owner_cli account connect tunnel-demo --file "$work/dummy.json"
+~~~
+
 With standard HTTPS, use `wallet.example.org` in the allowlist without `:443`. A `403 disallowed Host header` means the proxy forwarded a different authority. Add a port only when you intend to require it on that authority.
 
-With the root-domain DID used above, Signet serves its public history at `$public_url/.well-known/did.jsonl`. You can instead use a static HTTPS host you control as `init --address` and publish the exact `$wallet/did.jsonl` there. Use `/.well-known/did.jsonl` at the root or `/your/did/path/did.jsonl` for a path-based DID. Keep `--service-url` at the public wallet `/a2a` URL. The DID history and signed Agent Card must agree on that URL. The caller needs public wallet identity history for the public exposure check.
+With the root-domain DID used above, Signet serves its public history at `$public_url/.well-known/did.jsonl`. You can instead use a static HTTPS host you control as `wallet create --address` and publish the exact `$wallet/did.jsonl` there. Use `/.well-known/did.jsonl` at the root or `/your/did/path/did.jsonl` for a path-based DID. Keep `--service-url` at the public wallet `/a2a` URL. The DID history and signed Agent Card must agree on that URL. The caller needs public wallet identity history for the public exposure check.
 
 The `--history-dir` mirror supplies peer histories to the wallet without network resolution. Obtain a caller's history over an authenticated channel and name it with `signet --dir . history-name "$agent_did"`. Only copy public `did.jsonl` files there.
 
@@ -119,7 +142,7 @@ stty echo
 printf '\n' >&2
 printf '%s\n' "$agent_passphrase" > "$peer/pass"
 unset agent_passphrase
-agent_did=$("$core" --dir "$peer/agent" --passphrase-file "$peer/pass" wallet create \
+agent_did=$("$core" --dir "$peer/agent" --passphrase-file "$peer/pass" wallet create --unprotected \
   --address https://field-agent.example)
 printf '%s\n' "$agent_did"
 wallet_did='paste the trusted wallet DID'
@@ -159,8 +182,7 @@ owner -X POST --data-binary @"$work/connect.json" "$owner_api/connect/inspect"
 Check that the result shows the expected DID, origin and account label. Then confirm pairing and return `$work/confirmation.json` privately to the caller.
 
 ~~~sh
-owner -X POST --data-binary @"$work/connect.json" "$owner_api/connect/confirm" \
-  > "$work/confirmation.json"
+owner_cli agent pair --request "$work/connect.json" --out "$work/confirmation.json"
 ~~~
 
 On the caller machine, save that file as `$peer/confirmation.json` and verify its session binding before invoking.
@@ -172,7 +194,7 @@ rm "$peer/connect.json" "$peer/confirmation.json"
 
 ## 4. Verify the public route and approve one invocation
 
-From the caller machine:
+Switch to the caller machine. Test the public route from there so a working local connection on the owner’s machine can’t mask a routing problem.
 
 ~~~sh
 "$core" --dir . inspect-discovery-peer --wallet "$wallet_did" --endpoint "$public_url/a2a" >/dev/null
@@ -204,8 +226,8 @@ Expect `TASK_STATE_AUTH_REQUIRED`. On the owner machine, read the pending task a
 ~~~sh
 owner "$owner_api/tasks?state=TASK_STATE_AUTH_REQUIRED"
 task_id='paste the pending task ID'
-printf '%s\n' '{"credential_handle":"tunnel-demo","limit_calls":1}' > "$work/approval.json"
-signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 approval approve "$task_id" --approval "$work/approval.json" | jq '{state,id}'
+# Match the task ID and select tunnel-demo after checking the requested limits.
+owner_cli approval watch
 ~~~
 
 On the caller machine run `field task "$task_id" | jq 'del(.artifact.presigned_url)'`. Expect `TASK_STATE_COMPLETED`, `method: GET` and a TTL no greater than 60 seconds. The URL demonstrates signing only. Continue with [GitHub](github-issues.md), [Linear](linear-issues.md), or [Stripe Test Mode](stripe-refunds.md) to exercise a provider.
