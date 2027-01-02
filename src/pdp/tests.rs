@@ -587,3 +587,20 @@ fn standing_usage_and_boundaries() -> Result<()> {
     assert_eq!(c.run(&op).verdict, Deny);
     Ok(())
 }
+
+#[test]
+fn policy_text_cannot_claim_wallet_budget_cause() -> Result<()> {
+    let mut c = Case::commerce()?;
+    let over = c.run(&c.purchase(70000));
+    assert_eq!(over.cause, Some(DecisionCause::Budget));
+    c.policies.push(rule(
+        "duplicate",
+        "1",
+        r#"@reason("grant_budget_exceeded") forbid(principal,action,resource);"#,
+    ));
+    let veto = c.run(&c.purchase(10000));
+    assert_eq!(over.reason_code, veto.reason_code);
+    assert_eq!(veto.cause, Some(DecisionCause::Policy));
+    assert!(json!(veto).get("cause").is_none());
+    Ok(())
+}

@@ -69,6 +69,7 @@ async fn bridge_is_revocable_and_never_gets_admin_or_an_artifact() -> Result<()>
         &task_path,
         "/grants",
         "/events/recent",
+        "/events/decisions",
     ] {
         let body = request(&w, key, Method::GET, path)
             .send()
@@ -88,6 +89,21 @@ async fn bridge_is_revocable_and_never_gets_admin_or_an_artifact() -> Result<()>
             assert!(!body.contains(forbidden), "{path} disclosed {forbidden}");
         }
     }
+    let recent = request(&w, key, Method::GET, "/events/decisions")
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    let d = &recent["decisions"][0];
+    assert_eq!(d["grant_id"], g);
+    assert_eq!(d["grant_revision"], 1);
+    assert_eq!(d["verdict"], "allow");
+    assert_eq!(d.as_object().unwrap().len(), 10);
+    for field in ["request_ref", "decision_ref"] {
+        assert_eq!(d[field].as_str().unwrap().len(), 64);
+    }
+    assert!(!recent.to_string().contains("bounded"));
     let path = format!("/bridge-tokens/{}", issued["token_id"].as_str().unwrap());
     w.owner_request(Method::DELETE, &path)
         .send()

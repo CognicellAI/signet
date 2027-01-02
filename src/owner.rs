@@ -1345,6 +1345,7 @@ pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
         .route("/tasks/{id}/deny", post(deny_task))
         .route("/events", get(events_sse))
         .route("/events/recent", get(recent_events))
+        .route("/events/decisions", get(|| async { StatusCode::FORBIDDEN }))
         .route("/metrics", get(openmetrics));
 
     Router::new()

@@ -30,6 +30,7 @@ Use the enrollment JSON in the [proposal](../proposals/untrusted-bridges-and-sig
 | GET /grants | grant_id, grant_version, agent_did, op, target_summary (digest), limit_calls, used_calls, budget_max, used_budget, budget_unit, expires_at, revoked_at, artifact_exposure_until |
 | GET /tasks and /tasks/{id} | task_id, state, action, op, grant_id, agent_did, request_digest, approval_current, approval_summary, approval_request_jws, outcome_unknown, created_at, expires_at |
 | GET /events | kind, task_id, grant_id, state, op, agent_did. Refresh snapshots after reconnecting. |
+| GET /events/decisions | decisions from the newest 32 in-memory policy events. Each row contains seq, occurred_at, request_ref, decision_ref, grant_id, grant_revision, task_id, stage, verdict and cause. |
 | GET /events/recent | seq, kind, task_id, grant_id, occurred_at, outcome |
 
 The signed review and summary can disclose operation-specific business facts. Treat labels, target digests and identifiers as sensitive even when the worker omits them from its reports. A worker may read the entire projection. Revocation stops subsequent access but cannot recall disclosures.
@@ -90,3 +91,10 @@ signet --dir ./wallet wallet reset-owner --owner-key replacement-public.json --y
 Recovery invalidates grants, approvers, bridge tokens, pending reviews and listings. Inspect the exposure deadline for already issued capabilities. Re-establish only the access still needed. Restoring an entire older snapshot can restore earlier authority. Keep old instances fenced.
 
 For a disposable test only, choose `--unprotected` at creation. That session can change authority without signing. The independent `--development` option controls example pack admission.
+
+
+### Investigation window
+
+A bridge holder may correlate policy evaluations within the current wallet process. References rotate on restart. Each evaluation has a separate decision reference. A repeated request reference groups evaluations of the same canonical request, including retries. A task ID on reevaluation links the observed approval path to the task. Never infer consent or a provider effect from this observation.
+
+Local and external stages can disagree. Budget exhaustion, revocation and a policy veto have separate wallet-assigned causes (`budget`, `revoked`, `policy`). Other causes are null. Policy annotations cannot set this field. Omitted evaluations, lost events and telemetry retention limits make this an incomplete window. Keep raw arguments, digests, private reason text and caller request IDs local. Existing bridge tokens can read this additional metadata. Revoke unwanted access before upgrading.

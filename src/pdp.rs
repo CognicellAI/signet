@@ -222,6 +222,9 @@ pub struct PolicyObligations {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalDecision {
+    // Transient branch provenance. Never deserialize a claim of wallet causality.
+    #[serde(skip)]
+    pub(crate) cause: Option<DecisionCause>,
     // An owner-authored @reason must never select the retry path.
     #[serde(skip)]
     pub(crate) remote_failed: bool,
@@ -269,8 +272,17 @@ pub struct DecisionEvidence {
     pub budget_max: Option<i64>,
     pub expires_at: Option<i64>,
 }
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DecisionCause {
+    Budget,
+    Revoked,
+    Policy,
+}
+
 impl LocalDecision {
     fn deny(&mut self, reason: &str) {
+        self.cause = None;
         self.verdict = PdpVerdict::Deny;
         self.reason_code = reason.into();
     }
@@ -341,10 +353,11 @@ impl PolicyEvaluation<'_> {
         &self,
         facts: &RequestFacts<'_>,
         snapshot: &WalletSnapshot<'_>,
+        task_id: Option<&str>,
     ) -> LocalDecision {
         let start = now_unix_ns();
         let mut result = CedarPdp.evaluate(facts, snapshot);
-        self.record(facts, &result, start, "cedar");
+        self.record(facts, task_id, &result, start, "cedar");
         if result.verdict == PdpVerdict::Allow
             && let Some(settings) = &snapshot.settings.authzen
         {
@@ -386,7 +399,7 @@ impl PolicyEvaluation<'_> {
                     result.deny("authzen_evaluation_failed");
                 }
             }
-            self.record(facts, &result, start, "authzen_http");
+            self.record(facts, task_id, &result, start, "authzen_http");
         }
         result
     }
@@ -394,6 +407,7 @@ impl PolicyEvaluation<'_> {
     fn record(
         &self,
         facts: &RequestFacts<'_>,
+        task_id: Option<&str>,
         result: &LocalDecision,
         start: u64,
         engine: &'static str,
@@ -459,6 +473,7 @@ impl PolicyEvaluation<'_> {
             ConnectionEventDraft {
                 category: "policy",
                 event_type: "pdp.evaluated",
+                task_id: task_id.map(str::to_owned),
                 outcome: result.verdict.label(),
                 surface: Some(if facts.owner_approved { "owner" } else { "a2a" }),
                 agent_did: Some(facts.agent_did.to_owned()),
