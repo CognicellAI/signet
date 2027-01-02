@@ -92,7 +92,7 @@ Follow [your first sandbox delegation](../sandbox.md) to set up a test account, 
 | account | connect, list, describe, oauth, review-network, trust-network, revoke-network, rm |
 | agent | list, describe, pair, listing list, listing set, disconnect |
 | grant | create, clone, template, renew, authority, list, describe, revisions, simulate, rebind, revoke |
-| policy | schema, list, describe, create, validate, export, prepare, confirm, simulate, delete |
+| policy | schema, list, describe, create, validate, export, share, compare, prepare, confirm, simulate, delete |
 | approval | watch, list, describe, approve, deny |
 | bridge | create (`--label`, `--out FILE` or piped `--token-stdout`, optional `--prepare` or `--proof FILE`), list, describe TOKEN_ID, revoke TOKEN_ID |
 | activity | list, describe SEQUENCE |
@@ -134,6 +134,20 @@ Use the same unchanged document. For flag-based preparation, save only the exact
 Use `signet policy prepare change.json` and `signet policy confirm change.json --review-digest DIGEST` for a complete change. Supply --proof FILE when independent authorization is enrolled. For stale state, prepare and review again.
 
 A policy file can be authored directly with `signet --owner-sign-key owner-private.jwk policy create --file FILE --id ID --revision REVISION`. Only select --wallet-wide after checking the impact on existing grants.
+
+### Share and compare one restriction
+
+Use a running protected wallet. Run these commands in a private terminal. Keep the account handle, signing key and synthetic arguments on the owner machine.
+
+1. Run `signet policy list` to check the ID, exact revision and wallet-wide status. Use `signet policy share RULE REVISION baseline.json` to preview and save the source, its SHA-256 digest, wallet DID, policy ID, scope and capture time. Anyone with this file can read the entire restriction.
+2. Edit a copy in a compatible policy editor. Use a new revision and update any revision references in step-up guards. Keep the baseline unchanged. A wallet-wide publication replaces the prior wallet-wide revision and applies to future grants. Explicit pins remain in force. An attachment-only publication leaves the current wallet-wide policy active.
+3. Run `signet policy compare policy-draft.json`. Enter one grant ID, a shareable example label and a JSON object of synthetic arguments at each prompt. Finish with an empty grant ID. Alternatively pass `--cases examples.json` with an array of objects containing `name`, `grant_id` and `args`. Use distinct short labels. No new grant is created.
+4. Start with zero pin moves. To compare a specific migration, repeat the command with `--move-pin GRANT_ID@VERSION` for each exact grant revision. Only the named baseline pin moves. Review the new and retained pins, skipped external checks and paired verdicts. A simulated allow cannot guarantee a future result.
+5. Optionally add `--report comparison.json`. Inspect all fields before saving. Labels, grant IDs and applicable revision names can disclose information. Raw arguments, credentials, targets, proofs and detailed diagnostics stay local. An imported summary cannot establish consent or adoption.
+6. To adopt, rerun the same comparison with `--adopt` and the same cases and pin selections. For a local key use `signet --owner-sign-key owner-private.jwk policy compare policy-draft.json --cases examples.json --adopt`. Inspect the exact local review and answer the confirmation prompt. Cancel if it differs from the intended change. If the response is interrupted, inspect `signet policy list` and `signet grant list` before retrying.
+
+These file operations require no network governance service. For a local-only draft use a JSON editor to copy the shared baseline, remove `captured_at`, set `format` to `signet.policy.draft.v1`, replace `source` and add a `candidate` object with `policy_revision`, `enabled` and `source_digest` (lowercase SHA-256 of the exact UTF-8 source). Preserve `wallet_did`, `policy_id` and `baseline`. The owner client rejects extra fields and rechecks live state. There are no new bridge permissions or wallet migrations.
+
 
 ### Upgrade from earlier builds
 
