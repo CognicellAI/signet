@@ -38,7 +38,8 @@
   --wire: #397689;
   --shadow: #01091455;
 }
-:root[data-palette="light"] {
+:root[data-palette="light"],
+:root[data-theme="light"] {
   color-scheme: light;
   --bg: #f3f7fb;
   --panel: #fff;

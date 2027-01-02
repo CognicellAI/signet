@@ -2,7 +2,9 @@
 title: Review a permission in the browser
 ---
 
-Use the local Owner Companion to inspect, test and renew one permission. Start with the wallet, paired caller and test account from [the CLI setup](cli.md). You can use the same wallet throughout. If you already issued a grant, start with its card and skip creating another one.
+You can use the Owner Companion to see which refunds would go through before you give anyone access. You can also inspect or renew an existing permission.
+
+For a new exercise, follow [the shared sandbox setup](../sandbox.md) through the operation listing. Stop before issuing a grant. If you already issued one, open its card and skip creation.
 
 ## 1. Open the local companion
 
@@ -10,10 +12,10 @@ From the Signet checkout, in a Python 3.11 or later virtual environment, install
 
 ```sh
 python -m pip install './sdk/owner[web]'
-python -m signet_owner.web --profile registry-dev
+python -m signet_owner.web --profile sandbox
 ```
 
-Keep the single-use login link private. Compare the wallet DID with the intended profile. Under **Give access**, find **Issued grants**. Look for the charge, credential handle, remaining calls, budget unit, expiry and pinned revisions. Unused allowance on an expired or revoked grant cannot be spent.
+Keep the single-use login link private. When a review asks for signed authorization, supply the proof from your enrolled approver. Keep the private key out of the form. If you use a local JWK, save the draft and [review and sign it in the CLI](configuration.md). Compare the wallet DID with the intended profile. Under **Give access**, find **Issued grants**. Look for the charge, credential handle, remaining calls, budget unit, expiry and pinned revisions. Unused allowance on an expired or revoked grant cannot be spent.
 
 ## 2. Define the two rules if missing
 
@@ -23,11 +25,15 @@ In **Policy Studio**, select the refund operation. Clear **Give access for futur
 2. Choose **Generate Cedar**. Check that the threshold is 2500 cents and the approval guard references this exact revision. Review and confirm the policy.
 3. Start a fresh draft for `stripe-ceiling`, revision `1`. Choose **Block**, the same condition and `50.00`. Check the 5000-cent ceiling, then review and confirm.
 
-An unattached revision protects nothing. If the ID already exists, inspect its source before using it.
+Publishing an attachment-only rule saves it for later. Which grant should it protect? You’ll choose that next. If the ID already exists, inspect its source before using it.
 
 ## 3. Check a candidate
 
-Under **Give access**, choose the installed operation, connected agent and compatible account. Pin the test charge and `usd`. Set the preflight ceiling to 7500 in the raw cents field, the decimal total budget to 75.00, maximum calls to 3 and an exclusive cutoff two hours ahead. Verify the time zone. Clear **Ask every time** and select both pinned revisions. Leave **Change** at **No policy change**.
+Under **Give access**, choose the installed operation, connected agent and compatible account. Pin the test charge and `usd`. Set the preflight ceiling to 7500 in the raw cents field, the decimal total budget to 75.00, maximum calls to 3 and an exclusive cutoff two hours ahead. Verify the time zone.
+
+Clear **Ask every time** and select both pinned revisions. Leave **Change** at **No policy change**.
+
+The test inputs use cents. To check what happens right at the $25 threshold, enter 2500.
 
 Under **Example grant**, choose **Proposed grant**. Fill in the charge and currency and add cases for 2500, 3000 and 5100 cents. Choose **Run suite**. Expect automatic access, owner approval and denial respectively. If any result differs, resolve it before proceeding.
 

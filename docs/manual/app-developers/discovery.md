@@ -1,18 +1,22 @@
 ---
 title: Discover operations for this agent
 ---
-Signet wallets keep public Agent Cards `minimal` by default so unauthenticated callers cannot enumerate an owner's connected accounts. Paired callers learn which operations they can request at runtime via authenticated `GetExtendedAgentCard`.
+If you open a wallet’s public Agent Card and see very little, that’s expected. The default `minimal` setting keeps unauthenticated callers from listing the owner’s connected accounts.
+
+To find out which operations your paired caller can request, send an authenticated `GetExtendedAgentCard` request. The Python client does that in the discovery step below.
+
+Continue with the [paired client](first-call.md) inside an open HTTP session. If your app closed the pairing session, create a new client with the saved binding and the same caller identity.
 
 ## 1. Discover and validate the catalog
 
 ```python
 history = await client.verify_peer()
 operations = await client.discover(history)
-for op in operations:
-    print(op["op"], op["access_hint"], op["input_schema"])
+for entry in operations:
+    print(entry["op"], entry["access_hint"], entry["input_schema"])
 ```
 
-Behind the scenes, `client.discover(history)`:
+The client checks the catalog before your app can use it. Here’s what `client.discover(history)` does.
 1. Sends a signed `GetExtendedAgentCard` JSON-RPC request with a fresh random `id`.
 2. Delegates card verification to `RustCliVerifier` (`signet verify-discovery`), checking the wallet's DID signature, `wallet_did`, `agent_did`, exact `request_sha256`, and short-lived `expires_at` (`<= 60s`).
 3. Rejects catalogs exceeding 32 operations, duplicate operation names, open schemas (`additionalProperties != false`), or unsafe descriptions (`> 256` chars or control characters).
@@ -23,11 +27,15 @@ Each returned entry includes:
 - `input_schema` — closed JSON Schema Draft 2020-12 object
 - `access_hint` — advisory `"grant_present"` or `"approval_required"`
 
-An empty list `[]` is a valid result when the owner has not listed any operations for your agent yet. Discovery consumes zero grant calls and makes zero provider requests—and Signet always re-checks the live grant and wallet policies on `SendMessage`.
+An empty list (`[]`) can be a valid reply. Check whether the owner has listed any operations for this caller.
+
+Discovery uses no grant calls and sends nothing to the provider. When you submit an action with `SendMessage`, Signet checks the current grant and policies again.
+
+For the reporting app, look for `github.issue.read.v1`. If it’s absent, ask the owner to [check the listing for this DID](../wallet-owners/accounts-and-access.md#3-pair-an-agent-and-set-discovery-listings). Once you can see the read, [send a request for issue 42](continuation.md). You can skip the framework examples below if you use the Python client directly.
 
 ## 2. Expose discovered operations to your agent runtime
 
-Never let the LLM pick `wallet_did` or `endpoint` as tool arguments. Resolve the user's verified `WalletBinding` in application/session state outside the model prompt, and project discovered operations as typed tools:
+Keep the wallet choice in your application. Resolve the user’s verified `WalletBinding` from session or application state outside the model prompt. Never let the LLM supply `wallet_did` or `endpoint` as tool arguments. Expose only the discovered operations as typed tools.
 
 ### Google ADK (`signet-google-adk`)
 
@@ -57,6 +65,7 @@ agent = LlmAgent(name="assistant", model=model, tools=[toolset])
 If you use `a2a-sdk`'s `ClientFactory` directly instead of `SignetClient`, inject `SignetHttpxAuth` into `httpx.AsyncClient`:
 
 ```python
+import httpx
 from a2a.client import ClientConfig, ClientFactory
 from signet_client import SignetHttpxAuth
 

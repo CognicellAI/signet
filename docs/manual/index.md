@@ -1,44 +1,109 @@
 ---
 slug: /
-title: Signet
+title: Signet manual
+sidebar_label: Home
 hide_table_of_contents: true
+hide_title: true
+description: Learn how Signet lets an application act on your behalf while you keep control of your accounts.
 ---
 
-Signet lets you give an agent limited access to an account you control. Your wallet holds the credential and checks each request against the permission you granted.
+import ChapterArt from '@site/src/components/ChapterArt';
+import Link from '@docusaurus/Link';
 
-## Operator tutorials
+<div className="manual-home">
 
-Grant a support agent limited refund access using the [CLI](operators/cli.md) or [browser](operators/gui.md), [test a JSON plan](operators/configuration.md), or [review an assistant’s draft](operators/assistant.md).
+<div className="manual-intro">
+<div>
+<h1>Understand <span>Signet</span></h1>
+
+A customer returns an item. How do you let Clara, your support assistant, refund that payment without handing over the key to your whole shop?
+
+</div>
+<Link className="play-link" to="/playground-guide/">Try a refund in your browser <span aria-hidden="true">→</span></Link>
+</div>
+
+<div className="chapters">
+<Link to="/learn/anatomy/">
+<ChapterArt scene="wallet"/>
+<small>01 / Anatomy</small>
+<strong>Inside a Signet Wallet</strong>
+<span>Where does the account key stay when Clara asks for a refund?</span>
+</Link>
+<Link to="/learn/delegation/">
+<ChapterArt scene="grant"/>
+<small>02 / Delegation</small>
+<strong>Give Clara limited access</strong>
+<span>Follow three refunds and see why the wallet turns down the smallest one.</span>
+</Link>
+<Link to="/learn/trust-model/">
+<ChapterArt scene="trust"/>
+<small>03 / Trust</small>
+<strong>What the wallet can check</strong>
+<span>Could Signet tell whether the customer actually returned the item?</span>
+</Link>
+</div>
+
+## What would you like to do?
 
 <div className="manual-paths">
 <section>
 
-## [Try Signet](wallet-owners/quickstart.md)
+<span id="understanding-signet" />
 
-Try the [browser playground](playground-guide.md) with zero install, or run the local one-file demo to watch Signet narrow a grant, block an out-of-bounds target, and stop after quota.
+## [Learn](learn/index.md)
 
-</section>
-<section>
-
-## [Set up your wallet](wallet-owners/setup.md)
-
-Create your `~/.signet/wallet`, install a pack, inspect what it allows in plain English, seal a real account, and connect a local or remote agent.
+Follow a refund from the first request to the moment you withdraw permission.
 
 </section>
 <section>
 
-## [Build an app](app-developers/first-call.md)
+<span id="try-signet" />
 
-Connect an agent to a user’s wallet, discover an operation, and deliver the result after approval.
+## [Start](getting-started.md)
+
+New wallet owner? [Try a decision](getting-started.md) with sample data or [set up your own wallet](wallet-owners/setup.md).
 
 </section>
 <section>
 
-## [Maintain a manifest pack](pack-maintainers/first-pack.md)
+<span id="operator-tutorials" />
 
-Turn a provider catalog into tested operations that someone else can install and authorize.
+## [Use](use.md)
+
+Connect accounts, review requests and change what a caller may do.
+
+</section>
+<section>
+
+<span id="build-an-app" />
+
+## [Build](build.md)
+
+As an app developer, [make a first call](build.md#make-your-first-call). As a pack maintainer, [add a provider operation](pack-maintainers/first-pack.md).
+
+</section>
+<section>
+
+<span id="set-up-your-wallet" />
+
+## [Operate](operate.md)
+
+As an operator, [check a local wallet](operate.md#check-a-local-wallet) before hosting it or planning a move.
+
+</section>
+<section>
+
+## [Reference](reference/index.md)
+
+Look up a command, a request field or a task outcome.
 
 </section>
 </div>
 
-[Look up a command or endpoint](reference/index.md) · [Diagnose a failed or pending request](troubleshooting.md)
+<span id="maintain-a-manifest-pack" />
+
+## Already working with Signet?
+
+[Review a pending approval](wallet-owners/owner-companion.md) · [Resume an app task](app-developers/continuation.md) · [Review a pack](pack-maintainers/review.md) · [Diagnose a failed request](troubleshooting.md)
+
+</div>

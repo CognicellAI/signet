@@ -17,6 +17,8 @@ HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def find_signet():
+    if binary := os.environ.get("SIGNET_BIN"):
+        return Path(binary).resolve()
     local = Path.home() / ".local/bin/signet"
     if local.is_file():
         return local
@@ -46,12 +48,12 @@ def demo(signet, root):
     public = f"127.0.0.1:{port()}"
     owner = f"127.0.0.1:{port()}"
     endpoint = f"http://{public}/a2a"
-    did = cli(wallet, "wallet", "create", "--address", "https://demo-wallet.example", "--service-url", endpoint)
+    did = cli(wallet, "wallet", "create", "--unprotected", "--address", "https://demo-wallet.example", "--service-url", endpoint)
     pack = Path(os.environ.get("SIGNET_S3_PACK", "tests/fixtures/packs/s3"))
     if not pack.is_dir():
         sys.exit("Set SIGNET_S3_PACK to the reviewed example/s3 pack directory.")
     cli(wallet, "pack", "add", str(pack), "--allow-unsigned")
-    caller = cli(agent, "wallet", "create", "--address", "https://demo-agent.example")
+    caller = cli(agent, "wallet", "create", "--unprotected", "--address", "https://demo-agent.example")
     (root / cli(agent, "history-name", caller)).write_bytes((agent / "did.jsonl").read_bytes())
 
     def request(url, raw, headers):

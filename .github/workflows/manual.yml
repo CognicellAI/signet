@@ -5,6 +5,7 @@ on:
       - 'docs/manual/**'
       - 'docs/architecture/*.png'
       - 'website/**'
+      - 'site/public/media/**'
       - '.github/workflows/manual.yml'
   push:
     branches: [main]
@@ -12,6 +13,7 @@ on:
       - 'docs/manual/**'
       - 'docs/architecture/*.png'
       - 'website/**'
+      - 'site/public/media/**'
       - '.github/workflows/manual.yml'
   workflow_dispatch:
 
@@ -32,11 +34,12 @@ jobs:
           cache: npm
           cache-dependency-path: website/package-lock.json
       - run: npm ci
-      - run: npm run build
+      - run: SIGNET_DOCS_ROOT=1 npm run build
+      - run: node pages-redirects.mjs
       - uses: actions/upload-pages-artifact@v4
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
-          path: website/build
+          path: website/pages-redirects
 
   deploy:
     needs: build

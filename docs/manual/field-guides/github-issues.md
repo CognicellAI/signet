@@ -2,35 +2,25 @@
 title: Read and comment on a GitHub issue
 ---
 
-**Source baseline:** Signet 0.2.0 at commit `425d9a2fec443f104272107c785139e28f02aa55`. Use a checkout containing these guides and scripts. An independent live run of this guide is pending.
+Use the guide, scripts and binary from the same checkout. An independent live run of this guide is pending.
 
-Use a test repository and an existing issue. Create a fine-grained personal access token restricted to that repository with Issues read and write. Read returns the issue state. Write creates a visible comment with the token owner's identity. Each grant pins the repository owner, repository and issue number. [GitHub fine-grained personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
+Choose an existing issue in a test repository. The read exercise returns its state. The write exercise posts a visible comment under the token owner’s identity.
+
+Create a fine-grained personal access token restricted to that repository with Issues read and write. Each grant pins the repository owner, repository and issue number. [GitHub fine-grained personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
 
 ## 1. Install the manifests and connect the account
 
-Follow [public wallet setup](expose-wallet.md#2-initialize-the-wallet-and-publish-its-did-history) through `wallet create` on the owner machine. Before `wallet start`, install both reviewed files. The checkout provides individual manifests for GitHub.
+Start with [public wallet setup](expose-wallet.md) and complete steps 1–3, including pairing. Keep both shells open so the functions and variables carry over. Skip the dummy S3 account. Use `owner_cli` in the owner shell and `field` on the caller machine. Review the unsigned fixture before installing it.
 
 ~~~sh
-"$core" --dir "$wallet" manifest add tests/fixtures/packs/github/github.issue.read.v1.json
-"$core" --dir "$wallet" manifest add tests/fixtures/packs/github/github.issue.comment.v1.json
-python3 - <<'PY' | "$core" --dir "$wallet" account add github-guide
-from getpass import getpass
-import json
-print(json.dumps({
-    "type": "http_auth", "provider": "github", "origin": "https://api.github.com",
-    "auth": {"scheme": "bearer", "token": getpass("GitHub test token: ")},
-}))
-PY
+owner_cli pack install tests/fixtures/packs/github --allow-unsigned
+owner_cli account connect github-guide --provider github --origin https://api.github.com
 ~~~
-
-Run `signet wallet start` and [pair the caller](expose-wallet.md#3-pair-from-a-second-machine). The caller's shell now has `field`. The owner shell has `owner` and `owner_api`. The token stays in the wallet's encrypted custody.
 
 On the owner machine, list the two operations for the paired agent.
 
 ~~~sh
-encoded_agent=$(printf '%s' "$agent_did" | jq -sRr @uri)
-owner -X PUT -d '{"operations":["github.issue.read.v1","github.issue.comment.v1"]}' \
-  "$owner_api/agents/$encoded_agent/operation-listings"
+owner_cli agent listing set "$agent_did" github.issue.read.v1 github.issue.comment.v1
 ~~~
 
 On the caller, run `field discover | jq -r '.[].op'`. Look for both operation IDs.
@@ -54,11 +44,15 @@ Expect `TASK_STATE_AUTH_REQUIRED`. On the owner machine, inspect the pending req
 ~~~sh
 owner "$owner_api/tasks?state=TASK_STATE_AUTH_REQUIRED"
 task_id='paste the read task ID'
-printf '%s\n' '{"credential_handle":"github-guide","limit_calls":2,"expires_in":600,"step_up":false}' > "$work/approval.json"
-signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 approval approve "$task_id" --approval "$work/approval.json" | jq '{id,state,grant_id}'
+# Match the task ID and select github-guide after checking the requested limits.
+owner_cli approval watch
 ~~~
 
-On the caller, run `field task "$task_id"` using the read task ID. Expect `TASK_STATE_COMPLETED`, an artifact containing `state`, and a `grant_id`. Save the ID as `read_grant` for the negative test. Confirm the state on GitHub.
+For this test, approve two calls over 600 seconds and allow the second without routine approval. Stop the watcher with Ctrl+C after the result appears.
+
+On the caller machine, run `field task "$task_id"` with the ID of the read task. Look for `TASK_STATE_COMPLETED` and compare the returned `state` with the issue on GitHub.
+
+Save the returned `grant_id` as `read_grant`. You’ll use it later to check whether the same permission works on a different repository.
 
 ## 3. Require fresh approval for comments
 
@@ -74,7 +68,7 @@ forbid(principal,action == Action::"github.issue.comment.v1",resource)
 when { (context.hour_utc < 9 || context.hour_utc >= 17) &&
        !context.approved_step_ups.contains("github-hours@1") };
 CEDAR
-signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 policy create --id github-hours --file "$work/github-hours.cedar" --revision 1 --wallet-wide
+owner_cli policy create --id github-hours --file "$work/github-hours.cedar" --revision 1 --wallet-wide
 
 # Set the same repo_owner, repo and numeric issue you reviewed.
 jq -cn --arg did "$agent_did" --arg owner "$repo_owner" \
@@ -82,7 +76,7 @@ jq -cn --arg did "$agent_did" --arg owner "$repo_owner" \
   '{agent_did:$did,credential_handle:"github-guide",op:"github.issue.comment.v1",
     target:{owner:$owner,repo:$repo,issue:$issue},limit_calls:2,budget_max:null,
     expires_at:$until,step_up:true,approval_ttl:300}' > "$work/standing-grant.json"
-comment_grant=$(signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 grant create --cli-input-json "$work/standing-grant.json" | jq -er .id)
+comment_grant=$(owner_cli grant create --cli-input-json "$work/standing-grant.json" | jq -er .id)
 printf '%s\n' "$comment_grant"
 ~~~
 
@@ -94,7 +88,7 @@ field invoke --op github.issue.comment.v1 --args "$comment_args" \
   --request-id github-comment-1 --grant-id "$comment_grant"
 ~~~
 
-Expect `TASK_STATE_AUTH_REQUIRED`. Review the exact comment and target on the owner machine. Approve the pending task with `owner -X POST -d '{}' "$owner_api/tasks/$task_id/approve"` using the comment task ID. Retrieve it with `field task "$task_id"` on the caller. Verify the projected `comment_id` and `url` against GitHub.
+Expect `TASK_STATE_AUTH_REQUIRED`. Review the exact comment and target on the owner machine. Approve the pending task with `owner_cli approval approve "$task_id"` using the comment task ID. Retrieve it with `field task "$task_id"` on the caller. Verify the projected `comment_id` and `url` against GitHub.
 
 ## 4. Check target bounds and revoke
 
@@ -109,8 +103,8 @@ field invoke --op github.issue.read.v1 --args "$wrong_target" \
 
 ~~~sh
 # Owner: substitute the two grant IDs before running.
-owner -X POST "$owner_api/grants/$read_grant/revoke"
-owner -X POST "$owner_api/grants/$comment_grant/revoke"
+owner_cli grant revoke "$read_grant"
+owner_cli grant revoke "$comment_grant"
 ~~~
 
 ~~~sh
@@ -123,8 +117,8 @@ field invoke --op github.issue.read.v1 --args "$target" \
 
 | Case | HTTP | JSON-RPC | Signal |
 | --- | --- | --- | --- |
-| Wrong repo with explicit grant | 403 | -32001 | Error message `target outside grant`. Owner event reason `policy_denied`. |
-| Fresh request with revoked grant | 403 | -32001 | Error message and owner event reason `grant_revoked`. |
+| Wrong repo with explicit grant | 403 | -32001 | Caller receives `policy_denied`. |
+| Fresh request with revoked grant | 403 | -32001 | Caller receives `policy_denied`. Check owner activity for `grant_revoked`. |
 | After-hours comment before approval | 200 | Result | `TASK_STATE_AUTH_REQUIRED`. Cedar reason `github_after_hours` identifies the rule. An expired approval cannot dispatch. |
 | Reuse a request ID with a changed issue or body | 409 | -32010 | Owner event reason `request_conflict`. |
 | Response lost after comment dispatch | 200 when the original task is retrieved | Result | `TASK_STATE_FAILED` with `outcome_unknown` if the effect is ambiguous. Recover the original task by retrying the same ID and arguments. Check the issue before authorizing any new write. |
@@ -133,4 +127,4 @@ Inspect owner events by caller request ID with `owner "$owner_api/events/recent"
 
 ## Teardown
 
-Delete the test comment in GitHub and revoke the token at GitHub. Remove the sealed handle using `owner -X DELETE "$owner_api/accounts/github-guide"` and the policy using `signet --dir "$wallet" --owner-url http://127.0.0.1:8091/api/v1 policy delete github-hours`. Follow the [public wallet teardown](expose-wallet.md#teardown).
+Delete the test comment in GitHub and revoke the token at GitHub. Remove the sealed handle using `owner_cli account rm github-guide` and the policy using `owner_cli policy delete github-hours`. Follow the [public wallet teardown](expose-wallet.md#teardown).

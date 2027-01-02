@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Signet · Clara’s shop</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ink:#f6fbff;--muted:#b6c4da;--cyan:#39eee9;--violet:#c1a2ff;--gold:#ffcf80;--rose:#ff9cad;--line:#35455e}
+body{margin:0;font:15px/1.5 Inter,system-ui,sans-serif;color:var(--ink);background:#0b101b}
+article{display:none;padding:clamp(14px,3.8vw,30px);background:radial-gradient(ellipse at 65% 18%,#212144,transparent 56%),#0f1725;border:1px solid var(--line);border-radius:14px;max-width:900px;margin:auto}
+article.selected{display:block}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header,small{font:600 11px/1.5 ui-monospace,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--cyan)}
+header span{color:var(--muted)}
+h2{font-size:clamp(21px,4vw,29px);letter-spacing:-.035em;line-height:1.18;margin:10px 0 6px}
+p{color:var(--muted);margin:4px 0}
+svg{display:block;width:100%;overflow:visible}
+svg text{font-family:system-ui,sans-serif;fill:var(--ink);font-weight:600;text-anchor:middle}
+button,select{background:#152034;border:1px solid #465672;color:var(--ink);line-height:1.3;font-family:inherit;font-size:14px;font-weight:600;border-radius:8px;padding:10px 12px;min-height:42px;cursor:pointer}
+button:hover,select:hover{border-color:var(--cyan)}
+button[aria-pressed=true],.primary{color:#071622;background:var(--cyan);border-color:var(--cyan)}
+button:disabled{opacity:.42;cursor:default}
+:focus-visible{outline:3px solid white;outline-offset:3px}
+.controls{display:flex;gap:7px;flex-wrap:wrap;margin-top:14px}
+.controls button{flex:1 0 auto}
+.note{border-top:1px solid var(--line);margin-top:16px;padding-top:14px}
+strong{color:var(--ink)}
+#parts{display:grid;grid-template-columns:repeat(3,1fr);margin:0}
+#parts button{padding:9px 3px}
+#parts button:before{content:attr(data-n);font:12px monospace;opacity:.82;margin-right:7px}
+#layers>g{cursor:pointer;transition:transform .25s}
+#layers>g.active{transform:translateX(-12px)}
+#layers>g.active use{stroke:var(--cyan);filter:drop-shadow(0 0 7px #00eeff55)}
+#layers>g.active circle{fill:var(--cyan)}
+#layers>g.active .num{fill:#08213a}
+#layers text{font-size:17px}
+#layers circle{fill:#182744;stroke:#81a1d4}
+#layers use{stroke:#758fc7}
+#layers>g:hover use{stroke:white}
+@media(max-width:470px){#parts button:before{display:none}#parts button{font-size:13px}.wide{display:none}#cutaway{margin:0 auto;width:85%}header{font-size:10px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+<body>
+<article id="anatomy">
+<header>01 / Inside Signet <span>Order 1042</span></header>
+<h2>Follow Clara’s $42 request</h2>
+<p>Choose a part of the wallet to see what it does.</p>
+<svg id="cutaway" role="img" viewBox="0 0 640 328" aria-labelledby="wallet-title wallet-desc">
+<title id="wallet-title">Inside the wallet</title><desc id="wallet-desc">Clara asks for a refund. The wallet checks her identity and permission before using a protected key to contact the payment service.</desc>
+<defs>
+<linearGradient id="plate"><stop stop-color="#354b79"/><stop offset="1" stop-color="#26244e"/></linearGradient>
+<linearGradient id="metal" x2=".8" y2="1"><stop stop-color="#78ffff"/><stop offset="1" stop-color="#3275c8"/></linearGradient>
+<linearGradient id="case"><stop stop-color="#37286a"/><stop offset="1" stop-color="#7a4bc0"/></linearGradient>
+<g id="leaf" stroke-width="1.3" stroke-linejoin="round">
+<path fill="#0a1226" d="M0 7Q0 0 9 0H216L248 -14Q257 -16 257 -7V24L221 42H9Q0 42 0 34Z"/>
+<path fill="url(#plate)" d="M0 7Q0 0 9 0H216L248 -14Q257 -16 257 -7V18L221 36H9Q0 36 0 27Z"/>
+<path fill="none" d="M220 35V6L253 -9"/></g>
+</defs>
+<g class="wide">
+<path d="M86 146H178M462 146H509" stroke="#46e5e4" stroke-width="2" stroke-dasharray="4 6"/>
+<path d="M166 139l11 7-11 7M497 139l11 7-11 7" stroke="#46e5e4" stroke-width="2" fill="none"/>
+<g transform="translate(75 132)" stroke="url(#metal)" stroke-width="3">
+<path d="M-41 21v-16q0-31 41-31T41 5V21L26 33H-26Z" fill="#283f6a"/>
+<rect x="-33" y="-12" width="66" height="36" rx="16" fill="#09162a"/>
+<path d="M0-26V-38"/><circle cy="-41" r="5" fill="#50fff3"/>
+<path d="M-14 1v8M14 1v8" stroke="#62fffa" stroke-width="6" stroke-linecap="round"/>
+</g>
+<g transform="translate(563 130)" stroke="#c0a5ff" stroke-width="2" stroke-linejoin="round">
+<rect x="-38" y="-18" width="76" height="56" rx="4" fill="url(#case)"/>
+<path d="M-46-4l12-29h68l12 29Z" fill="#8779ed"/>
+<path d="M-46-4h92q-9 20-18 0-9 20-18 0-10 20-20 0-9 20-18 0-9 20-18 0" fill="#beaeff"/>
+<path d="M-28-4l7-28M-10-4l3-28M10-4l-3-28M28-4l-7-28"/>
+<path d="M-26 38V14h19v24M4 14H26V29H4Z" fill="#131b35"/></g>
+<text x="75" y="198" font-size="19">Clara</text><text x="563" y="198" font-size="18">Payment</text>
+<text x="75" y="219" style="fill:#aebfda" font-size="15">Asks for $42</text><text x="563" y="219" font-size="18">service</text>
+</g>
+<g transform="translate(194 28)">
+<path d="M-15 94V8L21-12H249Q273-12 273 8V241L232 268H0Q-15 268-15 251Z" fill="#121d34" stroke="#476088" stroke-width="2"/>
+<g id="layers"></g>
+<path d="M-16 247H213L273 218V250L220 279H-1Q-16 279-16 263Z" fill="url(#case)" stroke="#ae8aff"/>
+<path d="M-6 267H217L264 242" stroke="#cbbfff" stroke-dasharray="4 5" fill="none"/>
+</g>
+</svg>
+<div id="parts" class="controls"></div>
+<div class="note" aria-live="polite" id="detail">The wallet checks Clara’s signature before using your payment account.</div>
+</article>
+<style>
+#steps{display:flex;position:relative;justify-content:space-between;margin:20px 0}
+#steps:before{content:"";position:absolute;top:16px;left:6%;right:6%;height:2px;background:var(--line)}
+#steps button{position:relative;padding:0;background:none;border:none;color:var(--muted);min-width:35px;font-size:13px}
+#steps button:before{content:attr(data-n);display:block;font:600 14px/32px system-ui;width:32px;border-radius:50%;background:#24344d;margin:auto auto 7px}
+#steps button[aria-pressed=true]:before{background:var(--cyan);color:#061326;box-shadow:0 0 18px #10d8e844}
+#steps button[aria-pressed=true]{color:var(--cyan)}
+#receipt{display:grid;grid-template-columns:minmax(120px,1fr) 1fr;align-items:center;gap:10px}
+#receipt svg{max-width:250px;margin:auto}
+#receipt b{display:block;font-size:clamp(20px,4vw,32px);line-height:1.2}
+#receipt p{margin:2px 0 12px;font-size:14px}
+#arc{transition:stroke-dasharray .4s}
+#story{min-height:105px}
+#story strong,#detail strong,#answer strong{font-size:17px}
+#test{display:grid;grid-template-columns:1.2fr 1fr;gap:15px;margin-top:16px;align-items:center}
+#test label{display:block;color:var(--muted);font-size:14px}
+#test select{width:100%;margin-top:6px}
+#test output{color:var(--cyan);font-size:22px;font-weight:700}
+input{accent-color:var(--cyan);cursor:pointer}
+input[type=range]{width:100%;margin:8px 0}
+input[type=checkbox]{height:18px;width:18px;vertical-align:middle;margin:0 7px 0 0}
+.check{display:block;margin-top:14px;font-size:14px}
+#route{margin:16px auto 0}
+#route .path{stroke:#495774;stroke-width:3;fill:none}
+#route .choice{fill:#151d30;stroke:#536583;stroke-width:1.5}
+#route text{font-size:17px}
+#route .lit .choice{fill:#233147;stroke:var(--signal);stroke-width:3}
+#route .lit text{fill:var(--signal)}
+#route .lit .path{stroke:var(--signal)}
+@media(max-width:470px){#test{grid-template-columns:1fr;gap:4px}#steps button{font-size:11px}#route text{font-size:22px}#receipt p{font-size:12px}#receipt b{font-size:18px}}
+</style>
+<article id="delegation">
+<header>02 / Your decision <span>Order 1042</span></header>
+<h2>Three returns, one $75 budget</h2>
+<p>Move through the morning. At 9:25, you decide.</p>
+<div id="steps" aria-label="Refund events"></div>
+<div id="receipt">
+<svg viewBox="0 0 230 218" role="img" aria-labelledby="balance-title balance-desc">
+<title id="balance-title">Refund budget</title><desc id="balance-desc">The remaining allowance starts at $75 and drops only when a refund goes through in this example.</desc>
+<circle cx="115" cy="109" r="91" fill="#111a2e" stroke="#344361" stroke-width="15"/>
+<circle id="arc" cx="115" cy="109" r="91" pathLength="75" stroke-dasharray="75 75" transform="rotate(-90 115 109)" fill="none" stroke="#39eee9" stroke-width="15"/>
+<circle cx="115" cy="109" r="77" stroke="#6477a0" stroke-width="4" stroke-dasharray="1 8" fill="none"/>
+<text x="115" y="116" font-size="45" id="balance">$75</text>
+<text x="115" y="142" font-size="16" id="unit">available</text>
+</svg>
+<div><b id="spent">$0</b><p>Refunded so far</p><b id="calls">3 of 3</b><p>Calls available</p><b id="state" style="color:var(--violet)">Active</b><p>Grant status</p></div>
+</div>
+<div id="story" class="note" aria-live="polite">At 9:00 Clara can request up to three refunds in two hours.</div>
+<div class="controls" id="actions"></div>
+</article>
+<article id="trust-model">
+<header>03 / Try the rules <span>Fresh grant · $75</span></header>
+<h2>Would this refund go through?</h2>
+<p>Each change tests a new first request. No money moves.</p>
+<div id="test">
+<label for="amount"><span class="row">Refund amount <output id="amountLabel">$20</output></span>
+<input id="amount" type="range" min="1" max="75" value="20"></label>
+<label>Payment for<select id="order"><option>Order 1042</option><option>Another order</option></select></label>
+</div>
+<label class="check"><input id="fiction" type="checkbox" checked/>The customer made up the return</label>
+<label class="check"><input id="review" type="checkbox"/>Ask me about every refund</label>
+<svg id="route" viewBox="0 0 550 204" role="img" aria-labelledby="rules-title rules-desc">
+<title id="rules-title">Where the refund request goes</title><desc id="rules-desc">The wallet checks the payment and amount. It cannot verify the customer’s story.</desc>
+<g id="allow" style="--signal:var(--cyan)">
+<path class="path" d="M275 72V94H90Q85 94 85 100V125"/>
+<rect class="choice" x="5" y="125" width="160" height="73" rx="14"/>
+<path d="M73 147l8 8 16-17" fill="none" stroke="#39eee9" stroke-width="4"/>
+<text x="85" y="182">Allow</text></g>
+<g id="ask" style="--signal:var(--gold)">
+<path class="path" d="M275 72V125"/>
+<rect class="choice" x="195" y="125" width="160" height="73" rx="14"/>
+<path d="M269 138v18m12-18v18" stroke="#ffcf80" stroke-width="5"/>
+<text x="275" y="182">Ask you</text></g>
+<g id="deny" style="--signal:var(--rose)">
+<path class="path" d="M275 72V94H460Q465 94 465 100V125"/>
+<rect class="choice" x="385" y="125" width="160" height="73" rx="14"/>
+<path d="M456 138l18 18m0-18l-18 18" stroke="#ff9cad" stroke-width="4"/>
+<text x="465" y="182">Deny</text></g>
+<path d="M275 5L414 42 275 79 136 42Z" fill="#362d57" stroke="#bb9afa" stroke-width="2"/>
+<text id="rule" x="275" y="48">$20 · 1042</text>
+</svg>
+<div class="note" id="answer" aria-live="polite">The wallet can’t tell whether the item arrived back at the shop.</div>
+<div class="controls"><button id="reset">Reset example</button></div>
+</article>
+<script>
+// A fragment matching an element ID would scroll the parent past the chapter opening.
+function chooseStory() {
+  const name = location.hash.slice(1).replace(/^scene=/, '');
+  const stories = [...document.querySelectorAll('article')];
+  const selected = stories.find(story => story.id === name) || stories[0];
+  stories.forEach(story => story.classList.toggle('selected', story === selected));
+}
+chooseStory();
+addEventListener('hashchange', chooseStory);
+
+const el=id=>document.getElementById(id);
+function button(parent,label,action,index){
+  const b=document.createElement('button');
+  b.textContent=label;
+  b.onclick=action;
+  if(index!==undefined)b.dataset.n=index+1;
+  el(parent).append(b);
+  return b;
+}
+function explain(id,heading,text){
+  const title=document.createElement('strong'),p=document.createElement('p');
+  title.textContent=heading;
+  p.textContent=text;
+  el(id).replaceChildren(title,p);
+}
+const parts=[
+ ['Identity','Who signed the request?','Clara signs the request with her private key. Your wallet checks that signature against her public key. Pairing alone gives her no refund permission.','M-10 9Q-10 1 0 1T10 9M5-5a5 5 0 1 1-10 0a5 5 0 1 1 10 0'],
+ ['Grant','Which payment can Clara refund?','You selected the payment for order 1042. Even a $1 refund on another order falls outside this grant.','M-10-8h20v16h-20zM-5 0l3 3 7-7'],
+ ['Policy','Why does $42 need your approval?','You asked to review amounts over $25. Above $50, the wallet must refuse. This request waits for your decision.','M0-11L10-7V0Q10 6 0 11Q-10 6-10 0V-7ZM-4 0l3 3 5-6'],
+ ['Usage','How much can Clara still use?','After the first $20 refund, two calls and $55 remain. If you approve $42 and it goes through, one call and $13 will be left.','M-8 9V2M0 9V-4M8 9V-10'],
+ ['Pack','How does the wallet issue a refund?','A reviewed pack defines which details the wallet accepts, where it sends them and which parts of the reply Clara may see.','M0-11L10-5V6L0 11L-10 6V-5ZM-10-5L0 0L10-5M0 0V11'],
+ ['Vault','Where does the payment key go?','The wallet uses your test account’s key to authenticate the approved payment request. Clara gets the allowed result, such as a refund ID.','M-9-1H9V10H-9ZM-6-1V-5A6 6 0 0 1 6-5V-1M0 3V6']
+];
+function selectPart(i){
+  [...el('parts').children].forEach((b,j)=>b.setAttribute('aria-pressed',i===j));
+  [...el('layers').children].forEach((g,j)=>g.classList.toggle('active',j===i));
+  explain('detail',parts[i][1],parts[i][2]);
+}
+parts.forEach(([label,,,icon],i)=>{
+  const g=document.createElementNS('http://www.w3.org/2000/svg','g');
+  g.innerHTML='<g transform="translate(0 '+(10+i*40)+')"><use href="#leaf"/><circle cx="23" cy="18" r="12"/><text class="num" x="23" y="24">'+(i+1)+'</text><text x="103" y="24">'+label+'</text><path transform="translate(193 18)" fill="none" stroke="#b5dfff" stroke-width="2" stroke-linecap="round" d="'+icon+'"/></g>';
+  g.onclick=()=>selectPart(i);
+  el('layers').append(g);
+  button('parts',label,()=>selectPart(i),i);
+});
+function layout(){el('cutaway').setAttribute('viewBox',innerWidth<=470?'152 0 340 328':'0 0 640 328')}
+layout();addEventListener('resize',layout);
+selectPart(0);
+
+let approved=true;
+const times=['9:00','9:10','9:25','9:40','9:45'];
+times.forEach((time,i)=>button('steps',time,()=>show(i),i));
+function show(i){
+  const paid=[0,20,20,approved?62:34,approved?62:34][i];
+  const revoked=i===4;
+  const remaining=75-paid;
+  const available=revoked?0:remaining;
+  const rows=[
+    ['Grant issued','Clara can refund order 1042 until 11:00. She needs your approval above $25. The wallet blocks amounts over $50.'],
+    ['$20 sent','Clara handles the first return on her own. One call and $20 come out of her allowance.'],
+    ['$42 waiting for you','The second return fits the $55 left, but it exceeds $25. Choose what to do, then see whether the final $14 fits.'],
+    approved?['$14 denied','You approved $42. That left $13, so Clara’s last refund is a dollar over budget. The denied request uses no call.']:['$14 sent','You declined $42. That left $55 for the last item. Clara can refund $14 on her own, leaving $41.'],
+    ['Grant revoked','You withdrew access with $'+remaining+' and one call unused. Even a $10 request now fails under this grant. Earlier refunds still stand.']
+  ];
+  [...el('steps').children].forEach((b,j)=>{
+    b.setAttribute('aria-pressed',i===j);
+    b.setAttribute('aria-label',times[j]+(j>=3?' · '+(approved?'approval':'decline')+' path':''));
+    b.disabled=i<=2&&j>2;
+  });
+  el('balance').textContent='$'+available;
+  el('arc').setAttribute('stroke-dasharray',available+' 75');
+  el('calls').textContent=(revoked?0:[3,2,2,1,1][i])+' of 3';
+  el('spent').textContent='$'+paid;
+  el('state').textContent=revoked?'Revoked':'Active';
+  explain('story',times[i]+' am · '+rows[i][0],rows[i][1]);
+  const focus=el('actions').contains(document.activeElement);
+  el('actions').replaceChildren();
+  if(i===2){
+    button('actions','Decline $42',()=>{approved=false;show(3)});
+    button('actions','Approve $42',()=>{approved=true;show(3)}).className='primary';
+  }else{
+    if(i>0) button('actions',i===3?'Change decision':'Back',()=>show(i-1));
+    button('actions',['Try $20','Try $42','','Revoke grant','Start over'][i],()=>{
+      if(revoked)approved=true;
+      show((i+1)%5);
+    }).className='primary';
+  }
+  if(focus)el('actions').firstElementChild.focus({preventScroll:true});
+}
+show(0);
+function check(){
+  const n=Number(el('amount').value), wrong=el('order').selectedIndex===1;
+  const askAll=el('review').checked;
+  const decision=wrong||n>50?'deny':askAll||n>25?'ask':'allow';
+  el('amountLabel').textContent='$'+n;
+  el('rule').textContent='$'+n+(wrong?' · other':' · 1042');
+  for(const id of ['allow','ask','deny'])el(id).classList.toggle('lit',id===decision);
+  const reason=wrong?'Only the payment for order 1042 is covered.':n>50?'The $50 limit blocks this request even if you would approve it.':askAll?'You chose to review every refund.':n>25?'Amounts above $25 through $50 need your approval.':'This payment matches and the amount is within the $25 automatic limit.';
+  explain('answer',{allow:'Allowed without review',ask:'Waiting for your approval',deny:'Denied by the wallet'}[decision],reason+' '+(el('fiction').checked?'Clara was misled. Check the shop’s returns register to catch the mistake.':'The return is genuine. The wallet still applies the same rules.'));
+}
+el('trust-model').oninput=check;
+el('reset').onclick=()=>{
+  el('amount').value=20;
+  el('order').selectedIndex=0;
+  el('fiction').checked=true;
+  el('review').checked=false;
+  check();
+};
+check();
+</script>
+</body></html>

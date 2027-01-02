@@ -1,12 +1,14 @@
 ---
 title: How the ecosystem works
 ---
-A user asks a reporting app for the title of an issue in a team’s tracker. The user selects a wallet that already holds a credential for that workspace.
+A teammate asks your reporting app, “Is issue 42 still open?” They choose a wallet that already has access to the team’s tracker. How does the answer get back to them without giving the app the tracker key?
 
-1. The app passes the question and the selected wallet destination to its agent runtime. The runtime uses its agent identity (a DID) to sign a request for the wallet’s caller-specific catalog.
-2. The wallet returns the operations that agent can discover. The agent selects the issue read and supplies the issue ID from the question. Discovery lets the agent form a valid request. The wallet still checks authorization when the signed request arrives.
-3. The wallet checks the target and the owner’s grant. A standing grant may cover the request. If the operation requires approval, the wallet creates a pending task that the owner can inspect.
-4. Once authorized, the wallet uses its manifest to call the tracker through its supported provider interface with the owner’s credential. It returns only the approved output fields. The app collects the result and answers the user.
+1. The app passes the question and wallet address to its agent. The agent uses its digital identity (DID) to sign a request asking which operations the wallet will show it.
+2. The wallet sends back a list tailored to that agent. The agent finds the operation for reading an issue and supplies the repository owner, repository name and issue number 42. The list tells the agent how to ask. The wallet checks permission when it receives the signed request.
+3. The wallet checks whether the owner has given this agent permission to read that issue. If the grant requires approval, the wallet pauses the work and shows the owner a pending task.
+4. Once authorized, the wallet follows the operation definition (the manifest) to contact the tracker with the owner’s credential. It returns only the permitted fields. The app can now tell your teammate whether the issue is open or closed.
+
+In this example the tracker replies to the wallet. Who handles the reply if the user asks for a file instead?
 
 For a storage download, the wallet can instead issue a short-lived link. The agent presents that link directly to storage. Storage enforces the link’s scope and expiry. Revoking a wallet grant prevents new issuance under that grant. A link already issued may work until it expires.
 

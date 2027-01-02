@@ -109,8 +109,8 @@ export default function Playground() {
       <footer className={s.wrap}>
         <span>Reset starts this scenario over. Reloading clears all scenarios.</span>
         <span className={s.resources}>
-          <a href="https://cognicellai.github.io/signet/wallet-owners/setup/">Set up Signet ↗</a>
-          <a href="https://cognicellai.github.io/signet/">Manual ↗</a>
+          <a href="https://docs.signetlock.dev/wallet-owners/setup/">Set up Signet ↗</a>
+          <a href="https://docs.signetlock.dev/">Manual ↗</a>
           <a href="https://github.com/CognicellAI/signet">GitHub ↗</a>
         </span>
       </footer>

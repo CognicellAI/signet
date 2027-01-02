@@ -2,7 +2,11 @@
 title: Review requests from chat or the menu bar
 ---
 
-The experimental approval bridge lets an owner review a pending wallet request in a private Slack, Discord or Telegram conversation. Read-only mode is the default. A separate macOS menu bar companion can show requests locally. Live platform delivery and hardware Touch ID acceptance are pending.
+Do you want to see requests in a private conversation or also make decisions there? The experimental approval bridge starts in read-only mode. It supports Slack, Discord and Telegram. If you prefer to keep requests on your Mac, a separate menu bar companion can display them locally.
+
+Live platform delivery and hardware Touch ID acceptance still need verification.
+
+The chat adapter’s mode is only a limit on its interface. It cannot override Owner Key protection. Use the [Owner Companion](owner-companion.md) for protected decisions that need a signature. The chat bridge below uses a local owner client. It does not provide a separate production isolation boundary or a dedicated bridge socket.
 
 ## Connect a private channel
 
@@ -15,6 +19,8 @@ install -d -m 700 ~/.signet/bridge
 ```
 
 Configure a Slack app for Socket Mode and interactive actions. Save its app and bot tokens in separate owner-readable files. For Discord, use a gateway bot. For Telegram, start the bot in a private chat so it can deliver confirmations. Use a separate IPC token and port for each concurrently running platform.
+
+Before you connect a channel, check who else can read it. Seeing a request and having permission to approve it are separate questions.
 
 Bind the owner's exact platform user ID, channel ID, enrolled agent DID and wallet credential handle. Channel members can see the operation and limits. Use a private channel whose membership you control.
 
