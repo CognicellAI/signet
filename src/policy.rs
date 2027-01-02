@@ -1597,7 +1597,7 @@ impl PolicyStore for SqlitePolicyStore {
         let standing = if input.action == "request_grant" {
             None
         } else {
-            Some(evaluator.check(&facts, &snapshot).await)
+            Some(evaluator.check(&facts, &snapshot, None).await)
         };
         let decision = match standing {
             Some(d)
@@ -1643,7 +1643,7 @@ impl PolicyStore for SqlitePolicyStore {
                     grant_id: Some(&proposed.id),
                     ..facts
                 };
-                let d = evaluator.check(&preview, &review).await;
+                let d = evaluator.check(&preview, &review, None).await;
                 ensure!(
                     d.verdict != PdpVerdict::Allow,
                     "unissued grant cannot authorize execution"
@@ -2043,7 +2043,7 @@ impl SqlitePolicyStore {
             && previous.grant_revision == Some(grant.version)
             && (!creating || previous.subject_op_grant_epoch == epoch);
         let decision = if consent_current && now < before.expires_at {
-            Some(evaluator.check(&facts, &snapshot).await)
+            Some(evaluator.check(&facts, &snapshot, Some(task_id)).await)
         } else {
             None
         };

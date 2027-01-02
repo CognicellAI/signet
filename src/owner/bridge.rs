@@ -192,9 +192,15 @@ pub(super) async fn dispatch(
                 task_view(svc,&task).await?
             }
             ["events"]=>return Ok(stream(svc,id)),
+            ["events","decisions"]=>{
+                let recent=svc.telemetry.recent_events(&RecentEventsFilter { category:Some("policy".into()),limit:Some(32),..Default::default() });
+                let decisions=recent.iter().filter_map(observation).collect::<Vec<_>>();
+                json!({"decisions":decisions})
+            }
             ["events","recent"]=>{
                 let Ok(Query(filter))=Query::<RecentEventsFilter>::try_from_uri(&uri) else {return Ok(api_error(StatusCode::BAD_REQUEST,"invalid filter"))};
-                let events=svc.telemetry.recent_events(&filter).into_iter().map(|e|json!({
+                let recent=svc.telemetry.recent_events(&filter);
+                let events=recent.into_iter().map(|e|json!({
                     "seq":e.seq,"kind":e.event_type,"task_id":e.task_id,"grant_id":e.grant_id,
                     "occurred_at":e.occurred_at,"outcome":e.outcome
                 })).collect::<Vec<_>>();
@@ -250,4 +256,29 @@ pub(super) async fn remove_approver(
         Ok(None) => api_error(StatusCode::NOT_FOUND, "unknown approver"),
         Err(err) => super::consent_error(&err).unwrap_or_else(unavailable),
     }
+}
+
+// Opaque correlations are local to the lifetime of the in-memory observation window.
+fn observation(event: &crate::telemetry::ConnectionEvent) -> Option<Value> {
+    use hmac::{Hmac, Mac};
+    static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(rand::random);
+    if event.event_type != "pdp.evaluated" {
+        return None;
+    }
+    let d = event.audit.authorization.as_ref()?;
+    let reference = |domain: &str, value: &str| {
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&*KEY).expect("valid HMAC key");
+        for part in [domain, event.wallet_scid.as_str(), value] {
+            mac.update(&(part.len() as u64).to_be_bytes());
+            mac.update(part.as_bytes());
+        }
+        crate::identity::sha256_hex(&mac.finalize().into_bytes())
+    };
+    Some(json!({"seq":event.seq,"occurred_at":event.occurred_at,
+        "decision_ref":reference("evaluation",&event.seq.to_string()),
+        "request_ref":reference("request",&d.request_digest),
+        "grant_id":d.selected_grant_id,"grant_revision":d.grant_revision,"task_id":event.task_id,
+        "verdict":d.verdict.label(),"cause":d.cause,
+        "stage":if d.external_check.is_some() {"external"}else{"local"}
+    }))
 }

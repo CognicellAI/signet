@@ -321,6 +321,7 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
     }
     if g.revoked {
         out.deny("grant_revoked");
+        out.cause = Some(super::DecisionCause::Revoked);
         return Ok(());
     }
     if g.manifest_sha256.as_deref() != f.adapter.manifest_digest() {
@@ -513,7 +514,9 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
             .checked_add(f.operation.budget_amount)
             .is_none_or(|total| g.budget_max.is_some_and(|cap| total > cap))
         {
-            "grant_budget_exceeded"
+            out.deny("grant_budget_exceeded");
+            out.cause = Some(super::DecisionCause::Budget);
+            return Ok(());
         } else {
             "grant_scope_mismatch"
         });
@@ -521,6 +524,7 @@ fn evaluate(f: &RequestFacts<'_>, w: &WalletSnapshot<'_>, out: &mut LocalDecisio
     }
     if let Some(reason) = hard.values().next() {
         out.deny(reason);
+        out.cause = Some(super::DecisionCause::Policy);
         return Ok(());
     }
     if review {
