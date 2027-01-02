@@ -266,7 +266,7 @@ impl OwnerClient {
         }
         resolve(&self.get_json("/agents").await?, name)
     }
-    async fn grants(&self) -> Result<Vec<GrantSummary>> {
+    pub(super) async fn grants(&self) -> Result<Vec<GrantSummary>> {
         Ok(serde_json::from_value(
             self.get_json("/grants").await?["grants"].take(),
         )?)

@@ -2241,3 +2241,51 @@ async fn pending_consent_rejects_changed_identity_even_with_same_key_id() -> Res
 
 #[path = "bridge.rs"]
 mod bridge;
+
+#[tokio::test]
+async fn reviewed_ceiling_reduction_preserves_usage_and_rejects_widening() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let id = w.grant("status", false).await?;
+    assert_eq!(w.invoke("use", &id, "status").await?.0, StatusCode::OK);
+    let expires = identity::now() + 300;
+    let change =
+        json!({"narrow":{"grant_id":id,"grant_revision":1,"limit_calls":1,"expires_at":expires}});
+    for bad in [
+        json!({"limit_calls":21}),
+        json!({"limit_calls":1,"expires_at":expires+600}),
+        json!({"limit_calls":null}),
+        json!({"budget_max":1}),
+        json!({"expires_at":1}),
+        json!({"target":{}}),
+        json!({}),
+    ] {
+        let mut row = json!({"grant_id":id,"grant_revision":1});
+        row.as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
+        assert!(
+            !w.reviewed(json!({"narrow":row}))
+                .await?
+                .status()
+                .is_success()
+        );
+    }
+    assert!(
+        !w.reviewed(json!({"narrow":change["narrow"],"delete":"x"}))
+            .await?
+            .status()
+            .is_success()
+    );
+    w.reviewed(change.clone()).await?.error_for_status()?;
+    assert!(!w.reviewed(change).await?.status().is_success());
+    let all = w.service.store.grant_revisions(&id).await?;
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].limit_calls, Some(20));
+    assert_eq!(all[1].limit_calls, Some(1));
+    assert_eq!(all[1].expires_at, Some(expires));
+    assert_eq!(all[1].target, all[0].target);
+    assert!(all.iter().all(|g| g.used_calls == 1));
+    assert_ne!(all[1].permit_digest, all[0].permit_digest);
+    assert_ne!(w.invoke("over", &id, "status").await?.0, StatusCode::OK);
+    Ok(())
+}

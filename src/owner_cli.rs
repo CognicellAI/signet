@@ -239,6 +239,22 @@ pub enum ListingAction {
 #[derive(Clone, Subcommand)]
 #[allow(clippy::large_enum_variant)] // Parsed once per CLI invocation.
 pub enum GrantAction {
+    /// Complete an untrusted bounded intent locally through the interactive guide.
+    Plan {
+        file: PathBuf,
+    },
+    /// Reduce total ceilings on one active grant revision without resetting usage.
+    Narrow {
+        id: String,
+        #[arg(long)]
+        revision: i64,
+        #[arg(long)]
+        calls: Option<i64>,
+        #[arg(long)]
+        budget: Option<i64>,
+        #[arg(long)]
+        ttl: Option<String>,
+    },
     /// Export the grant's restrictions as a reusable wallet-bound template.
     Template {
         id: String,
@@ -781,6 +797,30 @@ pub async fn run(
                     .successor(&id, &ttl, operator::Successor::Draft(&out))
                     .await?
             }
+            GrantAction::Plan { file } => owner.guide(Some(&file)).await?,
+            GrantAction::Narrow {
+                id,
+                revision,
+                calls,
+                budget,
+                ttl,
+            } => {
+                let mut n = json!({"grant_id":id,"grant_revision":revision});
+                if let Some(c) = calls {
+                    n["limit_calls"] = json!(c);
+                }
+                if let Some(b) = budget {
+                    n["budget_max"] = json!(b);
+                }
+                if let Some(t) = ttl {
+                    n["expires_at"] = json!(
+                        crate::identity::now()
+                            .checked_add(parse_ttl_secs(&t)?)
+                            .context("invalid expiry")?
+                    );
+                }
+                print_json(&owner.review(json!({"narrow":n})).await?);
+            }
             GrantAction::Renew { id, ttl } => {
                 owner
                     .successor(&id, &ttl, operator::Successor::Renew)
@@ -833,7 +873,7 @@ pub async fn run(
                             && !unattended,
                         "supply the full grant or use the guide"
                     );
-                    return owner.guide().await;
+                    return owner.guide(None).await;
                 }
                 let from_document = from.is_some();
                 let mut grant: Value = if let Some(from) = from {

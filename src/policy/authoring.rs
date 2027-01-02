@@ -146,12 +146,39 @@ pub fn describe(registry: &CapabilityRegistry) -> Result<Value> {
     Ok(description)
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Narrow {
+    pub grant_id: String,
+    pub grant_revision: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "narrow_ceiling"
+    )]
+    pub limit_calls: Option<i64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "narrow_ceiling"
+    )]
+    pub budget_max: Option<i64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "narrow_ceiling"
+    )]
+    pub expires_at: Option<i64>,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Change {
     pub policy: Option<Publication>,
     pub grant: Option<NewGrant>,
     pub rebind: Vec<GrantRebind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub narrow: Option<Narrow>,
     pub delete: Option<String>,
 }
 #[derive(Deserialize)]
@@ -297,6 +324,7 @@ impl AuthoringStore for SqlitePolicyStore {
             change.grant.is_some()
                 || change.policy.is_some()
                 || change.delete.is_some()
+                || change.narrow.is_some()
                 || !change.rebind.is_empty(),
             "empty change"
         );
@@ -364,8 +392,8 @@ impl AuthoringStore for SqlitePolicyStore {
             g.insert(&mut tx, now).await?;
         }
         for g in plan.changed {
-            let rows=sqlx::query("UPDATE grants SET version=?,attachments=?,permit_source=?,permit_digest=?,updated_at=? WHERE wallet_scid=? AND id=? AND version=? AND (expires_at IS NULL OR expires_at>?) AND revoked=0")
-                .bind(g.version).bind(serde_json::to_string(&g.attachments)?).bind(&g.permit_source).bind(&g.permit_digest).bind(now).bind(&self.wallet_scid).bind(&g.id).bind(g.version-1).bind(now).execute(&mut *tx).await?;
+            let rows=sqlx::query("UPDATE grants SET version=?,limit_calls=?,budget_max=?,expires_at=?,attachments=?,permit_source=?,permit_digest=?,updated_at=? WHERE wallet_scid=? AND id=? AND version=? AND (expires_at IS NULL OR expires_at>?) AND revoked=0")
+                .bind(g.version).bind(g.limit_calls).bind(g.budget_max).bind(g.expires_at).bind(serde_json::to_string(&g.attachments)?).bind(&g.permit_source).bind(&g.permit_digest).bind(now).bind(&self.wallet_scid).bind(&g.id).bind(g.version-1).bind(now).execute(&mut *tx).await?;
             ensure!(rows.rows_affected() == 1, "stale grant");
         }
         sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES('owner_change_sequence',?)")
@@ -445,6 +473,15 @@ impl SqlitePolicyStore {
             .iter()
             .map(Self::row_to_grant)
             .collect::<Result<Vec<_>>>()?;
+        if change.narrow.is_some() {
+            ensure!(
+                change.grant.is_none()
+                    && change.policy.is_none()
+                    && change.delete.is_none()
+                    && change.rebind.is_empty(),
+                "review a reduction separately"
+            );
+        }
         let mut candidate = current.clone();
         let mut after = before.policies.clone();
         let mut warnings = vec![];
@@ -479,6 +516,52 @@ impl SqlitePolicyStore {
             warnings.push("Wallet-wide change affects current and future grants");
         }
         let mut changed = vec![];
+        if let Some(n) = &change.narrow {
+            let g = candidate
+                .iter_mut()
+                .find(|g| g.id == n.grant_id)
+                .context("unknown grant")?;
+            ensure!(
+                g.version == n.grant_revision && !g.revoked && g.expires_at.is_none_or(|e| e > now),
+                "stale or inactive grant"
+            );
+            let adapter = registry.get(&g.op)?;
+            self.verify_pin(
+                tx,
+                &g.op,
+                adapter.manifest_digest(),
+                g.manifest_sha256.as_deref(),
+            )
+            .await?;
+            validate_limits(
+                n.limit_calls,
+                n.budget_max,
+                n.expires_at,
+                adapter.meta().budget_field.is_some(),
+            )?;
+            ensure!(
+                n.limit_calls.is_some() || n.budget_max.is_some() || n.expires_at.is_some(),
+                "supply a lower ceiling"
+            );
+            for (new, old, minimum) in [
+                (n.limit_calls, &mut g.limit_calls, g.used_calls),
+                (n.budget_max, &mut g.budget_max, g.budget_spent),
+                (n.expires_at, &mut g.expires_at, now + 1),
+            ] {
+                if let Some(value) = new {
+                    ensure!(
+                        value >= minimum && old.is_none_or(|v| value < v),
+                        "each ceiling must be lower, respect usage and leave expiry in the future"
+                    );
+                    *old = Some(value);
+                }
+            }
+            g.expires_utc = g.expires_at.map(format_utc);
+            g.version = g.version.checked_add(1).context("revision overflow")?;
+            g.compile_permit(adapter.as_ref())?;
+            changed.push(g.clone());
+            warnings.push("Usage is retained. Rules that inspect limits or revision may change decisions. Check effective policies before confirming.");
+        }
         let mut seen = BTreeSet::new();
         for row in &change.rebind {
             ensure!(seen.insert(&row.grant_id), "duplicate grant");
