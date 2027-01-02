@@ -1,4 +1,4 @@
-//! Owner-only transport. Socket checks complement bearer authentication.
+//! Owner and isolated bridge transports. Socket checks complement bearer authentication.
 //! A process with the owner's UID is still inside the trust boundary.
 use anyhow::{Result, ensure};
 use std::{
@@ -101,6 +101,61 @@ pub async fn send(
     }
     Ok(serde_json::from_slice(&bytes)?)
 }
+/// Publish a bridge socket in a pre-provisioned, setgid per-wallet directory.
+/// The worker can traverse this directory but cannot replace its contents.
+#[cfg(target_os = "linux")]
+pub fn bind_bridge(path: &Path) -> Result<UnixListener> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("missing bridge directory"))?;
+    ensure!(
+        path == dir.join("bridge.sock"),
+        "expected a bridge.sock path"
+    );
+    let uid = rustix::process::geteuid().as_raw();
+    ensure!(
+        dir.is_absolute() && dir.canonicalize()? == dir,
+        "use a canonical bridge directory"
+    );
+    for parent in dir.ancestors() {
+        let m = fs::symlink_metadata(parent)?;
+        ensure!(
+            m.is_dir() && (m.uid() == uid || m.uid() == 0) && m.mode() & 0o022 == 0,
+            "unsafe bridge path"
+        );
+    }
+    let m = dir.metadata()?;
+    ensure!(
+        m.uid() == uid && m.mode() & 0o7777 == 0o2750,
+        "expected wallet-owned 2750 bridge directory"
+    );
+    let path = dir.join("bridge.sock");
+    if path.try_exists()? || path.is_symlink() {
+        let old = fs::symlink_metadata(&path)?;
+        ensure!(
+            old.file_type().is_socket()
+                && old.uid() == uid
+                && matches!(std::os::unix::net::UnixStream::connect(&path),Err(e) if e.kind()==std::io::ErrorKind::ConnectionRefused),
+            "unsafe or active bridge socket"
+        );
+        fs::remove_file(&path)?;
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".b")
+        .rand_bytes(5)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(dir)?;
+    let tmp = stage.path().join("s");
+    let listener = UnixListener::bind(&tmp)?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o660))?;
+    ensure!(
+        tmp.metadata()?.gid() == m.gid(),
+        "bridge socket group mismatch"
+    );
+    fs::rename(tmp, path)?;
+    Ok(listener)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

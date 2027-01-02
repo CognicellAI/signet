@@ -1272,6 +1272,20 @@ pub fn allowed_loopback_hosts(addr: SocketAddr) -> Vec<String> {
     hosts
 }
 
+/// Bridge tokens are dispatched by guard. Even a valid owner bearer reaches only denial.
+pub fn bridge_router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
+    let state = OwnerState {
+        oauth: crate::oauth::Flow::new(bound_addr),
+        service,
+        allowed_hosts: Arc::new(allowed_loopback_hosts(bound_addr)),
+    };
+    Router::new()
+        .fallback(|| async { StatusCode::FORBIDDEN })
+        .layer(middleware::from_fn_with_state(state, guard))
+        .layer(ConcurrencyLimitLayer::new(32))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+}
+
 pub fn router(service: Arc<WalletService>, bound_addr: SocketAddr) -> Router {
     let oauth = crate::oauth::Flow::new(bound_addr);
     let state = OwnerState {

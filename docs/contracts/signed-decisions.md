@@ -7,13 +7,13 @@ The wallet enforces authority. An enrolled key supplies consent. A bridge can ob
 ## Installation and isolation
 
 1. Stop the wallet and make an encrypted backup. The first open adds [bridge tables](../../migrations/002_bridge.sql) to schema 21 in a transaction. Older incompatible databases remain refused. Avoid downgrading an enrolled wallet. Older exporters cannot scrub bridge state. On rollback fence the old instance, restore the safe backup and review grants and keys before enabling use.
-2. Keep the existing owner listener on loopback. Run the bridge under a separate unprivileged OS user with no wallet group, inherited secrets, shared writable executable, process inspection privileges or wallet volume. Keep the wallet directory mode 0700 and secrets 0600. Share only the loopback network if using separate containers. As the bridge user, verify that the wallet path cannot be traversed and reads of owner.token, wallet.age, policy.sqlite, signing keys and configuration fail. Stop deployment if any read succeeds.
+2. On Linux keep the owner listener in the private wallet directory. Use [the isolated bridge socket](../decisions/0025-local-unix-socket-transports.md#linux-setup) for the relay. Run the bridge under a separate unprivileged OS user with no wallet group, inherited secrets, shared writable executable, process inspection privileges or wallet volume. Keep the wallet directory mode 0700 and secrets 0600. Share only the dedicated socket directory with a local worker. As the bridge user, verify that the wallet path cannot be traversed and reads of owner.token, wallet.age, policy.sqlite, signing keys and configuration fail. Stop deployment if any read succeeds.
 3. Use the local session to prepare enrollment and transport issuance. On a protected wallet the owner signs each change separately. Deliver only the latter to the bridge through its private secret store. Existing integrations configured with owner.token remain privileged. Rotate by issuing a replacement, switching clients and revoking the old token. Verify the old token returns 401 and the replacement cannot access accounts.
 4. Pin the wallet SCID and validated DID history independently at enrollment. Keep the approver private key off the relay. On disconnect revoke its token locally. Revoke the approver separately if consent authority should end. Already signed instructions can be carried by another authorized relay until they expire.
 
-## Loopback API
+## Local API
 
-All paths below use /api/v1 with one Authorization bearer and JSON bodies. Host and browser protections apply to both roles.
+All paths below use /api/v1 with one Authorization bearer and JSON bodies. Host and browser protections apply to both roles. The isolated socket accepts only a live bridge token. The private owner listener retains scoped bridge compatibility for development.
 
 | Owner only | Behavior |
 |---|---|
@@ -25,10 +25,14 @@ Use the enrollment JSON in the [proposal](../proposals/untrusted-bridges-and-sig
 
 | Bridge read | Projected fields |
 |---|---|
-| GET /wallet | DID, SCID, version, wallet_epoch and status |
-| GET /agents · GET /grants | Connected identity and origin metadata, grant IDs, revision, target digest, ceilings, usage, revocation and exposure |
-| GET /tasks · GET /tasks/{id} | Task identity and state, operation, request digest, times, current signed review when available |
-| GET /events · GET /events/recent | SSE changes and recent event metadata. Refresh snapshots after reconnecting. |
+| GET /wallet | wallet_did, wallet_scid, wallet_version_id, wallet_epoch, status |
+| GET /agents | agent_did, app_origin, account_label, connected_at for connected active agents |
+| GET /grants | grant_id, grant_version, agent_did, op, target_summary (digest), limit_calls, used_calls, budget_max, used_budget, budget_unit, expires_at, revoked_at, artifact_exposure_until |
+| GET /tasks and /tasks/{id} | task_id, state, action, op, grant_id, agent_did, request_digest, approval_current, approval_summary, approval_request_jws, outcome_unknown, created_at, expires_at |
+| GET /events | kind, task_id, grant_id, state, op, agent_did. Refresh snapshots after reconnecting. |
+| GET /events/recent | seq, kind, task_id, grant_id, occurred_at, outcome |
+
+The signed review and summary can disclose operation-specific business facts. Treat labels, target digests and identifiers as sensitive even when the worker omits them from its reports. A worker may read the entire projection. Revocation stops subsequent access but cannot recall disclosures.
 
 Administrative routes deny bridge access by default. Never forward a local owner response. Task artifacts, raw arguments, account handles, provider errors and bearer URLs stay out of bridge responses.
 

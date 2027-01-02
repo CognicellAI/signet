@@ -384,6 +384,10 @@ enum Wallet {
     Start {
         #[arg(long)]
         owner: Option<SocketAddr>,
+        /// Also serve bridge-only requests on PATH ending in /bridge.sock (Linux only).
+        #[cfg(target_os = "linux")]
+        #[arg(long, conflicts_with = "owner")]
+        bridge_socket: Option<PathBuf>,
         #[arg(long, default_value = "127.0.0.1:8090")]
         listen: SocketAddr,
         #[arg(long, default_value = "localhost,127.0.0.1", value_delimiter = ',')]
@@ -931,6 +935,8 @@ async fn execute(mut c: Cli) -> Result<()> {
             action:
                 Wallet::Start {
                     owner: addr,
+                    #[cfg(target_os = "linux")]
+                    bridge_socket,
                     listen,
                     allowed_host,
                     public_url,
@@ -998,6 +1004,11 @@ async fn execute(mut c: Cli) -> Result<()> {
             };
             #[cfg(not(unix))]
             ensure!(tcp.is_some(), "choose an explicit --owner loopback address");
+            #[cfg(target_os = "linux")]
+            let bridge = bridge_socket
+                .as_deref()
+                .map(signet_core::local_owner::bind_bridge)
+                .transpose()?;
             private_write(&dir.join("owner.token"), w.owner_token.as_bytes(), true)?;
             let wallet_did = w.store.wallet_did();
             let id = didwebvh_rs::url::WebVHURL::parse_did_url(&wallet_did)?;
@@ -1026,8 +1037,21 @@ async fn execute(mut c: Cli) -> Result<()> {
                 }
             );
             let service = w.clone();
+            #[cfg(target_os = "linux")]
+            let bridge_service = w.clone();
             let servers = async move {
                 tokio::try_join!(
+                    async move {
+                        #[cfg(target_os = "linux")]
+                        if let Some(listener) = bridge {
+                            return axum::serve(
+                                listener,
+                                owner::bridge_router(bridge_service, bound_owner),
+                            )
+                            .await;
+                        }
+                        std::future::pending::<std::io::Result<()>>().await
+                    },
                     async move {
                         let router = owner::router(w, bound_owner);
                         #[cfg(unix)]

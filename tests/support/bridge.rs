@@ -1235,3 +1235,48 @@ async fn guided_refund_matrix() -> Result<()> {
     serving.abort();
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bridge_listener_denies_owner_and_admin_even_with_valid_credentials() -> Result<()> {
+    let w = PolicyWallet::open(EgressClient::hardened()?).await?;
+    let issued = token(&w).await?;
+    let key = issued["token"].as_str().unwrap();
+    let dir = tempfile::tempdir_in("/tmp")?;
+    let path = dir.path().join("bridge.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let router = signet_core::owner::bridge_router(w.service.clone(), "127.0.0.1:8091".parse()?);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .unix_socket(path)
+        .build()?;
+    for (path, token, expected) in [
+        ("wallet", key, 200),
+        ("wallet", w.service.owner_token.as_str(), 403),
+        ("wallet", "brg_unknown", 401),
+        ("bridge-tokens", key, 403),
+        ("accounts", key, 403),
+        ("policies", key, 403),
+    ] {
+        let response = client
+            .get(format!("http://127.0.0.1:8091/api/v1/{path}"))
+            .bearer_auth(token)
+            .send()
+            .await?;
+        assert_eq!(response.status().as_u16(), expected, "{path}");
+    }
+    let revoke = format!("/bridge-tokens/{}", issued["token_id"].as_str().unwrap());
+    w.owner_request(Method::DELETE, &revoke)
+        .send()
+        .await?
+        .error_for_status()?;
+    let response = client
+        .get("http://127.0.0.1:8091/api/v1/wallet")
+        .bearer_auth(key)
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    server.abort();
+    Ok(())
+}
