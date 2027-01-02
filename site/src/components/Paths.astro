@@ -1,0 +1,17 @@
+---
+const paths=[
+ ['shield-check','Account owners','Give an agent one permission, then take it back.','Try a first grant','source-walkthroughs/#approve-and-revoke-a-test-grant'],
+ ['bot','App developers','Pair a caller, send a signed request and follow it through approval.','Make a first call','build/'],
+ ['server','Operators','Run Signet on your infrastructure and rehearse a move to another host.','Plan a deployment','operate/'],
+ ['blocks','Pack maintainers','Choose which inputs an owner can restrict and what the caller gets back.','Build a provider pack','pack-maintainers/first-pack/']
+];
+---
+<section class="wrap pathways" id="start">
+ <h2>Where would you like to start?</h2>
+ <div class="paths">
+  {paths.map(([icon,role,description,label,path])=><a href={'https://docs.signetlock.dev/'+path}>
+   <svg class="ic" aria-hidden="true"><use href={'media/icons.svg#'+icon}/></svg>
+   <h3>{role}</h3><p>{description}</p><span>{label} ↗</span>
+  </a>)}
+ </div>
+</section>
