@@ -1,3 +1,7 @@
+---
+import WalletExamples from '../components/WalletExamples.astro';
+import Paths from '../components/Paths.astro';
+---
 <!doctype html>
 <html
   lang="en"
@@ -10,7 +14,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <link rel="canonical" href={new URL("/", Astro.site).href} />
-    <title>Signet · AI agent access without shared keys</title>
+    <title>Signet · Owner-controlled authorization for AI agents</title>
     <meta
       name="description"
       content="Give outside AI agents limited access to your accounts. Signet checks each request against your rules and keeps your credentials under your control."
@@ -19,11 +23,11 @@
     <meta property="og:type" content="website" />
     <meta
       property="og:title"
-      content="Signet · AI agent access without shared keys"
+      content="Signet · Owner-controlled authorization for AI agents"
     />
     <meta
       property="og:description"
-      content="Your agent can issue a refund without ever seeing your Stripe key."
+      content="Give agents permission to act while you keep control of your accounts."
     />
     <meta
       property="og:image"
@@ -69,8 +73,9 @@
           Signet
         </a>
         <nav id="links" aria-label="Main">
+          <a href="#wallet">Use cases</a>
           <a href="#how">How it works</a>
-          <a href="#ecosystem">Ecosystem</a>
+          <a href="#start">Get started</a>
           <a href="/playground/">Playground</a>
           <a href="https://docs.signetlock.dev/">
             Manual{" "}
@@ -109,15 +114,12 @@
           <div class="hero-text">
             <div class="intro">
               <h1>
-                AI agent access
-                <br />
-                <em>without shared keys.</em>
+                Give AI agents permission to act.
+                <em>Keep control of your accounts.</em>
               </h1>
               <div class="pitch">
                 <p class="lead">
-                  Let a vendor’s AI agent issue refunds without giving it your
-                  Stripe key. Signet checks every request against the limits you
-                  set.
+                  With Signet, you decide what an AI agent can do, even when someone else runs it. Set limits, require approval and revoke access at any time. Your credentials stay with you.
                 </p>
                 <div class="btn-row">
                   <a class="btn btn--primary" href="/playground/">
@@ -128,14 +130,15 @@
                   </a>
                   <a
                     class="btn secondary"
-                    href="https://docs.signetlock.dev/wallet-owners/setup/"
+                    href="#wallet"
                   >
-                    Set up Signet{" "}
+                    See examples{" "}
                     <svg class="ic">
                       <use href="media/icons.svg#arrow-up-right" />
                     </svg>
                   </a>
                 </div>
+                <p class="hosting">Open source · Self-hosted · No Signet account required</p>
               </div>
             </div>
             <figure
@@ -181,10 +184,10 @@
                       src="media/lock.svg"
                       width="244"
                       height="192"
-                      alt="Signet lock"
+                      alt="Signet"
                     />
                     <div class="seal">
-                      <b>Signet lock</b>
+                      <b>Signet</b>
                       <span>Stripe key sealed</span>
                     </div>
                   </div>
@@ -213,7 +216,7 @@
               role="group"
               aria-label="Choose a refund amount"
             >
-              <span>Refund amount</span>
+              <span>Try a refund</span>
               <div class="segments">
                 <button aria-pressed="true" data-price="18">
                   $18
@@ -238,6 +241,7 @@
           </div>
         </div>
       </section>
+      <WalletExamples />
       <section class="section" id="how" data-moment="pinned-chapters">
         <div class="wrap mo-pc__grid">
           <div class="mo-pc__text">
@@ -250,9 +254,7 @@
               <li class="mo-pc__step">
                 <h3>Maya sets the limits</h3>
                 <p>
-                  Maya hires a support vendor. She lets its agent issue up to
-                  five refunds within a $100 budget. Her Signet wallet acts as
-                  the lock. It holds the Stripe key and checks every request.
+                  Maya lets the vendor’s agent issue up to five refunds on one payment, with $100 to spend in total. She wants to review any refund over $30.
                 </p>
                 <figure class="mo-pc__visual">
                   <div class="window">
@@ -348,59 +350,58 @@
             refund allowed?
           </p>
           <p class="lead">
-            Signet checks Maya’s rules and remaining budget on every request. No
-            language model makes that decision.
+            Signet checks Maya’s rules and remaining budget on every request. No language model makes that decision. A hijacked agent can still spend within its grant. Maya can revoke it without rotating her Stripe key.
           </p>
         </div>
         <div class="attempts">
           <h3>Maya’s refund grant</h3>
-          <ul>
-            <li>
-              Refund $5,000 <span>Over budget</span>
-            </li>
-            <li>
-              Read the Stripe key <span>Key stays sealed</span>
-            </li>
-            <li>
-              Keep issuing refunds <span>5 calls, $100 total</span>
-            </li>
-            <li>
-              Request $18 <span id="next-result">Allowed</span>
-            </li>
-          </ul>
-          <p role="status" id="grant-state">
-            Even a hijacked agent can spend within the grant. Maya can stop it without rotating her Stripe key.
-          </p>
-          <button class="btn secondary" id="revoke" disabled>
-            Revoke access
-          </button>
+          <p>In this simulation, one $18 refund has already gone through. Try another request or revoke the grant.</p>
+          <div class="checks" role="group" aria-label="Test the refund grant">
+            <button data-trial="new">New $18 refund</button>
+            <button data-trial="retry">Retry the first refund</button>
+            <button data-trial="overspend">Refund $5,000</button>
+            <button data-trial="key">Read the Stripe key</button>
+          </div>
+          <div class="test-result" role="status" aria-atomic="true">
+            <strong id="next-result">Allowed</strong>
+            <p id="grant-state">The agent has $82 and four calls left.</p>
+          </div>
+          <button class="btn secondary" id="revoke" disabled>Revoke access</button>
         </div>
         <script>
-          import { scenarios } from "../playground/scenarios";
-          import { execute, fresh, revoke } from "../playground/simulator";
-          const control = document.querySelector<HTMLButtonElement>("#revoke")!;
-          const result = document.querySelector<HTMLElement>("#next-result")!;
-          const message = document.querySelector<HTMLElement>("#grant-state")!;
-          const initial = message.textContent;
-          const support = scenarios.find(
-            (s) => s.id === "support-refund-agent",
-          )!;
-          let session = fresh();
-          control.disabled = false;
-          control.onclick = () => {
-            session = session.settings.revoked.length
-              ? fresh()
-              : revoke(session, support.grants[0]);
-            // Evaluate a hypothetical next call without spending the example budget.
-            const next = execute(support, session, 0, support.steps[0]).log[0];
-            const stopped = next.reason === "grant_revoked";
-            result.textContent = stopped ? "Grant revoked" : next.status;
-            result.classList.toggle("stopped", stopped);
-            message.textContent = stopped
-              ? "Signet blocked the next $18 request before it reached Stripe. Earlier refunds still stand."
-              : initial;
-            control.textContent = stopped ? "Reset example" : "Revoke access";
+          import {scenarios} from '../playground/scenarios';
+          import {execute,fresh,revoke} from '../playground/simulator';
+          const support = scenarios.find(s=>s.id==='support-refund-agent')!;
+          const [refund,,retry,over] = support.steps;
+          const first = execute(support,fresh(),0,refund);
+          const control=document.querySelector<HTMLButtonElement>('#revoke')!;
+          const result=document.querySelector<HTMLElement>('#next-result')!;
+          const message=document.querySelector<HTMLElement>('#grant-state')!;
+          const tests=document.querySelectorAll<HTMLButtonElement>('[data-trial]');
+          let revoked=false;
+          function preview(name:string) {
+            const session=revoked?revoke(first,support.grants[0]):first;
+            const attempt=name==='retry'?retry:name==='overspend'?over:refund;
+            const entry=execute(support,session,0,attempt).log.at(-1)!;
+            const secret=name==='key';
+            const denied=secret||entry.status==='Denied';
+            result.classList.toggle('stopped',denied);
+            result.textContent=secret?'Key stays sealed':entry.status==='Cached'?'Original receipt':
+              entry.reason==='grant_revoked'?'Grant revoked':entry.status;
+            message.textContent=secret?'Signet uses the key to issue refunds. The agent can’t read it.':
+              entry.status==='Allowed'?'A fresh $18 request would pass. It fits the $82 left and falls below the review threshold.':
+              entry.status==='Cached'?'The same request returns its receipt without a second refund, even after revocation.':
+              entry.reason==='grant_revoked'?'Maya revoked this grant. Signet stops new refunds before they reach Stripe.':entry.detail;
+            tests.forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.trial===name)));
+          }
+          tests.forEach(button=>button.onclick=()=>preview(button.dataset.trial!));
+          control.disabled=false;
+          control.onclick=()=>{
+            revoked=!revoked;
+            control.textContent=revoked?'Reset example':'Revoke access';
+            preview('new');
           };
+          preview('new');
         </script>
       </section>
       <section class="custody">
@@ -408,40 +409,21 @@
           <div>
             <h2>Who holds the keys?</h2>
             <p class="lead">
-              Whoever bears the blast radius must hold the lock. Maya pays for
-              every refund. Even when a vendor runs the agent, she needs the
-              final say over what happens in her Stripe account.
+              Maya pays for every refund. Even when a vendor runs the agent, she needs to decide what happens in her account. Where should that decision live?
             </p>
           </div>
           <dl class="models">
             <div>
-              <dt>Agent with a shared key</dt>
-              <dd>
-                The vendor can use the key wherever the provider accepts it,
-                within the key’s permissions.
-              </dd>
+              <dt>Who holds the credentials?</dt>
+              <dd>Maya runs Signet herself or chooses an operator she trusts. The vendor signs requests with its own key and never receives her Stripe key.</dd>
             </div>
             <div>
-              <dt>Hosted tool hub</dt>
-              <dd>
-                If the hub stores the key, you rely on its controls to limit
-                what the agent can do.
-              </dd>
+              <dt>Who decides what the agent can do?</dt>
+              <dd>Maya signs the grant. Signet checks each request locally, even if the vendor uses a different identity provider.</dd>
             </div>
             <div>
-              <dt>Enterprise identity provider</dt>
-              <dd>
-                An identity provider can verify who’s calling, including a
-                vendor’s agent. Sign-in alone doesn’t limit the size of a refund.
-              </dd>
-            </div>
-            <div>
-              <dt>Signet</dt>
-              <dd>
-                You keep the key in your wallet. Signet enforces your spending
-                limits on every request, even when you and the vendor use
-                different identity providers.
-              </dd>
+              <dt>Who can stop it?</dt>
+              <dd>Maya can revoke the grant. This stops new actions under it. It can’t undo completed refunds or recall download links that are still valid.</dd>
             </div>
           </dl>
         </div>
@@ -450,14 +432,15 @@
         <div class="wrap closing-inner">
           <div class="eco">
             <div class="position">
-              <h2>Where Signet fits</h2>
+              <h2>How Signet works</h2>
               <p class="lead">
-                Keep your agent framework, identity provider and APIs. Whether
-                the caller is an outside vendor’s agent, a local coding tool
-                over MCP or a generated internal script, Signet’s open-source
-                Rust engine checks each action at the point where it would use
-                your credentials.
+                You can keep your existing tools and APIs. Signet sits between the agent and the service it needs to use.
               </p>
+              <ol class="delegation">
+                <li><strong>Connect your account.</strong> Give Signet the credentials it needs to call the service.</li>
+                <li><strong>Grant permission.</strong> Choose an agent, the action it can take and the limits it must follow.</li>
+                <li><strong>Check every request.</strong> Signet applies your rules before calling the service. It can ask you to approve the action or block it outright.</li>
+              </ol>
               <div class="arch" data-visual aria-hidden="true">
                 <div>
                   <svg class="ic">
@@ -500,8 +483,8 @@
                 </summary>
                 <div>
                   <p>
-                    The agent signs the exact request it sends over A2A. The
-                    wallet verifies the signature and checks what that agent can
+                    The agent signs the exact request it sends over A2A. Signet
+                    verifies the signature and checks what that agent can
                     do. An MCP bridge connects local tools.
                   </p>
                   <a href="https://docs.signetlock.dev/reference/a2a-wire/">
@@ -557,9 +540,8 @@
                 <div>
                   <p>
                     Send decision events to your monitoring system and trace a
-                    request back to its caller and grant. Software comes and
-                    goes; when you move the wallet, its did:webvh identity,
-                    rules and revocations travel with it. A single active wallet
+                    request back to its caller and grant. When you move Signet to a new host, its did:webvh identity,
+                    rules and revocations travel with it. Running one active instance
                     keeps spending limits consistent.
                   </p>
                   <a href="https://docs.signetlock.dev/wallet-owners/run-a-wallet/">
@@ -571,11 +553,11 @@
           </div>
         </div>
       </section>
+      <Paths />
       <section class="wrap try">
-        <h2>Try it yourself</h2>
+        <h2>Try Signet for yourself</h2>
         <p class="lead">
-          Software becomes disposable. Authority must remain durable. Use any
-          software without trusting it with everything.
+          Experiment with simulated requests in the Playground, inspect the source code or run Signet on your own infrastructure.
         </p>
         <div class="btn-row">
           <a class="btn btn--primary" href="/playground/">

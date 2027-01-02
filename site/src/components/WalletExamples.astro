@@ -1,0 +1,81 @@
+---
+const examples = [
+  {
+    provider: 'Stripe', agent: 'Support agent', icon:'headset', action: 'Issue refunds',
+    target:'Order 1042 · USD', limit:'5 refunds · $100 total', review:'Ask Maya above $30',
+    options:['Refund $18', 'Refund $40', 'Refund $120'],
+    outcomes:[['Allowed','The refund fits both limits. The agent gets a receipt.'],['Needs approval','Maya must approve this refund before the wallet contacts Stripe.'],['Blocked','Even with approval, the wallet cannot exceed the $100 total.']],
+    guide:'field-guides/stripe-refunds/'
+  },
+  {
+    provider:'GitHub', agent:'Coding agent', icon:'bot', action:'Comment on an issue',
+    target:'org/app · Issue #42', limit:'2 comments · 1 hour', review:'Review every comment',
+    options:['Comment on #42','Comment on #43'],
+    outcomes:[['Needs approval','Maya can check the exact comment before it appears on issue #42.'],['Blocked','The grant covers one issue. A comment on #43 never reaches GitHub.']],
+    guide:'field-guides/github-issues/'
+  },
+  {
+    provider:'Slack', agent:'Incident agent', icon:'activity', action:'Post an update',
+    target:'#eng-incidents', limit:'3 messages · 30 minutes', review:'No routine approval',
+    options:['Post to #eng-incidents','Post to #general'],
+    outcomes:[['Allowed','Signet posts in the approved channel. The agent never sees the bot token.'],['Blocked','The agent cannot post in #general with this grant, even if the bot can.']],
+    guide:'field-guides/owner-quick-start/'
+  },
+  {
+    provider:'S3', agent:'Reporting agent', icon:'file-text', action:'Create a download link',
+    target:'demo-reports/report.csv', limit:'2 links · 60 seconds per link', review:'No routine approval',
+    options:['Get report.csv','Get payroll.csv'],
+    outcomes:[['Allowed','The agent gets a signed link. It can work until expiry even if Maya revokes the grant.'],['Blocked','The filename changed. The wallet will only sign links to report.csv.']],
+    guide:'wallet-owners/quickstart/'
+  },
+  {
+    provider:'Linear', agent:'Triage agent', icon:'blocks', action:'Create an issue',
+    target:'Support team', limit:'1 issue · 10 minutes', review:'Review before creating',
+    options:['Create in Support','Create in Finance'],
+    outcomes:[['Needs approval','Maya can review the proposed title and team before the issue is created.'],['Blocked','Finance is outside the grant. The wallet stops the request before contacting Linear.']],
+    guide:'field-guides/linear-issues/'
+  },
+];
+---
+<section id="wallet">
+ <div class="wrap wallet-section">
+  <div class="wallet-copy">
+   <h2>How much access does an agent need?</h2>
+   <p class="lead">Maya runs a shop. Her support vendor’s AI agent needs to issue refunds. Sharing her Stripe key could give the vendor far more access than the job requires.</p>
+   <p class="lead">Instead, Maya gives the agent a <strong>grant</strong> through Signet. It covers one order, caps refunds at $100 in total and requires her approval for any refund over $30.</p>
+   <p class="lead"><strong>What would you let an agent do?</strong> Pick a service and try a request inside or outside Maya’s limits.</p>
+   <a class="deep-link" href="https://docs.signetlock.dev/learn/anatomy/">Explore how Signet works ↗</a>
+  </div>
+  <div class="grant-lab">
+    <div class="providers" role="group" aria-label="Choose a provider example">
+     {examples.map(({provider},i)=><button aria-pressed={i===0?'true':'false'} aria-controls={'grant-'+i}>{provider}</button>)}
+    </div>
+    {examples.map((item,i)=><div class="sample" id={'grant-'+i} hidden={i!==0}>
+      <div class="sample-head"><span class="avatar"><svg class="ic" aria-hidden="true"><use href={'media/icons.svg#'+item.icon}/></svg></span><div><small>{item.provider} grant</small><h3>{item.agent}</h3></div><span class="simulation">Simulation</span></div>
+      <dl>
+        {['Action','Target','Limits','Approval'].map((label,n)=><div><dt>{label}</dt><dd>{[item.action,item.target,item.limit,item.review][n]}</dd></div>)}
+      </dl>
+      <div role="group" class="requests" aria-label="Test a request">
+        {item.options.map((option,n)=><button aria-pressed={n===0?'true':'false'}>{option}</button>)}
+      </div>
+      <div class="verdict" aria-live="polite" aria-atomic="true">
+        {item.outcomes.map(([state,reason],n)=><p hidden={n!==0}><strong data-verdict={state}>{state}</strong> {reason}</p>)}
+      </div>
+      <a class="deep-link" href={'https://docs.signetlock.dev/'+item.guide}>Try the {item.provider} example ↗</a>
+    </div>)}
+    <p class="lab-note">Each request starts with the full allowance. No live accounts are connected.</p>
+  </div>
+ </div>
+</section>
+<script>
+ function choices(group: Element, panels: NodeListOf<Element>) {
+   const buttons = group.querySelectorAll('button');
+   buttons.forEach((button,index) => button.addEventListener('click',()=>{
+     buttons.forEach((item,i)=>item.setAttribute('aria-pressed',String(i===index)));
+     panels.forEach((panel,i)=>panel.toggleAttribute('hidden',i!==index));
+   }));
+ }
+ const samples = document.querySelectorAll('.grant-lab .sample');
+ choices(document.querySelector('.providers')!,samples);
+ samples.forEach(sample=>choices(sample.querySelector('.requests')!,sample.querySelectorAll('.verdict p')));
+</script>
