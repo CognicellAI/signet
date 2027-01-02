@@ -1,4 +1,5 @@
 use super::*;
+mod comparison;
 use anyhow::ensure;
 use std::{
     io::{IsTerminal, Write},
@@ -105,6 +106,28 @@ pub enum ActivityAction {
 }
 #[derive(Clone, Subcommand)]
 pub enum PolicyAction {
+    /// Preview and save one explicitly shared policy revision.
+    Share {
+        id: String,
+        revision: String,
+        file: PathBuf,
+    },
+    /// Compare a draft locally. Nothing is applied unless --adopt is confirmed.
+    Compare {
+        draft: PathBuf,
+        /// Local JSON array of examples. Omit to enter examples interactively.
+        #[arg(long)]
+        cases: Option<PathBuf>,
+        /// Move only this exact grant_id@revision pin. Repeat to select more.
+        #[arg(long)]
+        move_pin: Vec<String>,
+        /// Preview and save a limited comparison summary.
+        #[arg(long)]
+        report: Option<PathBuf>,
+        /// Request protected owner confirmation after simulation.
+        #[arg(long)]
+        adopt: bool,
+    },
     Delete {
         id: String,
     },
@@ -173,6 +196,25 @@ impl OwnerClient {
         );
         let validate = matches!(&act, PolicyAction::Validate { .. });
         match act {
+            PolicyAction::Share { id, revision, file } => {
+                self.share_policy(&id, &revision, &file).await?
+            }
+            PolicyAction::Compare {
+                draft,
+                cases,
+                move_pin,
+                report,
+                adopt,
+            } => {
+                self.compare_policy(
+                    &draft,
+                    cases.as_deref(),
+                    &move_pin,
+                    report.as_deref(),
+                    adopt,
+                )
+                .await?
+            }
             PolicyAction::Schema => print_json(&self.get_json("/authorization/describe").await?),
             PolicyAction::Prepare { file } => print_json(
                 &self
