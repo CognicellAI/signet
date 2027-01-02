@@ -514,6 +514,7 @@ async fn confirm(
                 ("policy.saved", "policy", policy.is_some()),
                 ("policy.deleted", "policy", req.change.delete.is_some()),
                 ("grant.created", "grant", req.change.grant.is_some()),
+                ("grant.narrowed", "grant", req.change.narrow.is_some()),
                 ("grant.rebound", "grant", !req.change.rebind.is_empty()),
             ] {
                 if active {

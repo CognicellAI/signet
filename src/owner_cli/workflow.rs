@@ -1,5 +1,36 @@
 use super::*;
 mod comparison;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Intent {
+    format: String,
+    wallet_did: String,
+    agent_did: String,
+    operation: String,
+    calls: i64,
+    seconds: i64,
+    recurring: bool,
+}
+
+impl Intent {
+    fn read(path: &std::path::Path, did: &Value) -> Result<Self> {
+        ensure!(path.metadata()?.len() <= 16384, "intent too large");
+        let value: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        ensure!(
+            value.format == "signet.grant.intent.v1" && value.wallet_did == *did,
+            "wrong format or wallet"
+        );
+        ensure!(
+            (1..=100_000).contains(&value.calls)
+                && (1..=31_536_000).contains(&value.seconds)
+                && value.recurring == (value.calls > 1),
+            "invalid ceilings or recurrence"
+        );
+        Ok(value)
+    }
+}
+
 use anyhow::ensure;
 use std::{
     io::{IsTerminal, Write},
@@ -466,7 +497,7 @@ impl OwnerClient {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
-    pub(super) async fn guide(&self) -> Result<()> {
+    pub(super) async fn guide(&self, path: Option<&std::path::Path>) -> Result<()> {
         ensure!(
             !opts().quiet && std::io::stdin().is_terminal(),
             "supply grant parameters or use an interactive terminal"
@@ -478,7 +509,39 @@ impl OwnerClient {
             .iter()
             .filter(|a| a["connected"] == true && a["deactivated"] != true)
             .collect();
-        let agent = choose(&json!(callers), "did", "Caller DID")?;
+        let intent = if let Some(path) = path {
+            Some(Intent::read(
+                path,
+                &self.get_json("/wallet").await?["wallet_did"],
+            )?)
+        } else {
+            None
+        };
+        let agent = if let Some(i) = &intent {
+            ensure!(
+                callers.iter().any(|a| a["did"] == i.agent_did),
+                "caller unavailable"
+            );
+            eprintln!(
+                "Untrusted proposal for {:?} and {:?}, {} call(s) over {} seconds. This creates a new grant. Check existing grants before retrying.",
+                i.agent_did, i.operation, i.calls, i.seconds
+            );
+            for g in self
+                .grants()
+                .await?
+                .iter()
+                .filter(|g| g.agent_did == i.agent_did && g.op == i.operation)
+            {
+                eprintln!(
+                    "Existing {:?} revision {}, used {} calls, spent {}, expires {:?}, revoked {}",
+                    g.id, g.version, g.used_calls, g.budget_spent, g.expires_utc, g.revoked
+                );
+            }
+            ensure!(ask("Continue with a new grant [y/N]")? == "y", "declined");
+            i.agent_did.clone()
+        } else {
+            choose(&json!(callers), "did", "Caller DID")?
+        };
         let accounts = self.get_json("/accounts").await?;
         let handle = choose(&accounts["accounts"], "handle", "Connected account")?;
         let account = accounts["accounts"]
@@ -494,7 +557,11 @@ impl OwnerClient {
             .iter()
             .filter(|r| r["provider"] == account["provider"])
             .collect();
-        let op = choose(&json!(choices), "operation", "Operation")?;
+        let op = if let Some(i) = &intent {
+            i.operation.clone()
+        } else {
+            choose(&json!(choices), "operation", "Operation")?
+        };
         let desc = choices
             .iter()
             .find(|r| r["operation"] == op)
@@ -560,8 +627,14 @@ impl OwnerClient {
             target != json!({}),
             "no supported required restrictions, supply explicit target"
         );
-        let calls = ask("Maximum calls")?.parse::<i64>()?;
-        let seconds = parse_ttl_secs(&ask("Duration, e.g. 30m")?)?;
+        let (calls, seconds) = if let Some(i) = &intent {
+            (i.calls, i.seconds)
+        } else {
+            (
+                ask("Maximum calls")?.parse::<i64>()?,
+                parse_ttl_secs(&ask("Duration, e.g. 30m")?)?,
+            )
+        };
         let metered = !desc["meta"]["budget_field"].is_null();
         let label = if desc["money"].is_null() {
             "integer units"

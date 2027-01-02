@@ -171,3 +171,13 @@ Piped owner result objects include `schema_version` (currently 1). Keep signed d
 | 5 | Access denied | Check the identity and authority required |
 | 6 | Unknown outcome | Reconcile receipts and task state before any retry |
 | 7 | Registry connection failure | Check connectivity to registry.signetlock.dev |
+
+### Bounded proposals and reductions
+
+Run `signet grant create` for independent local setup. With a proposal file, run `signet grant plan intent.json` in a terminal. Check the wallet, caller, operation and existing grants before proceeding. Select the account, resource, budget, approvals and exact policy pins privately. Each confirmation issues a new grant. After an interrupted response, use `signet grant list` and inspect IDs before retrying. No file supplies owner consent.
+
+The closed JSON object has `format` equal to `signet.grant.intent.v1`, `wallet_did`, `agent_did`, `operation`, integer `calls` (1–100000), integer `seconds` (1–31536000) and boolean `recurring` (true exactly for multiple calls). Recurrence allows repeated calls within the same limits. It never renews the grant.
+
+Use `signet grant narrow ID --revision 1 --calls 2 --ttl 30m` to lower total ceilings. Supply at least one of calls, TTL or `--budget` in integer units. Only include dimensions being reduced. The owner change is a single `narrow` object with `grant_id`, `grant_revision` and optional `limit_calls`, `budget_max`, `expires_at` (UTC epoch seconds). Omit unchanged limits. Null, widened bounds, reductions below consumption and combined edits fail. Inspect rules that depend on changed limits or revision, since a lower ceiling may change their verdict. Usage and pins carry forward. Check history with `signet grant revisions ID`.
+
+After expiry or exhaustion, `signet grant renew ID --ttl 1h` requires a separate review and starts a fresh balance under a new ID. Check overlapping grants before signing.
